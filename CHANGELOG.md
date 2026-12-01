@@ -520,3 +520,114 @@
 - `Turn` 流水线（play → apply → tick）、模块宿主、LLM 网关、HTTP + SSE 服务端、React Web。
 - 示例模块 `trade` / `core` 与 `packages/testkit` 测试工具。
 - 六份规范文档与 v2 JSON Schema。
+
+## 未发布 — 主线剧情 P0《空白页》（story 模块 + 开场 OP）
+
+> 只加内容与一个新模块：**零引擎改动、不新增 op、不新增事件、不新增依赖**。契约版本不变（3.8.0）。
+
+### 新增
+- **`content/modules/story/`**：主线推演模块（`manifest.json` + `logic.ts` 纯函数 + `module.ts` + 13 例单测）。触发时机是既有 `map.tick` 的五个时段，产出只有 `attr.set`。
+- **`content/story/`**：`meta.json`（`fCap`=2.7 等剧本参数）、`arc.json`（OP 分镜 + 14 个节点 + 5 条结局）、`fate.json`（5 道命痕 + 4 条逆命）。
+- **7 个 `story_*` 属性 + 6 个 `access_*` 解锁属性**：均 `secret` + `hidden`，加在 `content/registry/attrs.json`。
+- **开场 OP**：`apps/web/src/opening.ts` + `OpeningScene.tsx`，星露谷式七镜（盖章声 → 无署名的信 → 校车到站 → 闸机 → 林静不抬头 → 台阶上被撕走的那页 → 标题《空白页》），点击/空格前进、Esc 跳过、只播一次。
+- **`apps/server/src/story.module.test.ts`**：真实链路 4 例（真实 createApp + ModuleHost + FileStore，断言事件日志里真的出现 `story_*`）。
+- **`docs/12-主线剧情模块.md`**：谓词文法、推进语义、F 公式、已知限制。
+
+### 变更
+- 无。玩家可见行为只在「时间段推进」时多出几笔 `attr.set`。
+
+### 已知限制
+- `/state` 尚未过滤 `secret`（issue #74）：玩家能在 `/state` 读到 `story_*`；提示词侧安全（只渲染 public）。
+- P1 的关门表、简报注入 sceneText、逆命写入都还没接。
+
+## 未发布 — 交互手感：OP 逐字、对话距离门槛、v2 台词逐字
+
+### 新增 / 变更
+- **开场 OP 逐字**：七镜改为逐字打出（55ms/字，标点停顿 180/320ms），带闪烁光标；点一下先把这一镜打完，再点进下一镜，打完停留后自动前进。
+- **对话距离门槛**：校园大地图 `TALK_DIST=140`、室内 `TALK_DIST=110`；NPC 不在范围内时点击无效（按钮 title 变「离得太远，走近一点」），ChatPanel 再用地图上报的 nearby 列表兜一层。
+- **群体/公开说门槛**：`broadcast` / `addressed` / `dm` 都要求参与者在身边；`addressed`/`dm` 还要求目标在 nearby 内；「让他们继续聊」同样要求周围有人。被拦时在输入区上方给出原因。
+- **v2 台词逐字**：新增第二台打字机（id 段从 900000 起），只有**新增**的会话行才逐字打；换房/恢复历史时整批直接铺满，不重播。
+
+### 已知限制
+- 距离判定来自地图组件的实时坐标（每 160ms 一次），与「头顶气泡」用的是同一套阈值；
+- OP 每浏览器只播一次，重看需清 `ecust.galgame.opening.op_blank_page`。
+
+## 未发布 — 对话界面分层：对话框 / 旁白 / 动作 / 走近引导
+
+### 变更
+- **对话框只在与 NPC 交互时出现**：`.dialogue-box` 仅在 `talking` 时渲染，显示当前对话对象的名字与它最近一句台词；不在对话中时整块不出现，台词回到旁白流。
+- **同一句不会出现两次**：被对话框展示的那一行会从日志里移除（按 id 过滤）。
+- **只认对话对象说的话**：按「名字：」前缀匹配，和林静聊天时不会把白晓通的上一句塞进对话框。
+- **旁白 / 台词 / 动作三分离**：新增 `LineKind = "action"`，`conversation-view` 把 `channel=action` 映射过去；日志里动作行改成斜体并自动加括号，不再和叙述同款式。
+- **乐观行同步**：`pendingLinesFor` 的动作行也改成 `action`，避免先按旁白样式闪一下再变。
+- **走近引导**：点够不着的 NPC 时，该 NPC 出现 2.2 秒虚线脉冲圈 + 名字后缀「· 走近一点」，不再静默无反应（校园与室内两套地图都加了）。
+- **对话框里也能逐字**：`App` 把 v2 会话行的打字机 `activeLine` 也传给 `typing`，对话框显示的是正在打的那半句。
+
+### 已知限制
+- 动作行的括号由 CSS 伪元素添加，若文本自带括号会重复（暂未去重）；
+- 对话框在没有台词时显示「……」占位。
+
+## 未发布 — NPC 自主对话（去掉手动按钮，改为走近后自动发生）
+
+### 变更
+- **删除「让他们继续聊」按钮**：不再由玩家手动触发 auto 回合。
+- **自动 NPC 对话**：每 12 秒扫描一次，满足以下全部条件才触发一轮（服务端 `maxAutoRounds=3`、`minReplyIntervalMs=30s` 仍会再限一次）：
+  1. 至少两位 NPC 在玩家身边（地图按 `TALK_DIST` 上报）；
+  2. 这两位 NPC **彼此距离 ≤ 260 世界单位**（真的站在一起，不是隔着一个书架）；
+  3. 距离上一轮自动对话 ≥ 75 秒。
+- **动机来源不变**：auto 回合仍是既有的 NPC agent（按 `content` 里的人设与在场关系发言），没有新增 LLM 调用路径。
+
+### 已知限制
+- 「走到一起」目前是**判定条件**，不是**行为**：NPC 位置仍由 `map.tick` 的日程移动决定，不会主动走向彼此；要让他们互相走近需要在地图模块里加寻路接近逻辑。
+- 自动对话的台词尚未带主线简报（P1 未做），所以还不会主动聊示波器/撕页的事。
+
+## 未发布 — 推理板端点（CONTRACT_VERSION 3.8.0 → 3.9.0）
+
+### 新增
+- `POST /api/v1/rooms/:roomId/deduction/:action`（`board` / `link` / `accuse`）：推理板动作直接出结果，**不进对话回合、不烧 LLM**；写入仍经 `Arbiter.apply`（atomic，`cause.type="tick"`）。
+- `apps/server/src/deduction.service.ts`：模块工具 → 提案 → 裁决 → 快照，一条链路。
+- 前端推理板：面板数据来自 `deduction_board`（public 属性），动作走新端点，返回 `board` 快照可直接刷新面板。
+
+### 契约
+- `docs/03-接口总表.md`：新增 §5.2.13、§10.29 变更表；顶部版本号同步 3.9.0。
+- `packages/shared/src/contract/version.ts`：`CONTRACT_VERSION = "3.9.0"`（minor：只增端点与可选入参，旧调用原样可用）。
+
+### 判等与兜底
+- action 不在闭集 / `accuse` 缺 `{question,answer}` → 400 `E_SCHEMA_INVALID`；
+- 推理模块未加载（如内容目录缺失）→ 404 `E_TOOL_NOT_FOUND`；
+- 裁决拒绝 → 409 `E_PRECONDITION`。
+
+## 未发布 — 推理判定器 P2（三票 + 守门 + 审计）
+
+### 新增
+- `judge.ts: makeModelJudge()`：三票并行、`temperature=0`、同结论达多数才采用；提示词只给已掌握证据与闭集候选。
+- `judge.ts: aggregateVotes()` / `parseModelVerdict()`：坏输出 = 废票，自然语言包 JSON 可救回，缺 `solutionId` 作废。
+- 守门收紧：模型只有「成立（过作者门槛）」与「不成立」会被采用；`insufficient/undecided/抛错` 一律回落规则——缺口提示必须确定性。
+- 审计旁路：`<dataDir>/deduction-audit.jsonl`（含三票明细、聚合结果、回落原因），不进世界状态。
+- `docs/13-推理引擎.md`：数据、判定链、守门、审计、接入点、限制。
+
+### 变更
+- 案卷 `judge.kind` 由 `rule` 改为 `model`（`votes: 3`）。
+- `deduction` manifest 预算：`maxLlmCallsPerRoomHour 0 → 12`、`maxTokensPerTurn 0 → 1600`。
+- 判定缺口文案改用案卷 `hint`（不再把结论名当缺口打出）。
+
+### 验证
+- `content/modules/deduction` 31 例（含 13 例模型判定器）
+- 真实链路：端点触发一次指控 → 3 票 `insufficient` → 回落规则 → 玩家看到确定性提示；审计文件写入 2 条记录
+
+## 未发布 — 推理引擎 P0 修复包
+
+### 修复
+1. **`q_why` 永远判不对**：问题改为「每题自带答案闭集」（`questions[].answers`），动机题不再复用人物候选；`accuse` 校验答案必须属于该题，跨题提交 → `E_SCHEMA_INVALID`。
+2. **端点无频控**：`accuse` 同一房间 **4 秒冷却 + 每小时 12 次**（≈36 次模型调用），超限 429 `E_RATE_LIMITED`；board/link 不受影响。
+3. **模型理由直接展示给玩家**：`contradicted` 只回作者文案「不成立。现有证据支持不了这个判断。」，模型 reason 只进审计，避免幻觉/剧透。
+4. **服务端静态 import content 模块**：`deduction.audit.ts` 改为动态 import + try/catch，内容模块语法错误不再拖垮服务启动（与 ModuleHost 的 fault-soft 一致）。
+
+### 变更
+- 推理板前端：指控按问题分组渲染（不再固定用第一题）。
+- `manifest.budget.maxLlmCallsPerRoomHour` 12 → 36（12 次指控 × 3 票）。
+- `docs/03` §5.2.13 补频控说明。
+
+### 验证
+- `content/modules/deduction` 34 例（新增 3 例 P0 回归）
+- `apps/server/src/deduction.route.test.ts` 9 例（新增 2 例频控）

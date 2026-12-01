@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "caseId": "case_blank_page",
+  "note": "作者定义的密谋线：id 固定，所以 deduction/case_blank_page.json 的 sources 能稳定对齐。夜间导演另行生成的线不参与本案卷。",
+  "plots": [
+    {
+      "id": "case_lab",
+      "goal": "查清实验楼 302 示波器失窃的真相",
+      "actors": ["npc_lin", "npc_bai"],
+      "leakPoints": ["门禁记录：当晚只有学生会的人进出过", "失窃报告：302 的门锁没有被撬"],
+      "forbidReveal": "搬走示波器的人是三年前被休学的沈迟"
+    },
+    {
+      "id": "case_shen",
+      "goal": "查清沈迟当年为什么被休学",
+      "actors": ["npc_yan", "npc_zhou"],
+      "leakPoints": ["沈迟的处分档案：理由一栏是空的"],
+      "forbidReveal": "那份处分是替别人顶下来的"
+    },
+    {
+      "id": "case_deal",
+      "goal": "查清今年奖学金名额的去向",
+      "actors": ["npc_zhou", "npc_bai"],
+      "leakPoints": ["名额交换的账目"],
+      "forbidReveal": "名额被拿去换了企业赞助"
+    },
+    {
+      "id": "case_journal",
+      "goal": "查清校刊合订本被撕走的十二页",
+      "actors": ["npc_bai", "npc_lin"],
+      "leakPoints": ["半页被撕下的校刊复印件"],
+      "forbidReveal": "撕页的人是白晓通"
+    }
+  ]
+}

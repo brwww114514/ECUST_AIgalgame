@@ -62,6 +62,8 @@ import { LlmSwitch } from "./llm-switch.ts";
 import { LlmSettings, loadPersistedLlmSettings } from "./settings.ts";
 import { appearanceById, loadScenarios } from "./scenarios.ts";
 import { createDebugGate } from "./debug.ts";
+import { DeductionService } from "./deduction.service.ts";
+import { installDeductionAudit } from "./deduction.audit.ts";
 import type { AppDeps } from "./routes.ts";
 import { isStoreFault } from "./store-fault.ts";
 import { prepareDurableDirectory } from "../../../packages/engine/src/store-write.ts";
@@ -545,6 +547,12 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
     timer.unref?.();
   }
 
+  // 推理判定审计（P2）：旁路 jsonl，不进世界状态
+  installDeductionAudit(dataRoot);
+
+  // 推理板动作（3.9.0）：直接调 deduction 模块工具，不进回合
+  const deduction = new DeductionService({ store, arbiter, registry, modules, llm });
+
   const map = new MapService({
     store,
     turn,
@@ -599,6 +607,7 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
     },
     /** dev/v2 群聊回合宿主（HTTP 接线见 routes.ts；#90 快照保存需要 dataDir 定位房间文件） */
     conversation: { host: conversation, modes: conversationModes, dataDir: dataRoot },
+    deduction,
     turn,
     map,
     settings,

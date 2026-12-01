@@ -1,0 +1,201 @@
+{
+  "schemaVersion": 1,
+  "arcId": "arc_blank_page",
+  "title": "空白页",
+  "opening": {
+    "id": "op_blank_page",
+    "shots": [
+      { "text": "还书记得盖章。", "note": "盖章声" },
+      { "text": "302 的东西，还在这里。", "note": "一封没有署名的信" },
+      { "text": "奉贤校区，到了。", "note": "校车驶过通海湖" },
+      { "text": "嘀。", "note": "闸机" },
+      { "text": "她没有抬头，只是把章按下去。", "note": "林静 · 借还台" },
+      { "text": "风翻过一页，停在被整齐撕走的那一页。", "note": "台阶上的旧校刊" },
+      { "text": "《空白页》", "note": "标题" }
+    ]
+  },
+  "beats": [
+    {
+      "id": "b1_periodicals",
+      "act": 1,
+      "where": "loc_library",
+      "must": { "at": "loc_library" },
+      "brief": "书架最上层那排《校刊》合订本，第十二页被整齐撕走。",
+      "mark": "m1_register",
+      "next": "b2_seal",
+      "patience": 0
+    },
+    {
+      "id": "b2_seal",
+      "act": 1,
+      "where": "loc_lab_25",
+      "must": { "at": "loc_lab_25" },
+      "brief": "实验楼 302 的门上贴着新封条，日期是九月二十九。",
+      "next": "b3_dorm"
+    },
+    {
+      "id": "b3_dorm",
+      "act": 1,
+      "where": "loc_dorm3",
+      "must": { "all": [{ "at": "loc_dorm3" }, { "phase": "night" }] },
+      "brief": "熄灯后马骁在阳台打电话，反复说「再等等，钱我肯定还」。",
+      "next": "b4_rumor"
+    },
+    {
+      "id": "b4_rumor",
+      "act": 1,
+      "where": "loc_library",
+      "must": {
+        "any": [
+          { "attr": { "who": "npc_bai", "key": "trust", "gte": 20 } },
+          { "attr": { "who": "npc_ma", "key": "trust", "gte": 20 } }
+        ]
+      },
+      "brief": "有人主动凑过来：「有料？说说看。」",
+      "next": "b5_ledger"
+    },
+    {
+      "id": "b5_ledger",
+      "act": 2,
+      "where": "loc_canteen",
+      "must": {
+        "any": [
+          { "attr": { "who": "npc_jin", "key": "trust", "gte": 50 } },
+          { "attr": { "who": "plr", "key": "money", "gte": 30 } }
+        ]
+      },
+      "brief": "后勤进货单上，那台示波器被记成了「废旧设备」。",
+      "unlock": "access_backdoor",
+      "next": "b6_witness"
+    },
+    {
+      "id": "b6_witness",
+      "act": 2,
+      "where": "loc_playground",
+      "must": { "attr": { "who": "npc_lu", "key": "trust", "gte": 50 } },
+      "brief": "卢铁承认九月二十八夜里，实验楼侧门有两个人。",
+      "unlock": "night_access",
+      "next": "b7_pages"
+    },
+    {
+      "id": "b7_pages",
+      "act": 2,
+      "where": "loc_library",
+      "must": { "attr": { "who": "npc_bai", "key": "trust", "gte": 55 } },
+      "brief": "白晓通给了半页复印件，署名处被剪掉。",
+      "unlock": "access_archive",
+      "next": "b8_file"
+    },
+    {
+      "id": "b8_file",
+      "act": 2,
+      "where": "loc_teaching_1",
+      "must": { "attr": { "who": "npc_yan", "key": "trust", "gte": 70 } },
+      "brief": "沈迟的处分档案上，理由一栏是空的。",
+      "unlock": "access_records",
+      "next": "b9_borrow"
+    },
+    {
+      "id": "b9_borrow",
+      "act": 2,
+      "where": "loc_library",
+      "must": { "attr": { "who": "npc_lin", "key": "trust", "gte": 60 } },
+      "brief": "借阅记录显示，沈迟最后一次借的正是那本合订本。",
+      "unlock": "access_periodicals",
+      "next": "b10_deal"
+    },
+    {
+      "id": "b10_deal",
+      "act": 2,
+      "where": "loc_teaching_1",
+      "must": { "attr": { "who": "npc_zhou", "key": "trust", "gte": 80 } },
+      "brief": "周明远承认：名额在报到学院之前就定好了。",
+      "unlock": "access_union",
+      "next": "b11_side_door"
+    },
+    {
+      "id": "b11_side_door",
+      "act": 3,
+      "where": "loc_lab_25",
+      "must": { "marks": { "gte": 3 } },
+      "brief": "夜里十点十五，实验楼侧门。他问你：要真相，还是要一个能交差的答案？",
+      "absorbAfter": 70,
+      "absentMark": "m3_missed_door",
+      "next": "b12_full"
+    },
+    {
+      "id": "b12_full",
+      "act": 3,
+      "where": "loc_library",
+      "must": { "marks": { "gte": 4 } },
+      "brief": "十二页终于拼齐：名额、赞助、被改过的实验数据。",
+      "next": "b13_choice"
+    },
+    {
+      "id": "b13_choice",
+      "act": 3,
+      "where": "loc_library",
+      "must": { "marks": { "gte": 3 } },
+      "brief": "沈迟只有这一周的临时工牌。你要怎么用它？",
+      "next": "end"
+    }
+  ],
+  "endings": [
+    {
+      "id": "end_d_reform",
+      "title": "改制",
+      "when": {
+        "all": [
+          { "marks": { "gte": 4 } },
+          { "attr": { "who": "npc_lin", "key": "trust", "gte": 60 } },
+          { "attr": { "who": "npc_bai", "key": "trust", "gte": 60 } },
+          { "attr": { "who": "npc_lu", "key": "trust", "gte": 60 } },
+          { "attr": { "who": "npc_jin", "key": "trust", "gte": 60 } },
+          { "attr": { "who": "npc_ma", "key": "trust", "gte": 60 } },
+          { "attr": { "who": "npc_yan", "key": "trust", "gte": 60 } },
+          { "attr": { "who": "npc_zhou", "key": "trust", "gte": 60 } }
+        ]
+      },
+      "text": "报道没有发。但评审流程公开了，申诉通道也建了起来。沈迟以校友的身份回来讲了一次课。真相没有公开，结构变了。"
+    },
+    {
+      "id": "end_a_public",
+      "title": "公开",
+      "when": {
+        "all": [
+          { "marks": { "gte": 4 } },
+          {
+            "any": [
+              { "attr": { "who": "npc_bai", "key": "trust", "gte": 70 } },
+              { "attr": { "who": "npc_lu", "key": "trust", "gte": 70 } }
+            ]
+          }
+        ]
+      },
+      "text": "校刊复刊，报道发出。周明远被免，严守一调岗，白晓通署了名。真相之后，愿意说话的人更少了。"
+    },
+    {
+      "id": "end_c_suppress",
+      "title": "压下",
+      "when": {
+        "all": [
+          { "marks": { "gte": 2 } },
+          { "attr": { "who": "npc_zhou", "key": "trust", "gte": 80 } }
+        ]
+      },
+      "text": "你保住了名额，也保住了推荐。你成了上一幕里你最看不起的那个人。"
+    },
+    {
+      "id": "end_b_private",
+      "title": "私了",
+      "when": { "marks": { "gte": 2 } },
+      "text": "沈迟拿回了名誉，安静离校；名额改回六个。三年后，同样的事又发生了一次。"
+    },
+    {
+      "id": "end_fallback",
+      "title": "空白页",
+      "when": { "all": [] },
+      "text": "那年没有人偷走什么。只是有人在纸上留了空白，而所有人都同意不去问那页去哪了。"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "arcId": "arc_blank_page",
+  "title": "空白页",
+  "summary": "十月，实验楼 302 的示波器失窃；过刊室的《校刊》被撕走 12 页；奖学金名额从 6 减到 4。三件事是同一件事的三个碎片。",
+  "fCap": 2.7,
+  "maxFPerAct1": 0.35,
+  "escalation": 0.15,
+  "absentTax": 1.2,
+  "maxMarksPerAct": 3,
+  "notes": [
+    "fCap = Σ 全部 mark.w × 2（放大上限）= 1.35 × 2 = 2.7；改 mark.w 必须同步改 fCap，否则四档阈值漂移",
+    "第一幕结束 F 不得超过 maxFPerAct1；早锁那枚痕（m1）在第二幕之前不计入 F"
+  ]
+}

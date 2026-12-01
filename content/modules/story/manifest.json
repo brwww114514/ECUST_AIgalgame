@@ -1,0 +1,26 @@
+{
+  "id": "story",
+  "name": "主线·空白页",
+  "version": "0.1.0",
+  "apiVersion": 3,
+  "dependsOn": [],
+  "capabilities": {
+    "intents": [],
+    "tools": [],
+    "triggers": ["morning", "noon", "afternoon", "evening", "night"],
+    "views": [],
+    "contentFiles": ["../../story/arc.json", "../../story/fate.json", "../../story/meta.json"],
+    "keywords": []
+  },
+  "priority": 10,
+  "costWeight": 0,
+  "budget": {
+    "maxLlmCallsPerRoomHour": 0,
+    "maxTokensPerTurn": 0
+  },
+  "limits": {
+    "proposalsPerTurn": 8,
+    "maxArrayItems": 20
+  },
+  "entryLocations": []
+}

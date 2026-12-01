@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "arcId": "arc_blank_page",
+  "marks": [
+    {
+      "id": "m1_register",
+      "w": 0.15,
+      "label": "登记本上的名字",
+      "detect": { "beat": "b1_periodicals" },
+      "closures": ["c_access"],
+      "echo": "过刊室的登记本上，那一行是你的字。",
+      "actExempt": 1
+    },
+    {
+      "id": "m2_told_zhou",
+      "w": 0.35,
+      "label": "你把线索告诉了周明远",
+      "detect": { "choice": "tell_zhou" },
+      "closures": ["c_evidence"],
+      "echo": "那天下午你把复印件交出去，第二天档案袋就是空的。"
+    },
+    {
+      "id": "m3_missed_door",
+      "w": 0.35,
+      "label": "十点十五分你没有去侧门",
+      "detect": { "absent": "b11_side_door" },
+      "closures": ["c_witness"],
+      "echo": "侧门的灯亮到十点半。你后来听说，那天夜里有人被带走。"
+    },
+    {
+      "id": "m4_paid_debt",
+      "w": 0.25,
+      "label": "你替马骁还了那笔钱",
+      "detect": { "choice": "pay_debt" },
+      "closures": ["c_trust"],
+      "echo": "他从此不再提那两千块，也不再提那天晚上。"
+    },
+    {
+      "id": "m5_public_accuse",
+      "w": 0.25,
+      "label": "你在众人面前点了白晓通的名字",
+      "detect": { "choice": "accuse_bai" },
+      "closures": ["c_evidence"],
+      "echo": "她笑着听完，第二天把剩下的复印件烧了。"
+    }
+  ],
+  "counters": [
+    {
+      "id": "c1_backup",
+      "negates": "m2_told_zhou",
+      "w": 0.35,
+      "requires": [
+        { "attr": { "who": "npc_bai", "key": "trust", "gte": 55 } },
+        { "attr": { "who": "npc_lin", "key": "trust", "gte": 60 } }
+      ],
+      "cost": "白晓通从此被周明远记恨",
+      "window": "act2"
+    },
+    {
+      "id": "c2_ledger",
+      "negates": "m2_told_zhou",
+      "w": 0.35,
+      "requires": [{ "attr": { "who": "npc_jin", "key": "trust", "gte": 50 } }],
+      "cost": "替金满堂担一次「私卖设备」的嫌疑",
+      "window": "act2"
+    },
+    {
+      "id": "c3_lu_testify",
+      "negates": "m3_missed_door",
+      "w": 0.35,
+      "requires": [{ "attr": { "who": "npc_lu", "key": "trust", "gte": 70 } }],
+      "cost": "卢铁被移出田径队",
+      "window": "act3"
+    },
+    {
+      "id": "c4_file",
+      "negates": "m1_register",
+      "w": 0.15,
+      "requires": [{ "attr": { "who": "npc_yan", "key": "trust", "gte": 70 } }],
+      "cost": "严守一这一年的评优彻底作废",
+      "window": "act3"
+    }
+  ]
+}

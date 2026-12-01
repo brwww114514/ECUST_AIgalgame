@@ -1,4 +1,5 @@
 import { mkdir, open, rename, stat, writeFile } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type { Envelope } from "../../shared/src/contract/types.ts";
 
@@ -36,9 +37,24 @@ async function syncDirectory(directory: string, newChild?: string): Promise<void
   }
   try {
     if (newChild) await mkdir(newChild);
-    await handle.sync();
+    await syncDirectoryHandle(handle);
   } finally {
     await handle.close();
+  }
+}
+
+/**
+ * 目录句柄 fsync。Linux 上用它确认「新目录项已落盘」；Windows 不允许对目录句柄 fsync
+ * （Node 抛 EPERM/EACCES），而 NTFS 的 rename 本身走元数据日志、无法再加强这一保证，
+ * 所以在 win32 上降级为 no-op，其余平台仍 fail-fast。
+ */
+async function syncDirectoryHandle(handle: FileHandle): Promise<void> {
+  try {
+    await handle.sync();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) return;
+    throw error;
   }
 }
 
@@ -88,7 +104,7 @@ export class RoomLogWriter {
       await writeFile(temporary, body, { encoding: "utf8", flush: true });
       await rename(temporary, file);
       try {
-        await directory.sync();
+        await syncDirectoryHandle(directory);
       } catch (cause) {
         throw new StoreCommitUnknownError(cause);
       }

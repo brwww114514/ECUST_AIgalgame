@@ -1,0 +1,215 @@
+import { describe, expect, it } from "vitest";
+import { makeCtx, makeRoom } from "@galgame/testkit";
+import caseJson from "../../deduction/case_blank_page.json" with { type: "json" };
+import admod, { currentJudgeId, installJudge } from "./module.ts";
+import {
+  guardJudge,
+  makeRuleJudge,
+  type CaseFile,
+  type DeductionJudge,
+  type JudgeRequest,
+  type Verdict,
+} from "./judge.ts";
+
+const CASE = caseJson as unknown as CaseFile;
+const SELF = "plr_self";
+
+function ctxWith(evidence: string, facts: string, withPlots = true) {
+  const state = makeRoom();
+  const me = state.entities[SELF]!;
+  me.attrs["deduction_evidence"] = evidence;
+  me.attrs["deduction_facts"] = facts;
+  if (withPlots) {
+    // 作者线已经铺好（模拟玩家已经打开过案卷）
+    state.plots = [
+      { id: "case_lab", goal: "g", actors: ["npc_a", "npc_b"], status: "active", leakPoints: ["a", "b"] },
+      { id: "case_shen", goal: "g", actors: ["npc_a", "npc_b"], status: "active", leakPoints: ["c"] },
+      { id: "case_deal", goal: "g", actors: ["npc_a", "npc_b"], status: "active", leakPoints: ["d"] },
+      { id: "case_journal", goal: "g", actors: ["npc_a", "npc_b"], status: "active", leakPoints: ["e"] },
+    ] as typeof state.plots;
+  }
+  return makeCtx({ state });
+}
+
+function req(over: Partial<JudgeRequest> = {}): JudgeRequest {
+  const base: JudgeRequest = {
+    caseId: CASE.caseId,
+    questionId: "q_who",
+    answerId: "shen_chi",
+    holdings: { evidence: ["e_door_log", "e_theft_report", "e_shen_chi_file"], facts: ["f_shen_chi"] },
+    candidates: CASE.candidates,
+    requirement: { minEvidence: 3, requiredFacts: ["f_shen_chi"] },
+    budget: { timeoutMs: 1000 },
+  };
+  return { ...base, ...over };
+}
+
+describe("推理判定：规则判定器（纯函数）", () => {
+  const judge = makeRuleJudge(CASE);
+
+  it("证据与结论齐了 → confirmed", async () => {
+    const v = await judge.decide(req());
+    expect(v).toMatchObject({ kind: "confirmed", solutionId: "sol_who_shen_chi", via: "rule" });
+  });
+
+  it("缺结论 → insufficient，并指出缺什么", async () => {
+    const v = await judge.decide(req({ holdings: { evidence: ["e_door_log", "e_theft_report", "e_shen_chi_file"], facts: [] } }));
+    expect(v.kind).toBe("insufficient");
+    if (v.kind === "insufficient") expect(v.missing).toContain("f_shen_chi");
+  });
+
+  it("线索不够条数 → insufficient", async () => {
+    const v = await judge.decide(req({ holdings: { evidence: ["e_door_log"], facts: ["f_shen_chi"] } }));
+    expect(v.kind).toBe("insufficient");
+  });
+
+  it("答错人 → contradicted（不是证据不足）", async () => {
+    const v = await judge.decide(req({ answerId: "npc_zhou" }));
+    expect(v.kind).toBe("contradicted");
+  });
+});
+
+describe("推理判定：判定器可替换（决策模型接口）", () => {
+  const rule = makeRuleJudge(CASE);
+
+  it("模型给合法结论 → 采用", async () => {
+    const model: DeductionJudge = { id: "fake-model", decide: async () => ({ kind: "confirmed", solutionId: "sol_who_shen_chi", via: "model" }) };
+    const guarded = guardJudge(model, rule, CASE);
+    const v = await guarded.decide(req());
+    expect(v).toMatchObject({ kind: "confirmed", via: "model" });
+  });
+
+  it("模型编了一个不存在的解 → 回落规则判定", async () => {
+    const model: DeductionJudge = { id: "fake-model", decide: async () => ({ kind: "confirmed", solutionId: "sol_invented", via: "model" }) };
+    const guarded = guardJudge(model, rule, CASE);
+    const v = await guarded.decide(req({ holdings: { evidence: [], facts: [] } }));
+    expect(v.kind).toBe("insufficient"); // 规则的结论
+  });
+
+  it("模型想绕过证据门槛 → 回落", async () => {
+    const model: DeductionJudge = { id: "fake-model", decide: async () => ({ kind: "confirmed", solutionId: "sol_who_shen_chi", via: "model" }) };
+    const guarded = guardJudge(model, rule, CASE);
+    const v = await guarded.decide(req({ holdings: { evidence: [], facts: [] } }));
+    expect(v.via).toBe("rule");
+    expect(v.kind).toBe("insufficient");
+  });
+
+  it("模型抛错 → 回落规则", async () => {
+    const model: DeductionJudge = {
+      id: "broken-model",
+      decide: async () => {
+        throw new Error("down");
+      },
+    };
+    const guarded = guardJudge(model, rule, CASE);
+    const v = await guarded.decide(req());
+    expect(v.kind).toBe("confirmed");
+    expect(v.via).toBe("rule");
+  });
+
+  it("模型返回非结论形态 → 回落", async () => {
+    const model = { id: "weird", decide: async () => ({ kind: "maybe" }) } as unknown as DeductionJudge;
+    const guarded = guardJudge(model, rule, CASE);
+    const v = await guarded.decide(req());
+    expect(v.via).toBe("rule");
+  });
+
+  it("installJudge 之后模块用的是被守门的判定器", () => {
+    installJudge({ id: "fake-model", decide: async () => ({ kind: "undecided", reason: "", via: "model" }) });
+    expect(currentJudgeId()).toBe("guarded(fake-model)");
+    installJudge(null as unknown as DeductionJudge); // 复位成案卷配置
+    expect(currentJudgeId()).toBe("model"); // 案卷目前配的是模型判定器（三票 + 守门）
+  });
+});
+
+describe("推理模块：工具行为", () => {
+  it("board：第一次打开案卷会铺下作者线（提案可落库）", async () => {
+    const out = await admod.tool!("deduction.board", {}, ctxWith("", "", false));
+    expect(out.ok).toBe(true);
+    expect(out.proposals.filter((p) => p.op === "plot.upsert")).toHaveLength(4);
+  });
+
+  it("board：列出线索与问题", async () => {
+    const out = await admod.tool!("deduction.board", {}, ctxWith("e_door_log,e_theft_report", ""));
+    expect(out.ok).toBe(true);
+    expect((out.facts ?? []).join("\n")).toContain("门禁记录");
+    expect((out.facts ?? []).join("\n")).toContain("q_who");
+  });
+
+  it("link：规则命中 → 推出结论并产出 attr.set", async () => {
+    const out = await admod.tool!("deduction.link", {}, ctxWith("e_door_log,e_theft_report", ""));
+    expect(out.ok).toBe(true);
+    expect(out.proposals.some((p) => p.op === "attr.set" && String((p.args as { key?: string }).key) === "deduction_facts")).toBe(true);
+    expect((out.facts ?? []).join("")).toContain("内部人员");
+  });
+
+  it("link：线索不够 → 不产出提案", async () => {
+    const out = await admod.tool!("deduction.link", {}, ctxWith("e_door_log", ""));
+    expect(out.proposals).toHaveLength(0);
+  });
+
+  it("accuse：条件齐 → 结案并落库两条属性", async () => {
+    const out = await admod.tool!(
+      "deduction.accuse",
+      { question: "q_who", answer: "shen_chi" },
+      ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi"),
+    );
+    expect(out.ok).toBe(true);
+    const keys = out.proposals.filter((p) => p.op === "attr.set").map((p) => (p.args as { key: string }).key);
+    expect(keys).toContain("deduction_solved");
+    expect(keys).toContain("deduction_verdict");
+  });
+
+  it("accuse：证据不足 → 不改世界", async () => {
+    const out = await admod.tool!("deduction.accuse", { question: "q_who", answer: "shen_chi" }, ctxWith("e_door_log", ""));
+    expect(out.proposals).toHaveLength(0);
+    expect((out.facts ?? []).join("")).toContain("证据还不够");
+  });
+
+  it("accuse：答错人 → 明确否定，且不结案", async () => {
+    const out = await admod.tool!(
+      "deduction.accuse",
+      { question: "q_who", answer: "npc_zhou" },
+      ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi"),
+    );
+    expect(out.proposals).toHaveLength(0);
+    expect((out.facts ?? []).join("")).toContain("不成立");
+  });
+
+  it("accuse：参数非法 → 结构化错误", async () => {
+    const out = await admod.tool!("deduction.accuse", { question: 1 }, ctxWith("", ""));
+    expect(out.ok).toBe(false);
+    expect(out.error?.code).toBe("E_SCHEMA_INVALID");
+  });
+});
+
+describe("P0 回归：问题闭集与文案", () => {
+  it("q_why 现在有可选答案，条件齐时能结案", async () => {
+    const out = await admod.tool!(
+      "deduction.accuse",
+      { question: "q_why", answer: "destroy_evidence" },
+      ctxWith("e_door_log,e_theft_report", "f_insider"),
+    );
+    expect(out.ok).toBe(true);
+    expect(out.proposals.some((p) => p.op === "attr.set" && String((p.args as { key?: string }).key) === "deduction_solved")).toBe(true);
+  });
+
+  it("拿动机的答案回答人物题 → 结构化拒绝", async () => {
+    const out = await admod.tool!("deduction.accuse", { question: "q_who", answer: "destroy_evidence" }, ctxWith("", ""));
+    expect(out.ok).toBe(false);
+    expect(out.error?.code).toBe("E_SCHEMA_INVALID");
+  });
+
+  it("模型给的 contradicted 理由不会原样展示给玩家", async () => {
+    installJudge({ id: "leaky", decide: async () => ({ kind: "contradicted", reason: "真凶其实是沈迟", via: "model" }) });
+    const out = await admod.tool!(
+      "deduction.accuse",
+      { question: "q_who", answer: "npc_zhou" },
+      ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi"),
+    );
+    const text = (out.facts ?? []).join("");
+    expect(text).toContain("不成立");
+    expect(text).not.toContain("沈迟");
+    installJudge(null as unknown as DeductionJudge);
+  });
+});

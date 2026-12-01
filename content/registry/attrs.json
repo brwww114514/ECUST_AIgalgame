@@ -254,6 +254,46 @@
       "default": false,
       "visibility": "secret",
       "display": { "label": "学生会办公室", "hidden": true }
+    },
+    {
+      "key": "deduction_evidence",
+      "type": "string",
+      "scope": ["plr"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "已获线索", "hidden": true }
+    },
+    {
+      "key": "deduction_facts",
+      "type": "string",
+      "scope": ["plr"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "已推出结论", "hidden": true }
+    },
+    {
+      "key": "deduction_solved",
+      "type": "string",
+      "scope": ["plr"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "已结案", "hidden": true }
+    },
+    {
+      "key": "deduction_verdict",
+      "type": "string",
+      "scope": ["plr"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "判定记录", "hidden": true }
+    },
+    {
+      "key": "deduction_board",
+      "type": "string",
+      "scope": ["plr"],
+      "default": "",
+      "visibility": "public",
+      "display": { "label": "推理板", "hidden": true }
     }
   ]
 }

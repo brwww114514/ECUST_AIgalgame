@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "caseId": "case_blank_page",
+  "title": "空白页",
+  "judge": { "kind": "model", "votes": 3, "timeoutMs": 4000 },
+  "sources": [
+    { "plot": "case_lab", "leak": 0, "evidence": "e_door_log" },
+    { "plot": "case_lab", "leak": 1, "evidence": "e_theft_report" },
+    { "plot": "case_shen", "leak": 0, "evidence": "e_shen_chi_file" },
+    { "plot": "case_deal", "leak": 0, "evidence": "e_deal_ledger" },
+    { "plot": "case_journal", "leak": 0, "evidence": "e_ledger_paper" }
+  ],
+  "questions": [
+    {
+      "id": "q_who",
+      "text": "谁把实验楼 302 的示波器搬走了？",
+      "answers": [
+        { "id": "shen_chi", "label": "沈迟" },
+        { "id": "npc_zhou", "label": "周明远" },
+        { "id": "npc_bai", "label": "白晓通" },
+        { "id": "npc_jin", "label": "金满堂" },
+        { "id": "npc_lu", "label": "卢铁" }
+      ]
+    },
+    {
+      "id": "q_why",
+      "text": "他为什么要搬走它？",
+      "answers": [
+        { "id": "destroy_evidence", "label": "为了销毁证据" },
+        { "id": "frame_zhou", "label": "为了嫁祸周明远" },
+        { "id": "sell_parts", "label": "为了拆件换钱" }
+      ]
+    }
+  ],
+  "evidence": [
+    { "id": "e_door_log", "name": "门禁记录：当晚只有学生会的人进出过" },
+    { "id": "e_theft_report", "name": "失窃报告：302 的门锁没有被撬" },
+    { "id": "e_shen_chi_file", "name": "沈迟的处分档案：理由一栏是空的" },
+    { "id": "e_deal_ledger", "name": "名额交换的账目" },
+    { "id": "e_ledger_paper", "name": "半页被撕下的校刊复印件" }
+  ],
+  "facts": [
+    { "id": "f_insider", "name": "这是内部人员做的", "hint": "还缺一条能说明有人进出 302 的证据" },
+    { "id": "f_shen_chi", "name": "搬走示波器的人是沈迟", "hint": "还缺一条能把某个具体的人和 302 联系起来的证据" },
+    { "id": "f_zhou_cover", "name": "周明远在替人压这件事", "hint": "还缺一条能说明谁在压这件事的证据" }
+  ],
+  "rules": [
+    { "id": "r1", "when": ["e_door_log", "e_theft_report"], "concludes": "f_insider" },
+    { "id": "r2", "when": ["f_insider", "e_shen_chi_file"], "concludes": "f_shen_chi" },
+    { "id": "r3", "when": ["e_deal_ledger", "f_shen_chi"], "concludes": "f_zhou_cover" }
+  ],
+  "solutions": [
+    {
+      "id": "sol_who_shen_chi",
+      "question": "q_who",
+      "answer": "shen_chi",
+      "requiresFacts": ["f_shen_chi"],
+      "minEvidence": 3
+    },
+    {
+      "id": "sol_why_evidence",
+      "question": "q_why",
+      "answer": "destroy_evidence",
+      "requiresFacts": ["f_insider"],
+      "minEvidence": 2
+    }
+  ]
+}

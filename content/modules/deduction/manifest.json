@@ -1,0 +1,21 @@
+{
+  "id": "deduction",
+  "name": "推理引擎",
+  "version": "0.1.0",
+  "apiVersion": 3,
+  "description": "线索 → 推导 → 指控 → 判定；判定是纯函数，可替换为决策模型（受闭集与证据门槛约束）。",
+  "dependsOn": [],
+  "capabilities": {
+    "intents": ["deduction.accuse"],
+    "keywords": ["推理", "推理板", "指控", "我认为", "凶手", "结案", "deduce"],
+    "tools": ["deduction.board", "deduction.link", "deduction.accuse"],
+    "triggers": [],
+    "views": [],
+    "contentFiles": ["../../deduction/case_blank_page.json", "../../deduction/plots_blank_page.json"]
+  },
+  "priority": 45,
+  "costWeight": 0,
+  "budget": { "maxLlmCallsPerRoomHour": 36, "maxTokensPerTurn": 1600 },
+  "limits": { "proposalsPerTurn": 8, "maxArrayItems": 16 },
+  "entryLocations": []
+}

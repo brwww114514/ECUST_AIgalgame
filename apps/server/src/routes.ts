@@ -6,6 +6,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { ActorId, Memory, MemoryRecord, Registry, RoomId, Store, Turn, TurnEvent, WorldState } from "../../../packages/shared/src/contract/types.ts";
 import type { ConversationEvent, GossipEvent, MessageDigest, UtteranceModeDef } from "../../../packages/shared/src/contract/v2.ts";
+import { isDeductionAction, type DeductionService } from "./deduction.service.ts";
 import { projectEventsForPlayer, playerOf, projectStateForPlayer, projectTurnEventForPlayer } from "./outbound-secrets.ts";
 import { projectConversationEvents, saveSnapshot, sessionSnapshotPath, type ConversationHostV2 } from "../../../packages/engine/src/v2/index.ts";
 import { DialogueBodySchema, TickBodySchema, TravelBodySchema, zodMessage } from "./map.data.ts";
@@ -93,6 +94,8 @@ export interface AppDeps {
   };
   /** dev/v2：群聊会话宿主（未接线时不注册端点；#90 起会话从独立快照文件恢复，见 bootstrap.ts） */
   conversation?: { host: ConversationHostV2; modes?: Map<string, UtteranceModeDef>; dataDir?: string };
+  /** 推理板动作（3.9.0）：board / link / accuse，不进回合 */
+  deduction?: DeductionService;
   /** 管理操作日志 */
   adminLog?: AdminLog;
   /** Cookie 写请求 CSRF 允许的 Origin（authRequired=1 时用） */
@@ -115,6 +118,14 @@ function sseWrite(raw: NodeJS.WritableStream, event: string, data: unknown): voi
 }
 
 /** dev/v2 群聊回合请求：speaker 由 guardRoom 绑定后的 actorId 决定，客户端不能代别人发言 */
+/** 推理板请求体（3.9.0）：只有 accuse 需要 question/answer */
+const DeductionBodySchema = z
+  .object({
+    question: z.string().min(1).max(64).optional(),
+    answer: z.string().min(1).max(96).optional(),
+  })
+  .strict();
+
 const ConversationBodySchema = z
   .object({
     actorId: z.string().min(1).optional(),
@@ -1225,6 +1236,37 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     return safe(reply, () => deps.map.tick(roomId, { ...parsed.data, ...(viewer ? { viewer } : {}) }));
   });
 
+  /**
+   * 推理板动作（3.9.0 / §5.2.13）：board / link / accuse。
+   * 与对话回合解耦——判定是纯函数，写入仍经 Arbiter（atomic，cause=tick）。
+   */
+  app.post("/api/v1/rooms/:roomId/deduction/:action", async (req, reply) => {
+    const { roomId, action } = req.params as { roomId: string; action: string };
+    if (!isDeductionAction(action)) {
+      return reply.code(400).send({ ok: false, code: "E_SCHEMA_INVALID", message: "action 只能是 board / link / accuse" });
+    }
+    if (!(await roomGate(roomId, reply))) return reply;
+    const parsed = DeductionBodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) return schemaError(zodMessage(parsed.error));
+    if (action === "accuse" && (!parsed.data.question || !parsed.data.answer)) {
+      return reply.code(400).send({ ok: false, code: "E_SCHEMA_INVALID", message: "accuse 需要 {question, answer}" });
+    }
+    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+    if (!access) return reply;
+    if (actionsPaused(reply)) return reply;
+    if (!deps.deduction) {
+      return reply.code(404).send({ ok: false, code: "E_TOOL_UNKNOWN", message: "推理板未装配" });
+    }
+    const viewer = access.userId ? playerOf(access.state, access.userId) : undefined;
+    const result = await deps.deduction.run(roomId, action, parsed.data, viewer);
+    if (!result.ok) {
+      const code = result.code ?? "E_TOOL_UNKNOWN";
+      const status =
+        code === "E_SCHEMA_INVALID" ? 400 : code === "E_PRECONDITION" ? 409 : code === "E_RATE_LIMITED" ? 429 : 404;
+      return reply.code(status).send({ ok: false, code, message: result.message ?? "" });
+    }
+    return { ok: true, facts: result.facts, applied: result.applied, board: result.board };
+  });
   app.post("/api/v1/rooms/:roomId/map/dialogue", async (req, reply) => {
     const { roomId } = req.params as { roomId: string };
     if (!(await roomGate(roomId, reply))) return reply;

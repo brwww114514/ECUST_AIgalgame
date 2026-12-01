@@ -133,6 +133,46 @@ function isLive(state: WorldState, id: string): boolean {
   return entity !== undefined && entity.status !== "tombstoned";
 }
 
+/** 作者线的 id 前缀：这些线是案卷必需的，不允许被夜间配额回收。 */
+export const PINNED_PLOT_PREFIX = "case_";
+
+/**
+ * 夜间配额收口：超过上限（limit-1，留一格给今晚新开的线）时，把**往夜**的普通线结案。
+ * - 作者线（`case_*`）永远不回收：它们承载推理案卷的线索，回收了案子就断了；
+ * - 只动 createdDay < 今天的线：今晚刚开的线不在同一夜被自己关掉；
+ * - 普通线不够腾位时返回 undefined（调用方 fail-soft，不硬开新线）。
+ */
+export function closablePlotProposals(
+  state: WorldState,
+  limit: number,
+  pinnedPrefix: string = PINNED_PLOT_PREFIX,
+): Proposal[] | undefined {
+  const active = state.plots.filter((p) => p.status === "active");
+  const over = active.length - (limit - 1);
+  if (over <= 0) return [];
+  const closable = active
+    .filter((p) => !p.id.startsWith(pinnedPrefix))
+    .filter((p) => (p.createdDay ?? 0) < state.clock.day)
+    .sort((a, b) => (a.createdDay ?? 0) - (b.createdDay ?? 0) || (a.id < b.id ? -1 : 1));
+  if (closable.length < over) return undefined;
+  return closable.slice(0, over).map((plot) => ({
+    op: "plot.upsert",
+    reason: "夜间密谋配额收口：往夜剧情结案",
+    by: "tick",
+    args: {
+      id: plot.id,
+      goal: plot.goal,
+      actors: plot.actors,
+      status: "resolved",
+      ...(plot.leverage ? { leverage: plot.leverage } : {}),
+      ...(plot.risk !== undefined ? { risk: plot.risk } : {}),
+      ...(plot.tone ? { tone: plot.tone } : {}),
+      ...(plot.leakPoints ? { leakPoints: plot.leakPoints } : {}),
+      ...(plot.forbidReveal ? { forbidReveal: plot.forbidReveal } : {}),
+      ...(plot.guard ? { guard: plot.guard } : {}),
+    },
+  }));
+}
 export class MapService {
   private readonly deps: MapServiceDeps;
   private readonly content: MapContent;
@@ -749,31 +789,9 @@ export class MapService {
    * 只结案往夜（createdDay < 今天）的 active plot：本夜刚起的剧情不在同一夜被自己关掉。
    */
   private closablePlots(state: WorldState): Proposal[] | undefined {
-    const active = state.plots.filter((p) => p.status === "active");
-    const over = active.length - (DEFAULT_LIMITS.plots - 1);
-    if (over <= 0) return [];
-    const olds = active
-      .filter((p) => (p.createdDay ?? 0) < state.clock.day)
-      .sort((a, b) => (a.createdDay ?? 0) - (b.createdDay ?? 0) || (a.id < b.id ? -1 : 1));
-    if (olds.length < over) return undefined;
-    return olds.slice(0, over).map((plot) => ({
-      op: "plot.upsert",
-      reason: "夜间密谋配额收口：往夜剧情结案",
-      by: "tick",
-      args: {
-        id: plot.id,
-        goal: plot.goal,
-        actors: plot.actors,
-        status: "resolved",
-        ...(plot.leverage ? { leverage: plot.leverage } : {}),
-        ...(plot.risk !== undefined ? { risk: plot.risk } : {}),
-        ...(plot.tone ? { tone: plot.tone } : {}),
-        ...(plot.leakPoints ? { leakPoints: plot.leakPoints } : {}),
-        ...(plot.forbidReveal ? { forbidReveal: plot.forbidReveal } : {}),
-        ...(plot.guard ? { guard: plot.guard } : {}),
-      },
-    }));
+    return closablePlotProposals(state, DEFAULT_LIMITS.plots);
   }
+
 
   /**
    * Store 契约只保证回放 API；生产实现（FileStore / EventSourcedStore）另有 `load()`，

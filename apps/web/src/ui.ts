@@ -2,7 +2,7 @@
 import { httpFailMessage } from "./http.ts";
 import type { DraftStatus, MapScene, MapSceneStatus, Phase } from "./api.ts";
 
-export type LineKind = "player" | "narrative" | "npc" | "system" | "fact";
+export type LineKind = "player" | "narrative" | "npc" | "system" | "fact" | "action";
 
 export interface Line {
   id: number;

@@ -39,6 +39,8 @@ export interface InteriorMapProps {
   onTalk: (actorId: string, name: string) => void;
   /** 点出口：回到校园大地图 */
   onExit: () => void;
+  /** 周围可说话的 NPC（室内坐标系，距离 ≤ TALK_DIST） */
+  onNearbyChange?: (ids: string[]) => void;
 }
 
 export default function InteriorMap({
@@ -49,6 +51,7 @@ export default function InteriorMap({
   busy,
   onTalk,
   onExit,
+  onNearbyChange,
 }: InteriorMapProps) {
   const { width: W, height: H } = interior;
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -60,6 +63,12 @@ export default function InteriorMap({
   const [ready, setReady] = useState(false);
   const [nearNpc, setNearNpc] = useState<{ id: string; name: string } | null>(null);
   const [nearExit, setNearExit] = useState(false);
+  /** 点了够不着的 NPC：2.2 秒的虚线脉冲圈 + 「走近一点」 */
+  const [nudge, setNudge] = useState<string | null>(null);
+  const nudgeTimerRef = useRef<number | null>(null);
+  const nearbyKeyRef = useRef<string>("");
+  const onNearbyChangeRef = useRef(onNearbyChange);
+  onNearbyChangeRef.current = onNearbyChange;
   /** 出口同样要"离开过一次范围"才武装，避免刚进门就触发离开 */
   const exitArmedRef = useRef(false);
   const exitDwellRef = useRef<{ since: number; fired: boolean }>({ since: 0, fired: false });
@@ -200,14 +209,21 @@ export default function InteriorMap({
       if (!p) return;
       let best: { id: string; name: string } | null = null;
       let bestD = TALK_DIST;
+      const nearIds: string[] = [];
       for (const n of npcs) {
         const d = Math.hypot(n.x - p.x, n.y - p.y);
+        if (d < TALK_DIST) nearIds.push(n.id);
         if (d < bestD) {
           bestD = d;
           best = { id: n.id, name: n.name };
         }
       }
       setNearNpc((prev) => (prev?.id === best?.id ? prev : best));
+      const nearKey = nearIds.join(",");
+      if (nearKey !== nearbyKeyRef.current) {
+        nearbyKeyRef.current = nearKey;
+        onNearbyChangeRef.current?.(nearIds);
+      }
 
       // 靠近出口满 1.5 秒自动离开（和大地图进室内同一套手感）
       const near = Math.hypot(interior.exit.x - p.x, interior.exit.y - p.y) < EXIT_DIST;
@@ -266,11 +282,22 @@ export default function InteriorMap({
             <button
               type="button"
               key={n.id}
-              className={`campus-npc${isNear ? " near" : ""}${isTalking ? " talking" : ""}`}
+              className={`campus-npc${isNear ? " near" : ""}${isTalking ? " talking" : ""}${nudge === n.id ? " nudge" : ""}`}
               style={{ left: Math.round(n.x * SCALE), top: Math.round(n.y * SCALE) }}
-              onClick={() => onTalk(n.id, n.name)}
+              onClick={() => {
+                // 室内同样是"走到身边才能开口"，阈值与头顶气泡同一个 TALK_DIST
+                if (!isNear) {
+                  if (nudgeTimerRef.current !== null) window.clearTimeout(nudgeTimerRef.current);
+                  setNudge(n.id);
+                  nudgeTimerRef.current = window.setTimeout(() => setNudge(null), 2200);
+                  return;
+                }
+                setNudge(null);
+                onTalk(n.id, n.name);
+              }}
               disabled={busy}
-              title={`和${n.name}说话`}
+              title={isNear ? `和${n.name}说话` : `${n.name}离得太远，走近一点`}
+              aria-disabled={!isNear}
             >
               <img
                 src={`/portraits/npc-${n.id.replace(/^npc_/, "")}.png`}

@@ -110,6 +110,8 @@ export interface CampusMapProps {
   onEnter: (sceneId: string) => Promise<{ ok: boolean; message?: string }> | void;
   /** 走近带室内场景的点位（如图书馆）并点入口：进入室内地图 */
   onEnterInterior?: (sceneId: string) => void;
+  /** 周围可说话的 NPC（距离 ≤ TALK_DIST）：上层据此限制对话/公开说的触发 */
+  onNearbyChange?: (ids: string[]) => void;
 }
 
 export default function CampusMap({
@@ -122,6 +124,7 @@ export default function CampusMap({
   onTalk,
   onEnter,
   onEnterInterior,
+  onNearbyChange,
 }: CampusMapProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
@@ -129,6 +132,9 @@ export default function CampusMap({
   const [ready, setReady] = useState(false);
   const [nearScene, setNearScene] = useState<MapScene | null>(null);
   const [nearNpc, setNearNpc] = useState<{ id: string; name: string } | null>(null);
+  /** 点了够不着的 NPC：给一个 2.2 秒的虚线脉冲圈 + 「走近一点」提示 */
+  const [nudge, setNudge] = useState<string | null>(null);
+  const nudgeTimerRef = useRef<number | null>(null);
   /** 头顶气泡台词：只取房间图鉴里 met=true 的 NPC；换房间清空，图鉴失败保留上次成功值 */
   const [bubbles, setBubbles] = useState<BubbleState>({ roomId: "", mutters: {} });
 
@@ -227,6 +233,10 @@ export default function CampusMap({
   const prevNpcLocRef = useRef<Map<string, { locId: string; x: number; y: number }>>(new Map());
   const nearSceneRef = useRef<string>("");
   const nearNpcRef = useRef<string>("");
+  /** 上一帧「周围有谁」的 key：变了才回调，避免 160ms 一次的无谓重渲染 */
+  const nearbyKeyRef = useRef<string>("");
+  const onNearbyChangeRef = useRef(onNearbyChange);
+  onNearbyChangeRef.current = onNearbyChange;
   const enteredRef = useRef<string>("");
   const startRef = useRef("");
 
@@ -542,14 +552,21 @@ export default function CampusMap({
 
       let bestNpc: { id: string; name: string } | null = null;
       let bestNpcD = TALK_DIST;
+      const nearIds: string[] = [];
       for (const n of live.npcs) {
         // 在室内的 NPC 不参与大地图的靠近判定，否则会"和空气说话"
         if (interiorFor(n.locId)) continue;
         const d = Math.hypot(n.x - p.x, n.y - p.y);
+        if (d < TALK_DIST) nearIds.push(n.id);
         if (d < bestNpcD) {
           bestNpcD = d;
           bestNpc = { id: n.id, name: n.name };
         }
+      }
+      const nearKey = nearIds.join(",");
+      if (nearKey !== nearbyKeyRef.current) {
+        nearbyKeyRef.current = nearKey;
+        onNearbyChangeRef.current?.(nearIds);
       }
       const npcKey = bestNpc?.id ?? "";
       if (npcKey !== nearNpcRef.current) {
@@ -661,7 +678,7 @@ export default function CampusMap({
                 if (el) npcElRef.current.set(n.id, el);
                 else npcElRef.current.delete(n.id);
               }}
-              className={`campus-npc${isNear ? " near" : ""}${isTalking ? " talking" : ""}${walk ? " walking" : ""}`}
+              className={`campus-npc${isNear ? " near" : ""}${isTalking ? " talking" : ""}${walk ? " walking" : ""}${nudge === n.id ? " nudge" : ""}`}
               style={
                 {
                   left: Math.round(px * SCALE),
@@ -669,9 +686,21 @@ export default function CampusMap({
                   ...(walk ? { "--walk-ms": `${walk.ms}ms` } : {}),
                 } as React.CSSProperties
               }
-              onClick={() => onTalk(n.id, n.name)}
+              onClick={() => {
+                // 必须走到身边才能开口：`isNear` 是同一套 TALK_DIST 判定
+                if (!isNear) {
+                  // 静默无反应会让人以为点坏了：给圈 + 文案指引
+                  if (nudgeTimerRef.current !== null) window.clearTimeout(nudgeTimerRef.current);
+                  setNudge(n.id);
+                  nudgeTimerRef.current = window.setTimeout(() => setNudge(null), 2200);
+                  return;
+                }
+                setNudge(null);
+                onTalk(n.id, n.name);
+              }}
               disabled={busy}
-              title={`和${n.name}说话`}
+              title={isNear ? `和${n.name}说话` : `${n.name}离得太远，走近一点`}
+              aria-disabled={!isNear}
             >
               {/* 走近时头顶浮一句短台词：只提示"可以聊"，不打断你走路 */}
               {isNear && !talkingTo && mutter && <span className="campus-mutter">{mutter}</span>}

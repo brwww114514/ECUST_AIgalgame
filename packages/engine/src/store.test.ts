@@ -207,7 +207,8 @@ describe("FileStore 读档失败不污染已载入标记（issue #7）", () => {
     return d;
   }
 
-  it.skipIf(process.getuid?.() === 0)("目录权限恢复后重新载入原日志，并接续写入", async () => {
+  // Windows 的 chmod 不改变访问权限（0o000 仍然可读），该用例的前提只在 POSIX 成立
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("目录权限恢复后重新载入原日志，并接续写入", async () => {
     const dir = await tempDir();
     const seed = new FileStore(dir);
     await seed.append(ROOM, [env(1, "entity.created", { entity: npc })]);
@@ -258,7 +259,9 @@ describe("FileStore 读档失败不污染已载入标记（issue #7）", () => {
     expect((await store.snapshot(ROOM)).entities.npc_lin?.attrs.stamina).toBe(40);
   });
 
-  it("目录路径不可用（ENOTDIR）时 load 与 listRooms 都上抛，不当作空房间", async () => {
+  // Windows 上「文件占位当目录」抛的是 ENOENT（代码按"房间不存在"合法处理），
+  // ENOTDIR 这一分支只在 POSIX 可复现；非 ENOENT 必须上抛的语义由 Linux CI 覆盖
+  it.skipIf(process.platform === "win32")("目录路径不可用（ENOTDIR）时 load 与 listRooms 都上抛，不当作空房间", async () => {
     const base = await tempDir();
     // 用普通文件占位目录路径：readFile("<file>/room.jsonl") 与 readdir("<file>") 都稳定抛 ENOTDIR。
     // 与 chmod 用例不同，这条不依赖"非 root"，CI 以 root 跑时仍能覆盖「非 ENOENT 必须上抛」的分支。

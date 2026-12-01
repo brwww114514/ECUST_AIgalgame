@@ -12,7 +12,11 @@ import { CONTRACT_VERSION } from "../packages/shared/src/contract/version.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const failures: string[] = [];
-const ok = (item: string, detail: string): void => console.log(`OK ${item}: ${detail}`);
+let passed = 0;
+const ok = (item: string, detail: string): void => {
+  passed += 1;
+  console.log(`OK ${item}: ${detail}`);
+};
 const fail = (item: string, detail: string): void => {
   failures.push(`FAIL ${item}: ${detail}`);
 };
@@ -215,9 +219,41 @@ function interfaceMembers(src: string, name: string): Set<string> {
 }
 
 // ---------------------------------------------------------------- 汇总
+// ---------------------------------------------------------------- 9 引擎/服务端发射的错误码必须已登记（§7）
+// 背景：E_MODULE_LOAD / E_TOOL_NOT_FOUND / E_ABORTED 曾被引擎发射但没人登记，
+// 而旧检查只比对"文档 vs 契约联合类型"，扫不到"代码实际抛了什么"。
+{
+  const roots = ["packages/engine/src", "apps/server/src", "content/modules"];
+  const files: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) files.push(full);
+    }
+  };
+  for (const r of roots) walk(join(ROOT, r));
+  const declared = new Set<string>(ERROR_CODES);
+  const emitted = new Map<string, string>();
+  for (const f of files) {
+    const src = readFileSync(f, "utf8");
+    for (const m of src.matchAll(/\bcode\s*[:=]\s*"(E_[A-Z][A-Z0-9_]*)"/g)) {
+      const code = m[1]!;
+      if (!emitted.has(code)) emitted.set(code, f.slice(ROOT.length + 1));
+    }
+  }
+  const missing = [...emitted.entries()].filter(([c]) => !declared.has(c));
+  if (emitted.size === 0) {
+    fail("engine-codes", "没在 engine/server/modules 里扫到任何 code: \"E_...\" 发射点（正则失配？）");
+  } else if (missing.length > 0) {
+    fail("engine-codes", `代码发射但契约未登记：${missing.map(([c, f]) => `${c}@${f}`).join(", ")}`);
+  } else {
+    ok("engine-codes", `${emitted.size} 个发射码全部已登记`);
+  }
+}
 if (failures.length > 0) {
   for (const f of failures) console.error(f);
   console.error(`\n契约体检未通过：${failures.length} 项失败（CONTRACT_VERSION=${CONTRACT_VERSION}）`);
   process.exit(1);
 }
-console.log(`\n全部通过：8 项契约检查（CONTRACT_VERSION=${CONTRACT_VERSION}）`);
+console.log(`\n全部通过：${passed} 项契约检查（CONTRACT_VERSION=${CONTRACT_VERSION}）`);

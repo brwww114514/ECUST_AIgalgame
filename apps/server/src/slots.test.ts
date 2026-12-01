@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import Fastify from "fastify";
 import { tempDir } from "@galgame/testkit";
 import type { ServerConfig } from "./config.ts";
@@ -34,7 +35,9 @@ describe("SaveIndex 命名槽 (#98)", () => {
     const index = new SaveIndex(root, () => 500);
     const file = saveFilePath(root, "u_a");
     const { mkdir } = await import("node:fs/promises");
-    await mkdir(saveFilePath(root, "u_a").replace(/\/saves\.json$/, ""), { recursive: true });
+    // 必须用 path.dirname：正则 /\/saves\.json$/ 在 Windows 的 \ 分隔符上不匹配，
+    // 会把 mkdir 的目标变成 "…/saves.json" 目录，随后 writeFile 抛 EISDIR
+    await mkdir(path.dirname(saveFilePath(root, "u_a")), { recursive: true });
     await writeFile(file, JSON.stringify({ version: 1, userId: "u_a", saves: [entry("room_a")] }), "utf8");
     expect(await index.listSlots("u_a")).toEqual([]);
     expect((await index.list("u_a")).map((s) => s.roomId)).toEqual(["room_a"]);

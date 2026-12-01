@@ -631,3 +631,16 @@
 ### 验证
 - `content/modules/deduction` 34 例（新增 3 例 P0 回归）
 - `apps/server/src/deduction.route.test.ts` 9 例（新增 2 例频控）
+
+## 未发布 — 契约 3.10.0：错误码补登记 + 发射点巡检
+
+### 修复
+- 引擎发射但未登记的 3 个错误码补进 §7 与 `errors.ts`：`E_MODULE_LOAD`、`E_TOOL_NOT_FOUND`、`E_ABORTED`。
+- `ModuleOutcome.error.code` 从 `string` 收紧为 `ErrorCode`：模块自造码也必须在契约里（编译期拦截）。
+
+### 工具
+- `check:contract` 新增第 9 项：扫描 `packages/engine`、`apps/server`、`content/modules` 里所有 `code: "E_..."` 发射点，必须全部已登记（防止"文档绿、代码抛未登记码"的漂移）。
+- 汇总行改为动态计数（不再硬编码"8 项"）。
+
+### 测试
+- `modules.limits.test.ts` 的测试夹具从自造码 `E_DENY` 改为已登记的 `E_FORBIDDEN`。

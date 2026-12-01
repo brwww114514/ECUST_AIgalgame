@@ -5,6 +5,7 @@
  * Turn 用回合开始时的 `state0`，v2 用本步开头的 `ctx.state`；一旦世界在这之间被改过，
  * Arbiter 侧会整批 `E_PRECONDITION`（四问见 arbiter.expect.test.ts）。
  */
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { ApplyOptions, Envelope, LlmRequest, LlmResult, Proposal, RoomId } from "../../shared/src/index.ts";
 import { DefaultArbiter } from "./arbiter.ts";
@@ -36,7 +37,8 @@ function deltaJson(key: string, delta: number): string {
 async function makeTurn(raw: string) {
   const store = new EventSourcedStore({ worldId: "w", locId: "loc_gate" });
   // 用真实 content/registry：attr.delta 的键必须在 registry 里声明（I2），否则 Arbiter 会拒
-  const registry = new JsonRegistry(undefined, new URL("../../../content/registry", import.meta.url).pathname);
+  // 必须 fileURLToPath：URL.pathname 在 Windows 上给出 "/D:/..."，JsonRegistry 会读到空目录（attrs=0）
+  const registry = new JsonRegistry(undefined, fileURLToPath(new URL("../../../content/registry", import.meta.url)));
   await registry.reload();
   const arbiter = new SpyArbiter({ store, registry });
   const modules = new ModuleHost({ dir: "/tmp/galgame-no-modules" });

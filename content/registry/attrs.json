@@ -146,6 +146,114 @@
       "default": false,
       "visibility": "public",
       "display": { "label": "认识" }
+    },
+    {
+      "key": "story_arc",
+      "type": "string",
+      "scope": ["plr"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "主线幕", "hidden": true }
+    },
+    {
+      "key": "story_step",
+      "type": "string",
+      "scope": ["plr"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "主线节点", "hidden": true }
+    },
+    {
+      "key": "story_momentum",
+      "type": "number",
+      "scope": ["plr"],
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "visibility": "secret",
+      "display": { "label": "压力场", "hidden": true }
+    },
+    {
+      "key": "story_fate",
+      "type": "number",
+      "scope": ["plr"],
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "visibility": "secret",
+      "display": { "label": "命运值", "hidden": true }
+    },
+    {
+      "key": "story_marks",
+      "type": "string",
+      "scope": ["plr"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "命痕表", "hidden": true }
+    },
+    {
+      "key": "story_route",
+      "type": "string",
+      "scope": ["plr"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "路线分", "hidden": true }
+    },
+    {
+      "key": "story_counters",
+      "type": "string",
+      "scope": ["plr"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "逆命表", "hidden": true }
+    },
+    {
+      "key": "access_backdoor",
+      "type": "boolean",
+      "scope": ["plr"],
+      "default": false,
+      "visibility": "secret",
+      "display": { "label": "食堂后门", "hidden": true }
+    },
+    {
+      "key": "night_access",
+      "type": "boolean",
+      "scope": ["plr"],
+      "default": false,
+      "visibility": "secret",
+      "display": { "label": "夜间通行", "hidden": true }
+    },
+    {
+      "key": "access_archive",
+      "type": "boolean",
+      "scope": ["plr"],
+      "default": false,
+      "visibility": "secret",
+      "display": { "label": "校刊档案", "hidden": true }
+    },
+    {
+      "key": "access_records",
+      "type": "boolean",
+      "scope": ["plr"],
+      "default": false,
+      "visibility": "secret",
+      "display": { "label": "学院档案", "hidden": true }
+    },
+    {
+      "key": "access_periodicals",
+      "type": "boolean",
+      "scope": ["plr"],
+      "default": false,
+      "visibility": "secret",
+      "display": { "label": "过刊室", "hidden": true }
+    },
+    {
+      "key": "access_union",
+      "type": "boolean",
+      "scope": ["plr"],
+      "default": false,
+      "visibility": "secret",
+      "display": { "label": "学生会办公室", "hidden": true }
     }
   ]
 }

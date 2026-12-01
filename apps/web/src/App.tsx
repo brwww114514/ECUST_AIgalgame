@@ -18,6 +18,8 @@ import InboxPanel from "./InboxPanel.tsx";
 import GalleryPanel from "./GalleryPanel.tsx";
 import MapOverlay from "./MapOverlay.tsx";
 import TitleScreen from "./TitleScreen.tsx";
+import OpeningScene from "./OpeningScene.tsx";
+import { markOpeningSeen } from "./opening.ts";
 import { fetchScenarios } from "./scenarios.ts";
 import type { Scenario } from "./scenarios.ts";
 import { candidatePosition, positionFromState, turnSuggestions } from "./suggestions.ts";
@@ -75,6 +77,14 @@ const NO_EARLIER: EarlierState = { before: null, hasEarlier: false, loading: fal
 export default function App() {
   const { user, authReady, authStatus, notice, onAuthed, enterVisitor, logout: authLogout, expireSession } = useAuth();
   const [screen, setScreen] = useState<Screen>("title");
+  /**
+   * 开场 OP：挂在 App 层而不是 ChatPanel 里——ChatPanel 要等进房才挂载，
+   * 挂在里面会出现「选完角色却看不到 OP」。
+   * 带 ?op=1 可强制重看（调试用）。
+   */
+  // 强制播放：每次打开页面进入游戏都播一次（不再看 localStorage 的"已看过"标记）。
+  // 想恢复"只播一次"，把这里改成 shouldPlayOpening(...) 即可。
+  const [opening, setOpening] = useState(true);
   const [tab, setTab] = useState<Tab>("chat");
   /** 调试面板：首页快捷键 + 口令解锁，平时完全隐藏 */
   const [debugPrompt, setDebugPrompt] = useState(false);
@@ -105,6 +115,21 @@ export default function App() {
   const convModeRef = useRef<"v1" | "v2">("v1");
   convModeRef.current = convMode;
   const [convLines, setConvLines] = useState<Line[]>([]);
+  /** 渲染用的 v2 行：新行逐字打出来，回填历史时一次性铺满 */
+  const [typedConv, setTypedConv] = useState<Line[]>([]);
+  /** 第二台打字机（v2 会话行）：id 从高位起，避免和 v1 行 id 撞 */
+  const tw2Ref = useRef<Typewriter | null>(null);
+  const convTypedId = useRef(900000);
+  const getTw2 = useCallback(() => {
+    if (!tw2Ref.current) {
+      tw2Ref.current = new Typewriter(
+        () => ++convTypedId.current,
+        (line) => setTypedConv((prev) => [...prev, line]),
+        () => setTick((v) => v + 1),
+      );
+    }
+    return tw2Ref.current;
+  }, []);
   /** reset 前的最新会话行：异步 capture 读 ref，避免闭包拿到过期 state */
   const convLinesRef = useRef<Line[]>([]);
   convLinesRef.current = convLines;
@@ -217,11 +242,21 @@ const [earlier, setEarlier] = useState<EarlierState>(NO_EARLIER);
 
   // ---- v2 会话视图辅助：渲染、插话等待态定时器（纯决策在 conversation-view.ts） ----
   const renderConv = useCallback((view: ConversationView, forActor: string) => {
-    setConvLines(linesFromView(view, {
+    const next = linesFromView(view, {
       selfActorId: forActor,
       nameOf: (id) => stateRef.current?.entities[id]?.name ?? id,
-    }));
-  }, []);
+    });
+    const prev = convLinesRef.current;
+    // 前缀比对按文本：换房/恢复历史时整批替换 → 不打字直接铺满
+    const isAppend = prev.length <= next.length && prev.every((l, i) => next[i]?.text === l.text);
+    if (!isAppend) {
+      tw2Ref.current?.reset();
+      setTypedConv(next);
+    } else if (next.length > prev.length) {
+      getTw2().enqueue(next.slice(prev.length).map((l) => ({ kind: l.kind, text: l.text })));
+    }
+    setConvLines(next);
+  }, [getTw2]);
 
   const disarmListenTimer = useCallback(() => {
     if (listenTimer.current !== null) {
@@ -274,7 +309,9 @@ const [earlier, setEarlier] = useState<EarlierState>(NO_EARLIER);
     lastTurn.current = null;
     disarmListenTimer();
     setConvMode("v1");
+    tw2Ref.current?.reset();
     setConvLines([]);
+    setTypedConv([]);
     setV2Modes([]);
     convView.current = initialConversationView();
     setView({});
@@ -1162,7 +1199,8 @@ await runTurn(
 
   const panels = view.panels ?? {};
   const pos = view.position;
-  const typing = getTw().activeLine;
+  // 对话框要显示「正在打的那半句」：v2 会话行走第二台打字机，v1 走第一台
+  const typing = convMode === "v2" ? (getTw2().activeLine ?? getTw().activeLine) : getTw().activeLine;
   /** 开场白打完了吗？建议按钮要等逐字动画收尾后再出现 */
   const sceneSettled = !getTw().typing;
   /**
@@ -1171,7 +1209,7 @@ await runTurn(
    * 由 conversation.utterance 事件投回后写入，typing 中的 draft 与 pendingLines 都不算。
    * 只用 committed 视图避免乐观行被回退后仍然把 round 推进（PR #147 P2-7）。
    */
-  const visibleLines = convMode === "v2" ? [...lines, ...convLines] : lines;
+  const visibleLines = convMode === "v2" ? [...lines, ...typedConv] : lines;
   // v2 的玩家行只在 convLines 里（由 conversation.utterance 投回后渲染）；前台恢复时
   // convView 会被 reset，但 convLines 被保留——所以数 convLines，恢复后 playedTurns 不归零。
   const playedTurns = playedTurnsOf(convMode, lines, convLines);
@@ -1185,6 +1223,14 @@ await runTurn(
 
   return (
     <div className="app screen-in">
+      {opening && (
+        <OpeningScene
+          onDone={() => {
+            markOpeningSeen();
+            setOpening(false);
+          }}
+        />
+      )}
       <header className="topbar">
         <div className="brand">
           <h1>ECUST · AI 校园</h1>

@@ -285,7 +285,8 @@ export function pendingLinesFor(
   const c = content.trim();
   if (c !== "" && !seen.has(c)) out.push({ kind: "player", text: c });
   const a = (action ?? "").trim();
-  if (a !== "" && !seen.has(a)) out.push({ kind: "narrative", text: a });
+  // 动作也用独立 kind：乐观行必须和真行一致，否则会先按旁白样式闪一下再变
+  if (a !== "" && !seen.has(a)) out.push({ kind: "action", text: a });
   return out;
 }
 
@@ -303,7 +304,7 @@ function lineKindFor(line: ConversationLine, channel: Channel, selfActorId: stri
   if (line.kind === "mental") return "system";
   if (line.kind === "notice" || line.kind === "system") return "system";
   if (channel === "content") return line.speaker === selfActorId ? "player" : "npc";
-  if (channel === "action") return "narrative";
+  if (channel === "action") return "action";
   return "system";
 }
 

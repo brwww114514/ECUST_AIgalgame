@@ -240,14 +240,16 @@
 /* ---------------------------------------------------------------- 对话停靠面板 */
 /* 这一整块（自由行动栏 + 对话 + 建议 + 输入）是同一张米白纸 */
 .dialog-dock {
-  background: var(--px-panel) !important;
-  border-top: 3px solid var(--px-line) !important;
-  backdrop-filter: none !important;
+  /* 减重：半透明纸底 + 细边，让地图视觉上更大 */
+  background: rgba(255, 250, 238, 0.92) !important;
+  border-top: 2px solid var(--px-line-soft) !important;
+  backdrop-filter: blur(3px) !important;
   color: var(--px-ink);
 }
 .dialog-dock .dock-bar {
-  background: var(--px-panel);
-  border-bottom: 2px solid var(--px-line-soft);
+  background: transparent;
+  border-bottom: 1px solid var(--px-line-soft);
+  padding: 3px 14px;
   color: var(--px-ink);
 }
 .dialog-dock .dock-bar strong {
@@ -476,3 +478,293 @@
   background: var(--px-yellow);
   color: #3f3113;
 }
+
+/* ---------------------------------------------------------------- 对话区右侧：备选行动竖列 */
+/* 候选从「正文下方一行」挪到右侧独立一列：正文因此拿回完整的宽度和高度 */
+.dialog-dock.has-rail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 268px;
+}
+.dialog-dock .dock-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.dialog-dock .dock-rail {
+  min-height: 0;
+  overflow-y: auto;
+  border-left: 3px solid var(--px-line);
+  background: var(--px-panel-2);
+  padding: 10px 10px 12px;
+}
+.dialog-dock .dock-rail .candidate-panel {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 8px;
+  padding: 0;
+  animation: none;
+}
+.dialog-dock .dock-rail .candidate-caption {
+  margin: 0 0 2px;
+  color: var(--px-ink-soft) !important;
+  font-size: 12px;
+}
+.dialog-dock .dock-rail .candidate-chip {
+  width: 100% !important;
+  justify-content: flex-start !important;
+  text-align: left;
+  white-space: normal;
+}
+
+/* ---------------------------------------------------------------- 按钮统一 */
+/* 候选项 / 快捷建议 / 次要按钮 / 输入区按钮：同一套像素边框、同一套按下反馈 */
+.world-page .btn,
+.world-page .btn.ghost,
+.world-page .suggest-chip,
+.world-page .v2-auto-round,
+.dialog-dock .candidate-chip,
+.dialog-dock .composer button {
+  background: #fffdf6 !important;
+  color: var(--px-ink) !important;
+  border: 2px solid var(--px-line-soft) !important;
+  border-radius: 2px !important;
+  box-shadow: 2px 2px 0 var(--px-shadow) !important;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 5px 12px;
+  transition: none;
+}
+.world-page .btn:hover:not(:disabled),
+.world-page .suggest-chip:hover:not(:disabled),
+.world-page .v2-auto-round:hover:not(:disabled),
+.dialog-dock .candidate-chip:hover:not(:disabled),
+.dialog-dock .composer button:hover:not(:disabled) {
+  background: #fff2cd !important;
+  border-color: var(--px-accent) !important;
+  color: #3d2f1a !important;
+}
+.world-page .btn:active:not(:disabled),
+.world-page .suggest-chip:active:not(:disabled),
+.world-page .v2-auto-round:active:not(:disabled),
+.dialog-dock .candidate-chip:active:not(:disabled),
+.dialog-dock .composer button:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 0 0 0 var(--px-shadow) !important;
+}
+.world-page .btn:disabled,
+.world-page .suggest-chip:disabled,
+.world-page .v2-auto-round:disabled,
+.dialog-dock .candidate-chip:disabled,
+.dialog-dock .composer button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+/* 主行动按钮（提交）保留黄色，作为整个对话区唯一的强调色 */
+.dialog-dock .composer button {
+  background: var(--px-yellow) !important;
+  border-color: var(--px-line) !important;
+  font-weight: 700;
+}
+/* 候选前面的数字键提示：沿用同一套边框语言 */
+.dialog-dock .candidate-hint {
+  background: var(--px-panel-2) !important;
+  color: var(--px-ink) !important;
+  border: 2px solid var(--px-line-soft);
+  border-radius: 2px;
+  font-family: inherit;
+  font-size: 11px;
+  padding: 1px 5px;
+}
+
+/* ---------------------------------------------------------------- 朗读开关 */
+/* 朗读/静音是文字按钮，固定最小宽度，切换文案时工具条不抖 */
+.dialog-dock .dock-bar .dock-fold[aria-pressed] {
+  min-width: 56px;
+  font-size: 12px;
+  letter-spacing: 1px;
+}
+/* 开着朗读时用强调黄，和「行动」按钮呼应；关掉回到普通奶白 */
+.dialog-dock .dock-bar .dock-fold[aria-pressed="true"] {
+  background: var(--px-yellow) !important;
+  border-color: var(--px-line) !important;
+  color: #3f3113 !important;
+}
+
+/* ---------------------------------------------------------------- 开场 OP（星露谷式） */
+.opening-scene {
+  position: fixed; inset: 0; z-index: 90;
+  display: flex; align-items: center; justify-content: center;
+  background: #07080c; cursor: pointer; user-select: none;
+}
+.opening-shot {
+  max-width: 760px; padding: 0 32px; text-align: center;
+  animation: opening-in .8s ease both;
+}
+.opening-text {
+  margin: 0;
+  font-family: "Zpix", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: clamp(18px, 2.4vw, 28px);
+  line-height: 1.9; letter-spacing: 2px;
+  color: #f2e7cf;
+}
+.opening-shot.title .opening-text {
+  font-size: clamp(32px, 5vw, 54px);
+  letter-spacing: 10px; color: #ffcf5c;
+}
+.opening-note {
+  margin: 16px 0 0;
+  font-size: 13px; letter-spacing: 2px; color: #8a7a5c;
+}
+.opening-skip {
+  position: absolute; right: 22px; bottom: 22px;
+  background: transparent; border: 2px solid #3a3225; border-radius: 2px;
+  color: #8a7a5c; font: inherit; font-size: 12px; padding: 4px 10px; cursor: pointer;
+}
+.opening-skip:hover { border-color: #ffcf5c; color: #ffcf5c; }
+
+
+@keyframes opening-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* OP 逐字打字：光标跟最后打出来的那个字 */
+.opening-caret {
+  display: inline-block; width: 0.5em; height: 1em;
+  margin-left: 2px; vertical-align: -0.15em;
+  background: #ffcf5c;
+  animation: opening-caret 1s steps(2) infinite;
+}
+@keyframes opening-caret { 50% { opacity: 0; } }
+
+/* ---------------------------------------------------------------- 对话框（只在与 NPC 交互时出现） */
+/* 只在说话时短暂出现的轻量气泡：半透明、细边、无阴影，存在感尽量低 */
+.dialogue-box {
+  flex: none;
+  margin: 8px 18px 0;
+  padding: 6px 10px;
+  max-width: min(680px, 78%);
+  background: rgba(255, 250, 238, 0.82);
+  border: 1px solid var(--px-line-soft);
+  border-radius: 2px;
+  animation: dialogue-in 0.14s ease-out both;
+}
+.dialogue-name {
+  font-size: 11px; letter-spacing: 1.5px; color: #9a4a12;
+  opacity: .85;
+  margin-bottom: 2px;
+}
+.dialogue-text {
+  margin: 0;
+  color: var(--px-ink); font-size: 14px; line-height: 1.65;
+}
+@keyframes dialogue-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* 动作：单独一行、斜体、自动加括号，和台词/旁白分开 */
+.world-page .log .line.action {
+  color: var(--px-ink-soft);
+  font-style: italic;
+}
+.world-page .log .line.action::before { content: "（"; }
+.world-page .log .line.action::after { content: "）"; }
+
+/* 离得太远时点 NPC：虚线脉冲圈 + 标题后缀，指引"走近一点" */
+.campus-npc.nudge::after {
+  content: "";
+  position: absolute; inset: -14px;
+  border: 2px dashed var(--px-accent, #e8843c);
+  border-radius: 50%;
+  animation: nudge-pulse 1s ease-in-out infinite;
+  pointer-events: none;
+}
+.campus-npc.nudge .npc-name::after {
+  content: " · 走近一点";
+  color: #ffcf5c;
+}
+@keyframes nudge-pulse {
+  0%, 100% { opacity: .35; }
+  50% { opacity: 1; }
+}
+
+/* 对话框里的光标：木色、1.8s 慢闪（米白纸底上不刺眼） */
+.dialogue-caret {
+  display: inline-block; width: 0.45em; height: 1em;
+  margin-left: 3px; vertical-align: -0.15em;
+  background: #9a4a12;
+  animation: dialogue-caret 1.8s steps(1, end) infinite;
+}
+@keyframes dialogue-caret {
+  0%, 55% { opacity: 1; }
+  56%, 100% { opacity: 0; }
+}
+
+/* 旁白流里的光标在像素主题下也放慢、换成木色（原来是蓝色 accent，和纸底不搭） */
+.world-page .log .caret {
+  background: var(--px-line) !important;
+  animation-duration: 1.8s !important;
+}
+
+/* 开场 OP 的光标同样放慢（2s），颜色保持标题金 */
+.opening-caret { animation-duration: 2s; }
+/* 底部 UI 再压一档：输入框与按钮更薄，减少视觉重量 */
+.dialog-dock .composer input,
+.dialog-dock .composer textarea {
+  padding: 8px 10px !important;
+}
+.dialog-dock .composer button {
+  padding: 0 16px !important;
+}
+.v2-composer-opts {
+  padding: 4px 16px 0 !important;
+  gap: 8px !important;
+}
+.dialog-dock .log .line {
+  margin-bottom: 10px;
+}
+/* ---------------------------------------------------------------- 推理板（悬浮面板） */
+.deduction-board {
+  position: absolute; right: 18px; top: 18px; z-index: 70;
+  width: min(360px, 34vw); max-height: 62vh; overflow: auto;
+  background: rgba(255, 250, 238, 0.96);
+  border: 2px solid var(--px-line);
+  border-radius: 2px;
+  box-shadow: 4px 4px 0 var(--px-shadow);
+  padding: 10px 12px 12px;
+  color: var(--px-ink);
+  font-size: 13px;
+}
+.deduction-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 6px;
+  border-bottom: 1px solid var(--px-line-soft); padding-bottom: 4px;
+}
+.deduction-head strong { font-size: 14px; letter-spacing: 1px; color: #9a4a12; }
+.deduction-board h4 { margin: 10px 0 4px; font-size: 12px; color: var(--px-ink-soft); font-weight: 700; }
+.deduction-questions { margin: 0; padding-left: 18px; line-height: 1.6; }
+.deduction-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.deduction-card {
+  background: #fffdf6; border: 1px solid var(--px-line-soft); border-radius: 2px;
+  padding: 4px 8px; line-height: 1.5;
+}
+.deduction-card.fact { border-color: var(--px-accent); background: #fff2cd; }
+.deduction-actions { display: flex; gap: 6px; margin-top: 10px; }
+.deduction-accuse { display: flex; flex-wrap: wrap; gap: 6px; }
+.deduction-empty { padding: 8px 0; display: flex; flex-direction: column; gap: 8px; }
+.deduction-solved { margin: 4px 0 0; color: #9a4a12; font-weight: 700; }
+
+/* 推理板：动作返回的叙述行 */
+.deduction-facts-result {
+  list-style: none; margin: 8px 0 0; padding: 6px 8px;
+  background: #fff8e7; border: 1px dashed var(--px-line-soft); border-radius: 2px;
+  line-height: 1.6; color: var(--px-ink);
+}
+
+/* 推理板：按问题分组的指控区 */
+.deduction-question-block { margin-bottom: 8px; }
+.deduction-question { margin: 2px 0 4px; color: var(--px-ink); line-height: 1.5; }

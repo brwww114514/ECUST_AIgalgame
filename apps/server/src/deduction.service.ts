@@ -218,6 +218,8 @@ export class DeductionService {
         : {}),
     };
     const facts = Array.isArray(next.facts) ? next.facts.filter((x): x is string => typeof x === "string") : previous?.facts ?? [];
+    // 空投影不落盘：否则 load() 会返回空对象，把旧档 attrs 的回落路径永久遮蔽（#164 B5）
+    if (Object.keys(solved).length === 0 && facts.length === 0) return;
     try {
       await this.projection.save(roomId, { solved, facts });
     } catch {

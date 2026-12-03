@@ -716,3 +716,15 @@
 ### 验证
 - `proposal-guard.test.ts` 11 例、`proposal-guard.chain.test.ts` 2 例通过。
 - 全量（临时叠加 #157 引擎修复后，Windows 本地）：见提交说明。
+
+## 未发布 — 复审 #164 F2（B3/B5）：投影可恢复 + 旧档不再被遮蔽
+
+- **B5**：`DeductionStateStore.load()` 在没有投影文件时返回 **`undefined`**（不是空对象），模块回落 attrs 旧写法；空投影不落盘。首次端点调用会把旧档里的 `deduction_solved/_facts` 迁移进投影（模块通过 `data` 回传）。
+- **B3**：
+  - `judge.kind="rule"` 的房间也产 `accepted:true` 的 confirmed 审计记录（新增 `auditedRule`），否则投影丢了永久无法重建；
+  - 审计记录统一带 `roomId`；
+  - 投影纳入归档：`SaveArchive` 新增可选 `deduction` 字段（`buildArchive` / `ArchiveSchema` / `export-save` / `import-save`），导入时写回 `data/deduction/<roomId>.json`；**缺失不阻塞导入**（旧档/非推理玩法）。
+- 测试：投影缺失返回 `undefined`、模块真实审计记录（含 roomId）可重建「已结案」、归档 `deduction` round-trip 与坏结构 fail-closed。
+
+### 验证
+- `deduction.state` 5 例、`save-archive` 7 例、deduction 模块 28 例等通过（含真实审计重建用例）。

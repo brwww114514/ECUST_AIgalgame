@@ -5,7 +5,10 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { makeCtx, makeRoom } from "@galgame/testkit";
 import { DeductionStateStore } from "./deduction.state.ts";
+import admod, { setDeductionAuditSink } from "../../../content/modules/deduction/module.ts";
+import type { JudgeAuditRecord } from "../../../content/modules/deduction/judge.ts";
 
 function tempDir(): string {
   return mkdtempSync(path.join(tmpdir(), "deduction-state-"));
@@ -17,7 +20,7 @@ describe("DeductionStateStore", () => {
     await new DeductionStateStore(dir).save("room_a", { solved: { q_who: "sol_who_shen_chi" }, facts: ["f_insider"] });
 
     const restarted = new DeductionStateStore(dir);
-    const loaded = await restarted.load("room_a");
+    const loaded = (await restarted.load("room_a"))!;
     expect(loaded.solved).toEqual({ q_who: "sol_who_shen_chi" });
     expect(loaded.facts).toEqual(["f_insider"]);
   });
@@ -34,14 +37,14 @@ describe("DeductionStateStore", () => {
     ];
     writeFileSync(path.join(dir, "deduction-audit.jsonl"), audit.map((r) => JSON.stringify(r)).join("\n"), "utf8");
 
-    const loaded = await new DeductionStateStore(dir).load("room_b");
+    const loaded = (await new DeductionStateStore(dir).load("room_b"))!;
     expect(loaded.solved).toEqual({ q_who: "sol_who_shen_chi" });
     expect(loaded.facts).toEqual([]);
   });
 
   it("没有投影也没有审计文件 → 空投影（不炸）", async () => {
     const loaded = await new DeductionStateStore(tempDir()).load("room_x");
-    expect(loaded).toEqual({ solved: {}, facts: [] });
+    expect(loaded).toBeUndefined(); // 没有投影 → 让调用方回落 attrs（#164 B5）
   });
 
   it("不同房间互不影响", async () => {
@@ -49,7 +52,39 @@ describe("DeductionStateStore", () => {
     const store = new DeductionStateStore(dir);
     await store.save("room_a", { solved: { q_who: "sol_who_shen_chi" }, facts: [] });
     await store.save("room_b", { solved: {}, facts: [] });
-    expect((await store.load("room_a")).solved).toEqual({ q_who: "sol_who_shen_chi" });
-    expect((await store.load("room_b")).solved).toEqual({});
+    expect((await store.load("room_a"))?.solved).toEqual({ q_who: "sol_who_shen_chi" });
+    expect(await store.load("room_b")).toEqual({ solved: {}, facts: [] });
+  });
+});
+
+describe("投影丢失 → 从真实审计记录重建（#164 B3）", () => {
+  it("模块产出的 accepted:true 记录（含 roomId）能重建「已结案」", async () => {
+    const records: JudgeAuditRecord[] = [];
+    setDeductionAuditSink((r) => records.push(r));
+    try {
+      const state = makeRoom();
+      const me = state.entities["plr_self"]!;
+      me.attrs["deduction_evidence"] = "e_door_log,e_theft_report,e_shen_chi_file";
+      me.attrs["deduction_facts"] = "f_shen_chi";
+      const out = await admod.tool!("deduction.accuse", { question: "q_who", answer: "shen_chi" }, makeCtx({ state }));
+      expect(out.ok).toBe(true);
+
+      const accepted = records.filter((r) => r.accepted);
+      expect(accepted.length).toBeGreaterThan(0);
+      expect(accepted.every((r) => r.roomId === state.room.id)).toBe(true);
+      const confirmed = accepted.find((r) => r.verdict.kind === "confirmed");
+      expect(confirmed?.verdict).toMatchObject({ solutionId: "sol_who_shen_chi" });
+
+      // 真实审计落盘 → 投影文件损坏 → 重建
+      const dir = tempDir();
+      mkdirSync(path.join(dir, "deduction"), { recursive: true });
+      writeFileSync(path.join(dir, "deduction", `${state.room.id}.json`), "{bad", "utf8");
+      writeFileSync(path.join(dir, "deduction-audit.jsonl"), records.map((r) => JSON.stringify(r)).join("\n"), "utf8");
+
+      const loaded = await new DeductionStateStore(dir).load(state.room.id);
+      expect(loaded?.solved).toEqual({ q_who: "sol_who_shen_chi" });
+    } finally {
+      setDeductionAuditSink(() => {});
+    }
   });
 });

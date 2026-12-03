@@ -13,6 +13,7 @@ import { FileStore } from "@galgame/engine";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { SaveIndex } from "../apps/server/src/saves.ts";
 import { buildArchive } from "../apps/server/src/save-archive.ts";
+import { DeductionStateStore } from "../apps/server/src/deduction.state.ts";
 import { assertSafeArchiveOut, boolFlag, parseCliArgs, requireArg } from "./cli-args.ts";
 
 const USAGE = "用法: npx tsx scripts/export-save.ts --room <roomId> [--data-dir data] [--out <file>] [--user <userId>] [--dry-run[=true|false]] [--json]";
@@ -60,7 +61,9 @@ try {
     saveIndex = { userId, saves, ...(slots.length > 0 ? { slots } : {}) };
   }
 
-  const archive = buildArchive({ roomId: roomId!, events, projection, saveIndex });
+  // 推理投影不在 EventLog 里（#164 B3），必须随归档带走，否则导入后已结案/结论会丢
+  const deduction = await new DeductionStateStore(dataDir).load(roomId!);
+  const archive = buildArchive({ roomId: roomId!, events, projection, saveIndex, ...(deduction ? { deduction } : {}) });
   if (!dryRun) {
     await mkdir(path.dirname(out), { recursive: true });
     const tmp = `${out}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
@@ -71,7 +74,7 @@ try {
     roomId, seq: archive.seq, eventCount: archive.eventCount,
     schemaVersion: archive.schemaVersion, contractVersion: archive.contractVersion,
     checksum: archive.checksum, savedAt: archive.savedAt,
-    saveIndexUser: userId ?? null, out, dryRun,
+    saveIndexUser: userId ?? null, deduction: deduction ? Object.keys(deduction.solved).length : 0, out, dryRun,
   };
   if (jsonOut) console.log(JSON.stringify(summary, null, 2));
   else {

@@ -194,3 +194,28 @@ describe("save-archive (#99)", () => {
     expect(marker).toMatchObject({ turnId: "t1", clientTurnId: "c1", committedSeq: 3 });
   });
 });
+
+describe("推理投影随归档（#164 B3）", () => {
+  it("带上 deduction 后可 round-trip；缺失时旧归档仍可解析", () => {
+    const events = sampleEvents();
+    const deduction = { solved: { q_who: "sol_who_shen_chi" }, facts: ["f_insider"] };
+    const withDeduction = buildArchive({ roomId: ROOM, events, deduction });
+    expect(withDeduction.deduction).toEqual(deduction);
+
+    const inspected = inspectArchive(withDeduction);
+    expect(inspected.ok).toBe(true);
+    if (inspected.ok) expect(inspected.archive.deduction).toEqual(deduction);
+
+    const without = buildArchive({ roomId: ROOM, events });
+    expect(without.deduction).toBeUndefined();
+    const ok = inspectArchive(without);
+    expect(ok.ok).toBe(true);
+  });
+
+  it("坏 deduction 结构被 zod 拦下（fail-closed）", () => {
+    const archive = buildArchive({ roomId: ROOM, events: sampleEvents() }) as unknown as Record<string, unknown>;
+    archive.deduction = { solved: { q_who: 1 }, facts: "x" };
+    const inspected = inspectArchive(archive);
+    expect(inspected.ok).toBe(false);
+  });
+});

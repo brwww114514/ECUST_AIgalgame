@@ -68,7 +68,30 @@ function judgeFor(ctx: ModuleContext): DeductionJudge {
     });
     return guardJudge(model, RULE_JUDGE, CASE, (r) => auditSink?.({ ...r, roomId: ctx.roomId }));
   }
-  return RULE_JUDGE;
+  return auditedRule(ctx, RULE_JUDGE);
+}
+
+/**
+ * 规则判定器也写一条审计（`accepted` 仅 confirmed 为真）。
+ * 为什么：运行时投影丢失时要靠 `accepted=true` 的 confirmed 记录重建；
+ * 如果只有模型模式写审计，`judge.kind="rule"` 的房间投影丢了就永久归零（复审 #164 B3）。
+ */
+function auditedRule(ctx: ModuleContext, inner: DeductionJudge): DeductionJudge {
+  return {
+    id: inner.id,
+    async decide(req) {
+      const verdict = await inner.decide(req);
+      auditSink?.({
+        at: Date.now(),
+        judgeId: inner.id,
+        request: req,
+        verdict,
+        accepted: verdict.kind === "confirmed",
+        roomId: ctx.roomId,
+      });
+      return verdict;
+    },
+  };
 }
 
 /**
@@ -183,6 +206,12 @@ function ok(facts: string[], proposals: Proposal[] = [], data?: unknown): Module
   return { ok: true, proposals, facts, ...(data === undefined ? {} : { data }) };
 }
 
+/** 旧档迁移（#164 B5）：没有投影但 attrs 里已有状态 → 交给服务端落成投影，下次起用投影读 */
+function legacyMigration(solved: Map<string, string>, facts: string[]): unknown | undefined {
+  if (solved.size === 0 && facts.length === 0) return undefined;
+  return { solved: Object.fromEntries(solved), facts };
+}
+
 function fail(message: string): ModuleOutcome {
   return { ok: false, proposals: [], error: { code: "E_SCHEMA_INVALID", message } };
 }
@@ -206,6 +235,7 @@ function board(ctx: ModuleContext, caseState?: DeductionCaseState): ModuleOutcom
       ok: true,
       proposals: [...seeds, ...syncBoard(ctx, playerId, h, solved)],
       facts: [`案卷已铺开：新增 ${seeds.length} 条可调查的线（用「调查」去查）。`],
+      ...(legacyMigration(solved, h.facts) === undefined ? {} : { data: legacyMigration(solved, h.facts) }),
     };
   }
   const lines: string[] = [`【案卷】${CASE.title}`];
@@ -219,7 +249,8 @@ function board(ctx: ModuleContext, caseState?: DeductionCaseState): ModuleOutcom
     lines.push(`问题 ${q.id}：${q.text}`);
     lines.push(`  可选答案：${q.answers.map((c) => `${c.label}（${c.id}）`).join("、")}`);
   }
-  return ok(lines, syncBoard(ctx, playerId, h, solved));
+  const migration = legacyMigration(solved, h.facts);
+  return ok(lines, syncBoard(ctx, playerId, h, solved), migration);
 }
 
 /**
@@ -274,8 +305,8 @@ function link(raw: unknown, ctx: ModuleContext): ModuleOutcome {
   }
   const nextHoldings: Holdings = { evidence: h.evidence, facts };
   const board = syncBoard(ctx, playerId, nextHoldings, solvedOf(ctx, playerId, caseState));
-  if (newFacts.length === 0) return ok(["这些线索还凑不出新的结论。"], board, caseState ? { facts } : undefined);
-  return ok([`推出：${newFacts.map(nameOf).join("；")}`], [...proposals, ...board], caseState ? { facts } : undefined);
+  if (newFacts.length === 0) return ok(["这些线索还凑不出新的结论。"], board, { facts });
+  return ok([`推出：${newFacts.map(nameOf).join("；")}`], [...proposals, ...board], { facts });
 }
 
 const AccuseArgs = z
@@ -326,8 +357,7 @@ async function accuse(raw: unknown, ctx: ModuleContext): Promise<ModuleOutcome> 
     proposals.push(...syncBoard(ctx, playerId, h, solved));
     const remaining = CASE.solutions.some((s) => !solved.has(s.question));
     const tail = remaining ? "这题你解开了，但还有别的问号。" : "整起案子都说得通了。";
-    const data = caseState ? { solved: Object.fromEntries(solved) } : undefined;
-    return ok([`成立。${nameOf(answer)} —— ${tail}`], proposals, data);
+    return ok([`成立。${nameOf(answer)} —— ${tail}`], proposals, { solved: Object.fromEntries(solved) });
   }
   if (verdict.kind === "insufficient") {
     // 只提示"缺什么类型的前提"，不把结论名（等于答案）直接打出来
@@ -336,12 +366,12 @@ async function accuse(raw: unknown, ctx: ModuleContext): Promise<ModuleOutcome> 
       const fact = CASE.facts.find((f) => f.id === id) as CaseFactWithHint | undefined;
       return fact?.hint ?? "还缺一条前提";
     };
-    return ok([`证据还不够：${verdict.missing.map(hintOf).join("；")}`]);
+    return ok([`证据还不够：${verdict.missing.map(hintOf).join("；")}`], [], legacyMigration(solved, h.facts));
   }
   if (verdict.kind === "contradicted") {
     // 模型给的 reason 只进审计：玩家文案必须由作者控制，避免幻觉/剧透。
     // 同时给出升级路径——这是"现在撑不住"，不是"永远错"。
-    return ok(["不成立。这个方向现在还撑不住——先补齐线索，再来一次。"]);
+    return ok(["不成立。这个方向现在还撑不住——先补齐线索，再来一次。"], [], legacyMigration(solved, h.facts));
   }
   return ok([`这条线索还判不了：${verdict.reason}`]);
 }

@@ -279,6 +279,7 @@ describe("A5：运行时投影（答案不写 attrs）", () => {
     );
     const keys = out.proposals.filter((p) => p.op === "attr.set").map((p) => (p.args as { key: string }).key);
     expect(keys).toContain("deduction_solved");
-    expect(out.data).toBeUndefined();
+    // 旧档迁移（#164 B5）：没有投影也把状态回传给服务端，下一次起用投影
+    expect((out.data as { solved?: Record<string, string> }).solved).toEqual({ q_who: "sol_who_shen_chi" });
   });
 });

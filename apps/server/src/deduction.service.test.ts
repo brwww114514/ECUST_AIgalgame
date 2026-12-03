@@ -135,7 +135,8 @@ describe("DeductionService：A5 运行时投影", () => {
     const service = new DeductionService(depsWith(dir, seen, { solved: { q_who: "sol_who_shen_chi" } }));
     const result = await service.run("room_p", "accuse", { question: "q_who", answer: "shen_chi" });
     expect(result.ok).toBe(true);
-    expect(seen.args?.caseState).toEqual({ solved: {}, facts: [] });
+    // 首次没有任何投影（#164 B5）：不传 caseState，让模块回落 attrs
+    expect(seen.args?.caseState).toBeUndefined();
 
     const saved = JSON.parse(readFileSync(path.join(dir, "deduction", "room_p.json"), "utf8")) as {
       solved: Record<string, string>;

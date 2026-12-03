@@ -38,7 +38,12 @@ export class DeductionStateStore {
     return path.join(this.dir(), `${roomId}.json`);
   }
 
-  async load(roomId: string): Promise<DeductionProjection> {
+  /**
+   * 读投影；**没有投影时返回 `undefined`**（不是空对象）——
+   * 让调用方回落 attrs 旧写法，否则旧档里已结案的记录会被「空投影」永久遮蔽（复审 #164 B5）。
+   * 文件损坏时尝试从审计日志重建；重建不出来也算"没有投影"。
+   */
+  async load(roomId: string): Promise<DeductionProjection | undefined> {
     try {
       const raw = await readFile(this.file(roomId), "utf8");
       const parsed = JSON.parse(raw) as Partial<DeductionProjection>;
@@ -47,12 +52,14 @@ export class DeductionStateStore {
         facts: Array.isArray(parsed.facts) ? parsed.facts.filter((x): x is string => typeof x === "string") : [],
       };
     } catch {
-      return this.rebuildFromAudit(roomId);
+      const rebuilt = await this.rebuildFromAudit(roomId);
+      const empty = Object.keys(rebuilt.solved).length === 0 && rebuilt.facts.length === 0;
+      return empty ? undefined : rebuilt;
     }
   }
 
-  /** 从审计旁路日志重建「已结案」；facts 由下一次 link 重算 */
-  private async rebuildFromAudit(roomId: string): Promise<DeductionProjection> {
+  /** 从审计旁路日志重建「已结案」；facts 由下一次 link 重算。独立出来便于测试/运维。 */
+  async rebuildFromAudit(roomId: string): Promise<DeductionProjection> {
     const solved: Record<string, string> = {};
     try {
       const raw = await readFile(path.join(this.dataDir, "deduction-audit.jsonl"), "utf8");

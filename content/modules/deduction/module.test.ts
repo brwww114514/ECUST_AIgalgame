@@ -137,21 +137,21 @@ describe("推理模块：工具行为", () => {
   });
 
   it("link：规则命中 → 推出结论并产出 attr.set", async () => {
-    const out = await admod.tool!("deduction.link", {}, ctxWith("e_door_log,e_theft_report", ""));
+    const out = await admod.tool!("deduction.link", { viaEndpoint: true,}, ctxWith("e_door_log,e_theft_report", ""));
     expect(out.ok).toBe(true);
     expect(out.proposals.some((p) => p.op === "attr.set" && String((p.args as { key?: string }).key) === "deduction_facts")).toBe(true);
     expect((out.facts ?? []).join("")).toContain("内部人员");
   });
 
   it("link：线索不够 → 不产出结论属性（只同步看板快照）", async () => {
-    const out = await admod.tool!("deduction.link", {}, ctxWith("e_door_log", ""));
+    const out = await admod.tool!("deduction.link", { viaEndpoint: true,}, ctxWith("e_door_log", ""));
     expect(out.proposals.some((p) => p.op === "attr.set" && (p.args as { key?: string }).key === "deduction_facts")).toBe(false);
   });
 
   it("accuse：条件齐 → 结案并落库两条属性", async () => {
     const out = await admod.tool!(
       "deduction.accuse",
-      { question: "q_who", answer: "shen_chi" },
+      { viaEndpoint: true, question: "q_who", answer: "shen_chi" },
       ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi"),
     );
     expect(out.ok).toBe(true);
@@ -161,7 +161,7 @@ describe("推理模块：工具行为", () => {
   });
 
   it("accuse：证据不足 → 不改世界", async () => {
-    const out = await admod.tool!("deduction.accuse", { question: "q_who", answer: "shen_chi" }, ctxWith("e_door_log", ""));
+    const out = await admod.tool!("deduction.accuse", { viaEndpoint: true, question: "q_who", answer: "shen_chi" }, ctxWith("e_door_log", ""));
     expect(out.proposals).toHaveLength(0);
     expect((out.facts ?? []).join("")).toContain("证据还不够");
   });
@@ -169,7 +169,7 @@ describe("推理模块：工具行为", () => {
   it("accuse：答错人 → 明确否定，且不结案", async () => {
     const out = await admod.tool!(
       "deduction.accuse",
-      { question: "q_who", answer: "npc_zhou" },
+      { viaEndpoint: true, question: "q_who", answer: "npc_zhou" },
       ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi"),
     );
     expect(out.proposals).toHaveLength(0);
@@ -177,7 +177,7 @@ describe("推理模块：工具行为", () => {
   });
 
   it("accuse：参数非法 → 结构化错误", async () => {
-    const out = await admod.tool!("deduction.accuse", { question: 1 }, ctxWith("", ""));
+    const out = await admod.tool!("deduction.accuse", { viaEndpoint: true, question: 1 }, ctxWith("", ""));
     expect(out.ok).toBe(false);
     expect(out.error?.code).toBe("E_SCHEMA_INVALID");
   });
@@ -187,7 +187,7 @@ describe("P0 回归：问题闭集与文案", () => {
   it("q_why 现在有可选答案，条件齐时能结案", async () => {
     const out = await admod.tool!(
       "deduction.accuse",
-      { question: "q_why", answer: "destroy_evidence" },
+      { viaEndpoint: true, question: "q_why", answer: "destroy_evidence" },
       ctxWith("e_door_log,e_theft_report", "f_insider"),
     );
     expect(out.ok).toBe(true);
@@ -195,7 +195,7 @@ describe("P0 回归：问题闭集与文案", () => {
   });
 
   it("拿动机的答案回答人物题 → 结构化拒绝", async () => {
-    const out = await admod.tool!("deduction.accuse", { question: "q_who", answer: "destroy_evidence" }, ctxWith("", ""));
+    const out = await admod.tool!("deduction.accuse", { viaEndpoint: true, question: "q_who", answer: "destroy_evidence" }, ctxWith("", ""));
     expect(out.ok).toBe(false);
     expect(out.error?.code).toBe("E_SCHEMA_INVALID");
   });
@@ -204,7 +204,7 @@ describe("P0 回归：问题闭集与文案", () => {
     installJudge({ id: "leaky", decide: async () => ({ kind: "contradicted", reason: "真凶其实是沈迟", via: "model" }) });
     const out = await admod.tool!(
       "deduction.accuse",
-      { question: "q_who", answer: "npc_zhou" },
+      { viaEndpoint: true, question: "q_who", answer: "npc_zhou" },
       ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi"),
     );
     const text = (out.facts ?? []).join("");
@@ -218,7 +218,7 @@ describe("A2 回归：按问题结案 / 无解报错", () => {
     const ctx = ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi,f_insider");
     const solved = ctx.state.entities[SELF]!;
     solved.attrs["deduction_solved"] = "q_who:sol_who_shen_chi";
-    const out = await admod.tool!("deduction.accuse", { question: "q_why", answer: "destroy_evidence" }, ctx);
+    const out = await admod.tool!("deduction.accuse", { viaEndpoint: true, question: "q_why", answer: "destroy_evidence" }, ctx);
     expect(out.ok).toBe(true);
     expect(out.proposals.some((p) => p.op === "attr.set" && String((p.args as { key?: string }).key) === "deduction_solved")).toBe(true);
   });
@@ -226,7 +226,7 @@ describe("A2 回归：按问题结案 / 无解报错", () => {
   it("同一问题重复结案被拒", async () => {
     const ctx = ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi");
     ctx.state.entities[SELF]!.attrs["deduction_solved"] = "q_who:sol_who_shen_chi";
-    const out = await admod.tool!("deduction.accuse", { question: "q_who", answer: "shen_chi" }, ctx);
+    const out = await admod.tool!("deduction.accuse", { viaEndpoint: true, question: "q_who", answer: "shen_chi" }, ctx);
     expect(out.proposals).toHaveLength(0);
     expect((out.facts ?? []).join("")).toContain("已经结了");
   });
@@ -234,7 +234,7 @@ describe("A2 回归：按问题结案 / 无解报错", () => {
   it("旧存档只存 solutionId 也能识别为已结案（兼容）", async () => {
     const ctx = ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi");
     ctx.state.entities[SELF]!.attrs["deduction_solved"] = "sol_who_shen_chi";
-    const out = await admod.tool!("deduction.accuse", { question: "q_who", answer: "shen_chi" }, ctx);
+    const out = await admod.tool!("deduction.accuse", { viaEndpoint: true, question: "q_who", answer: "shen_chi" }, ctx);
     expect(out.proposals).toHaveLength(0);
     expect((out.facts ?? []).join("")).toContain("已经结了");
   });
@@ -243,7 +243,7 @@ describe("A5：运行时投影（答案不写 attrs）", () => {
   it("带 caseState 结案：不产出 deduction_solved / deduction_verdict 属性写入，改用 data 回传", async () => {
     const out = await admod.tool!(
       "deduction.accuse",
-      { question: "q_who", answer: "shen_chi", caseState: { solved: {}, facts: ["f_shen_chi"] } },
+      { viaEndpoint: true, question: "q_who", answer: "shen_chi", caseState: { solved: {}, facts: ["f_shen_chi"] } },
       ctxWith("e_door_log,e_theft_report,e_shen_chi_file", ""),
     );
     expect(out.ok).toBe(true);
@@ -254,7 +254,7 @@ describe("A5：运行时投影（答案不写 attrs）", () => {
   });
 
   it("带 caseState 推导：不写 deduction_facts，data.facts 返回新结论", async () => {
-    const out = await admod.tool!("deduction.link", { caseState: { solved: {}, facts: [] } }, ctxWith("e_door_log,e_theft_report", ""));
+    const out = await admod.tool!("deduction.link", { viaEndpoint: true, caseState: { solved: {}, facts: [] } }, ctxWith("e_door_log,e_theft_report", ""));
     const keys = out.proposals.filter((p) => p.op === "attr.set").map((p) => (p.args as { key: string }).key);
     expect(keys).not.toContain("deduction_facts");
     expect((out.data as { facts?: string[] }).facts).toContain("f_insider");
@@ -274,12 +274,35 @@ describe("A5：运行时投影（答案不写 attrs）", () => {
   it("无 caseState 时保持旧行为（写 attrs，对话/旧存档路径）", async () => {
     const out = await admod.tool!(
       "deduction.accuse",
-      { question: "q_who", answer: "shen_chi" },
+      { viaEndpoint: true, question: "q_who", answer: "shen_chi" },
       ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi"),
     );
     const keys = out.proposals.filter((p) => p.op === "attr.set").map((p) => (p.args as { key: string }).key);
     expect(keys).toContain("deduction_solved");
     // 旧档迁移（#164 B5）：没有投影也把状态回传给服务端，下一次起用投影
     expect((out.data as { solved?: Record<string, string> }).solved).toEqual({ q_who: "sol_who_shen_chi" });
+  });
+});
+describe("B4：双路径收口（只允许端点提交）", () => {
+  it("不带 viaEndpoint 的 accuse → 不产提案，只回提示（不写 attrs）", async () => {
+    const out = await admod.tool!(
+      "deduction.accuse",
+      { question: "q_who", answer: "shen_chi" },
+      ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi"),
+    );
+    expect(out.ok).toBe(true);
+    expect(out.proposals).toHaveLength(0);
+    expect((out.facts ?? []).join("")).toContain("推理板");
+    expect(out.data).toBeUndefined();
+  });
+
+  it("不带 viaEndpoint 的 link → 不产提案", async () => {
+    const out = await admod.tool!("deduction.link", {}, ctxWith("e_door_log,e_theft_report", ""));
+    expect(out.proposals).toHaveLength(0);
+    expect((out.facts ?? []).join("")).toContain("推理板");
+  });
+
+  it("模块不再响应自然语言意图（intent 已删除）", () => {
+    expect(admod.intent).toBeUndefined();
   });
 });

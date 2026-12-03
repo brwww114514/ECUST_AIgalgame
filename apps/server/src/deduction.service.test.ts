@@ -157,3 +157,82 @@ describe("DeductionService：A5 运行时投影", () => {
     expect(seen.args?.caseState).toEqual({ solved: { q_who: "sol_x" }, facts: ["f_insider"] });
   });
 });
+describe("F4（#164 B6）：seq 先取 / viaEndpoint / 落盘失败可见", () => {
+  it("先取 seq 再 snapshot（并发窗口不再被旧快照骗过）", async () => {
+    const state = makeRoom();
+    const order: string[] = [];
+    const deps = {
+      store: {
+        load: async () => {
+          order.push("load");
+          return 7;
+        },
+        snapshot: async () => {
+          order.push("snapshot");
+          return state;
+        },
+        events: async () => [],
+        replay: async () => state,
+        flush: async () => undefined,
+      },
+      arbiter: { apply: async () => ({ ok: true, events: [], rejected: [] }) },
+      registry: { attrs: () => [], attr: () => undefined },
+      modules: { callTool: async () => ({ ok: true, facts: [], proposals: [] }) },
+      llm: { chat: async () => ({ raw: "{}", usage: { promptTokens: 0, completionTokens: 0, calls: 0 }, model: "t", latencyMs: 0 }) },
+    } as unknown as DeductionServiceDeps;
+    await new DeductionService(deps).run("room_order", "board", {});
+    expect(order.slice(0, 2)).toEqual(["load", "snapshot"]);
+  });
+
+  it("工具参数带 viaEndpoint: true（模块据此区分端点/对话路径）", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "deduction-service-"));
+    const seen: { args?: Record<string, unknown> } = {};
+    const state = makeRoom();
+    const deps = {
+      dataDir: dir,
+      store: {
+        load: async () => 1,
+        snapshot: async () => state,
+        events: async () => [],
+        replay: async () => state,
+        flush: async () => undefined,
+      },
+      arbiter: { apply: async () => ({ ok: true, events: [], rejected: [] }) },
+      registry: { attrs: () => [], attr: () => undefined },
+      modules: {
+        callTool: async (_n: string, args: Record<string, unknown>) => {
+          seen.args = args;
+          return { ok: true, facts: [], proposals: [] };
+        },
+      },
+      llm: { chat: async () => ({ raw: "{}", usage: { promptTokens: 0, completionTokens: 0, calls: 0 }, model: "t", latencyMs: 0 }) },
+    } as unknown as DeductionServiceDeps;
+    await new DeductionService(deps).run("room_via", "accuse", { question: "q_who", answer: "shen_chi" });
+    expect(seen.args?.viaEndpoint).toBe(true);
+  });
+
+  it("投影落盘失败 → 结果带 warning（不再静默吞掉）", async () => {
+    // dataDir 指向一个普通文件：mkdir 必然失败 → save 抛错
+    const dir = mkdtempSync(path.join(tmpdir(), "deduction-service-"));
+    const notDir = path.join(dir, "not-a-dir");
+    writeFileSync(notDir, "x", "utf8");
+    const state = makeRoom();
+    const deps = {
+      dataDir: notDir,
+      store: {
+        load: async () => 1,
+        snapshot: async () => state,
+        events: async () => [],
+        replay: async () => state,
+        flush: async () => undefined,
+      },
+      arbiter: { apply: async () => ({ ok: true, events: [], rejected: [] }) },
+      registry: { attrs: () => [], attr: () => undefined },
+      modules: { callTool: async () => ({ ok: true, facts: [], proposals: [], data: { solved: { q_who: "sol_x" } } }) },
+      llm: { chat: async () => ({ raw: "{}", usage: { promptTokens: 0, completionTokens: 0, calls: 0 }, model: "t", latencyMs: 0 }) },
+    } as unknown as DeductionServiceDeps;
+    const result = await new DeductionService(deps).run("room_warn", "accuse", { question: "q_who", answer: "shen_chi" });
+    expect(result.ok).toBe(true);
+    expect(result.warning).toBeTruthy();
+  });
+});

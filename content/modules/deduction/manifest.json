@@ -6,8 +6,7 @@
   "description": "线索 → 推导 → 指控 → 判定；判定是纯函数，可替换为决策模型（受闭集与证据门槛约束）。",
   "dependsOn": [],
   "capabilities": {
-    "intents": ["deduction.accuse"],
-    "keywords": ["推理", "推理板", "指控", "我认为", "凶手", "结案", "deduce"],
+    "intents": [],
     "tools": ["deduction.board", "deduction.link", "deduction.accuse"],
     "triggers": [],
     "views": [],

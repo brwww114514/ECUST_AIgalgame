@@ -9,7 +9,7 @@
  * 丢了怎么办：投影文件缺失/损坏时，从 `<dataDir>/deduction-audit.jsonl` 里
  * `accepted=true` 的判定记录重建「问题 → 解」；结论（facts）由下一次 `link` 重算。
  */
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 
 export interface DeductionProjection {
@@ -82,11 +82,36 @@ export class DeductionStateStore {
     return { solved, facts: [] };
   }
 
+  /** 每房间一条写链：并发 link/accuse 不会互相覆盖（#164 B6） */
+  private readonly writeChains = new Map<string, Promise<void>>();
+
   async save(roomId: string, projection: DeductionProjection): Promise<void> {
-    await mkdir(this.dir(), { recursive: true });
-    const target = this.file(roomId);
-    const tmp = `${target}.tmp`;
-    await writeFile(tmp, JSON.stringify({ schemaVersion: 1, ...projection }), "utf8");
-    await rename(tmp, target);
+    const prev = this.writeChains.get(roomId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chain = prev.then(() => gate);
+    this.writeChains.set(roomId, chain);
+    await prev;
+    try {
+      await mkdir(this.dir(), { recursive: true });
+      const target = this.file(roomId);
+      // 唯一 tmp 名：多进程/多请求不会共用同一个临时文件
+      const tmp = `${target}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const body = JSON.stringify({ schemaVersion: 1, ...projection });
+      const handle = await open(tmp, "w");
+      try {
+        await handle.writeFile(body, "utf8");
+        // fsync 后再 rename：断电/崩溃后不会留下"文件名对、内容空"的投影
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await rename(tmp, target);
+    } finally {
+      release();
+      if (this.writeChains.get(roomId) === chain) this.writeChains.delete(roomId);
+    }
   }
 }

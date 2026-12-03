@@ -36,6 +36,8 @@ export interface DeductionResult {
   facts: string[];
   applied: number;
   board: string | null;
+  /** 非致命告警（如投影落盘失败）：判定已生效但状态可能丢失，需要玩家/运维知道 */
+  warning?: string;
   code?: string;
   message?: string;
 }
@@ -145,6 +147,9 @@ export class DeductionService {
       if (blocked) return { ok: false, facts: [], applied: 0, board: null, ...blocked };
     }
 
+    // seq 必须先于 snapshot（#164 B6，与 map.tick 同规）：
+    // 若先 snapshot 再取 seq，两者之间的并发写入会让 expectedSeq 变新 → 基于旧快照的提案照样通过
+    const expectedSeq = await this.seqOf(roomId);
     const state = await this.deps.store.snapshot(roomId);
     const playerId = viewer ?? playerIdOf(state);
     const ctx = this.context(roomId, playerId, state);
@@ -152,6 +157,7 @@ export class DeductionService {
     const projection = this.projection ? await this.projection.load(roomId) : undefined;
     const callArgs = {
       ...(args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : {}),
+      viaEndpoint: true,
       ...(projection ? { caseState: { solved: projection.solved, facts: projection.facts } } : {}),
     };
 
@@ -169,8 +175,6 @@ export class DeductionService {
 
     let applied = 0;
     if (out.proposals.length > 0) {
-      // 先取当前 seq 作为乐观前置条件：读取 state → apply 之间若有并发写入，整批被拒（E_SEQ_GAP）而不是覆盖
-      const expectedSeq = await this.seqOf(roomId);
       const res = await this.deps.arbiter.apply(
         roomId,
         out.proposals,
@@ -190,8 +194,8 @@ export class DeductionService {
       applied = out.proposals.length;
     }
 
-    // A5：模块通过 data 回传的新投影落盘（solved 合并、facts 覆盖）
-    await this.persistProjection(roomId, projection, out.data);
+    // A5：模块通过 data 回传的新投影落盘（solved 合并、facts 覆盖）；失败要可见（#164 B6）
+    const warning = await this.persistProjection(roomId, projection, out.data);
 
     const after = await this.deps.store.snapshot(roomId);
     const board = after.entities[playerId]?.attrs["deduction_board"];
@@ -200,6 +204,7 @@ export class DeductionService {
       facts: out.facts ?? [],
       applied,
       board: typeof board === "string" ? board : null,
+      ...(warning ? { warning } : {}),
     };
   }
 
@@ -208,8 +213,8 @@ export class DeductionService {
     roomId: string,
     previous: DeductionProjection | undefined,
     data: unknown,
-  ): Promise<void> {
-    if (!this.projection || !data || typeof data !== "object") return;
+  ): Promise<string | undefined> {
+    if (!this.projection || !data || typeof data !== "object") return undefined;
     const next = data as { solved?: unknown; facts?: unknown };
     const solved = {
       ...(previous?.solved ?? {}),
@@ -219,11 +224,15 @@ export class DeductionService {
     };
     const facts = Array.isArray(next.facts) ? next.facts.filter((x): x is string => typeof x === "string") : previous?.facts ?? [];
     // 空投影不落盘：否则 load() 会返回空对象，把旧档 attrs 的回落路径永久遮蔽（#164 B5）
-    if (Object.keys(solved).length === 0 && facts.length === 0) return;
+    if (Object.keys(solved).length === 0 && facts.length === 0) return undefined;
     try {
       await this.projection.save(roomId, { solved, facts });
-    } catch {
-      // 投影落盘失败不影响本次判定结果；下次 board 会从审计日志重建
+      return undefined;
+    } catch (e) {
+      // 判定已生效但状态没落盘：必须让调用方知道（否则玩家以为已结案、重启后归零）
+      const msg = e instanceof Error ? e.message : String(e);
+      console.warn(`[deduction] 运行时投影落盘失败，本次结果未持久化：${msg}`);
+      return `推理进度未能落盘（${msg}）；重启后可能需要重新提交`;
     }
   }
   /**

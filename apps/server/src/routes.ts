@@ -1265,7 +1265,13 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         code === "E_SCHEMA_INVALID" ? 400 : code === "E_PRECONDITION" ? 409 : code === "E_RATE_LIMITED" ? 429 : 404;
       return reply.code(status).send({ ok: false, code, message: result.message ?? "" });
     }
-    return { ok: true, facts: result.facts, applied: result.applied, board: result.board };
+    return {
+      ok: true,
+      facts: result.facts,
+      applied: result.applied,
+      board: result.board,
+      ...(result.warning ? { warning: result.warning } : {}),
+    };
   });
   app.post("/api/v1/rooms/:roomId/map/dialogue", async (req, reply) => {
     const { roomId } = req.params as { roomId: string };

@@ -66,7 +66,7 @@ describe("投影丢失 → 从真实审计记录重建（#164 B3）", () => {
       const me = state.entities["plr_self"]!;
       me.attrs["deduction_evidence"] = "e_door_log,e_theft_report,e_shen_chi_file";
       me.attrs["deduction_facts"] = "f_shen_chi";
-      const out = await admod.tool!("deduction.accuse", { question: "q_who", answer: "shen_chi" }, makeCtx({ state }));
+      const out = await admod.tool!("deduction.accuse", { viaEndpoint: true, question: "q_who", answer: "shen_chi" }, makeCtx({ state }));
       expect(out.ok).toBe(true);
 
       const accepted = records.filter((r) => r.accepted);
@@ -86,5 +86,19 @@ describe("投影丢失 → 从真实审计记录重建（#164 B3）", () => {
     } finally {
       setDeductionAuditSink(() => {});
     }
+  });
+});
+describe("并发写入（#164 B6）", () => {
+  it("同房间并发 save 串行执行，最终文件是合法 JSON 且包含最后一次结果", async () => {
+    const dir = tempDir();
+    const store = new DeductionStateStore(dir);
+    await Promise.all([
+      store.save("room_conc", { solved: { q_who: "sol_a" }, facts: ["f1"] }),
+      store.save("room_conc", { solved: { q_who: "sol_b" }, facts: ["f2"] }),
+    ]);
+    const loaded = (await store.load("room_conc"))!;
+    expect(Object.keys(loaded.solved)).toEqual(["q_who"]);
+    expect(["sol_a", "sol_b"]).toContain(loaded.solved.q_who);
+    expect(loaded.facts.length).toBeGreaterThan(0);
   });
 });

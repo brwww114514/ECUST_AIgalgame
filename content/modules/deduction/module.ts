@@ -277,12 +277,19 @@ function syncBoard(ctx: ModuleContext, playerId: string, h: Holdings, solvedMapA
 }
 
 const LinkArgs = z
-  .object({ ids: z.array(z.string().min(1)).max(4).optional(), caseState: CaseStateSchema.optional() })
+  .object({
+    ids: z.array(z.string().min(1)).max(4).optional(),
+    caseState: CaseStateSchema.optional(),
+    /** 只有服务端推理板端点会传 true；对话/LLM 工具调用拿不到投影，必须拒绝（#164 B4） */
+    viaEndpoint: z.boolean().optional(),
+  })
   .strict();
 
 function link(raw: unknown, ctx: ModuleContext): ModuleOutcome {
   const parsed = LinkArgs.safeParse(raw ?? {});
   if (!parsed.success) return fail("参数应为 { ids?: string[] }");
+  // 双路径收口（#164 B4）：对话/LLM 调用没有运行时投影，写 attrs 会让答案回流到 /state
+  if (parsed.data.viaEndpoint !== true) return ok(["推导请从推理板提交（打开推理板 → 推导线索）。"]);
   const caseState = caseStateFrom(raw);
   const playerId = playerIdOf(ctx.state, ctx.actorId);
   const h = holdingsOf(ctx, playerId, caseState);
@@ -310,12 +317,20 @@ function link(raw: unknown, ctx: ModuleContext): ModuleOutcome {
 }
 
 const AccuseArgs = z
-  .object({ question: z.string().min(1), answer: z.string().min(1), caseState: CaseStateSchema.optional() })
+  .object({
+    question: z.string().min(1),
+    answer: z.string().min(1),
+    caseState: CaseStateSchema.optional(),
+    /** 只有服务端推理板端点会传 true（#164 B4） */
+    viaEndpoint: z.boolean().optional(),
+  })
   .strict();
 
 async function accuse(raw: unknown, ctx: ModuleContext): Promise<ModuleOutcome> {
   const parsed = AccuseArgs.safeParse(raw ?? {});
   if (!parsed.success) return fail("参数应为 { question, answer }");
+  // 双路径收口（#164 B4）：只允许面板端点提交，避免 intent/tool 路径写 attrs 泄露答案
+  if (parsed.data.viaEndpoint !== true) return ok(["指控请从推理板提交（打开推理板 → 提交指控）。"]);
   const { question, answer } = parsed.data;
   const q = CASE.questions.find((x) => x.id === question);
   if (!q) return fail(`没有这个问题：${question}`);
@@ -440,21 +455,6 @@ const mod: Module = {
     }
   },
 
-  async intent(ctx) {
-    const input = ctx.input ?? "";
-    // 看板 / 推导：面板按钮也走这条（面板把动作变成一句话发出去，避免为看板新开 HTTP 端点）
-    if (/推理板|看案卷|案卷/.test(input)) return board(ctx);
-    if (/推导|推一下|组合线索/.test(input)) return link({}, ctx);
-    // 自然语言兜底：只有明确说"我指控/我认为凶手是"才走指控，参数仍需结构化
-    const m = /(?:指控|凶手是|我认为是)\s*([\u4e00-\u9fa5A-Za-z_]{1,12})/.exec(input);
-    if (!m) return { ok: false, proposals: [] };
-    const allAnswers = CASE.questions.flatMap((qq) => qq.answers.map((a) => ({ ...a, question: qq.id })));
-    const hit = allAnswers.find((c) => c.label.includes(m[1]!) || m[1]!.includes(c.label));
-    if (!hit) return ok(["你指的是谁？可以说得具体一点。"]);
-    const question = CASE.questions[0]?.id;
-    if (!question) return { ok: false, proposals: [] };
-    return accuse({ question, answer: hit.id }, ctx);
-  },
 };
 
 export default mod;

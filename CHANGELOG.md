@@ -728,3 +728,15 @@
 
 ### 验证
 - `deduction.state` 5 例、`save-archive` 7 例、deduction 模块 28 例等通过（含真实审计重建用例）。
+
+## 未发布 — 复审 #164 F3+F4（B4/B6）
+
+- **B4 双路径收口**：删除 deduction 模块的 `intent` 与 manifest 的 intents/keywords；`accuse`/`link` 只接受服务端端点（`viaEndpoint`），对话/LLM 工具调用返回提示且**不产提案**（不再写 attrs）；`board` 仍可被 LLM 调用（只读 + public 快照）。
+- **B6 并发与持久化**：
+  - `DeductionService` 改为**先取 `expectedSeq` 再 `snapshot`**（与 map.tick 同规；不再被旧快照骗过）；
+  - 投影写入按房间串行（进程内 mutex）+ 唯一 tmp 名 + `fsync` 后 rename；
+  - 投影落盘失败不再静默：响应新增可选 `warning`（`docs/03 §5.2.13` 已登记），服务端同时 `console.warn`。
+- 测试：B4 收口 3 例（无 viaEndpoint 不产提案 / intent 已删除）、seq 顺序、viaEndpoint 透传、落盘失败 warning、并发 save 串行。
+
+### 验证
+- deduction 模块 46 例、state 6 例、service 12 例通过；全量（临时叠加 #157 后）见提交说明。

@@ -113,7 +113,7 @@ describe("推理引擎：真实链路", () => {
     await deps.arbiter.apply(roomId, probe.proposals, cause(roomId, "evt_probe_2"));
 
     const after = await ctxOf();
-    const link = await host.callTool("deduction.link", {}, after.ctx);
+    const link = await host.callTool("deduction.link", { viaEndpoint: true,}, after.ctx);
     expect(link.ok).toBe(true);
     const text = (link.facts ?? []).join("");
     expect(text).toContain("内部人员");
@@ -124,7 +124,7 @@ describe("推理引擎：真实链路", () => {
     const { host, ctxOf, seed } = await setup();
     await seed("d");
     const { ctx } = await ctxOf();
-    const accuse = await host.callTool("deduction.accuse", { question: "q_who", answer: "shen_chi" }, ctx);
+    const accuse = await host.callTool("deduction.accuse", { viaEndpoint: true, question: "q_who", answer: "shen_chi" }, ctx);
     expect(accuse.ok).toBe(true);
     expect(accuse.proposals).toHaveLength(0);
     expect((accuse.facts ?? []).join("")).toContain("证据还不够");

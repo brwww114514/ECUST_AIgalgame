@@ -34,7 +34,6 @@ const BY = "mod.deduction";
 const KEY_EVIDENCE = "deduction_evidence";
 const KEY_FACTS = "deduction_facts";
 const KEY_SOLVED = "deduction_solved";
-const KEY_VERDICT = "deduction_verdict";
 const KEY_BOARD = "deduction_board";
 
 /** 判定器：默认按案卷配置；外部可用 installJudge() 显式注入（会被 guardJudge 包一层） */
@@ -118,14 +117,6 @@ function csv(v: unknown): string[] {
     .map((x) => x.trim())
     .filter((x) => x.length > 0);
 }
-
-function appendCsv(v: unknown, id: string): string {
-  const list = csv(v);
-  if (list.includes(id)) return list.join(",");
-  return [...list, id].join(",");
-}
-
-
 
 type Holdings = { evidence: string[]; facts: string[] };
 
@@ -301,24 +292,17 @@ function link(raw: unknown, ctx: ModuleContext): ModuleOutcome {
 
   const facts = [...h.facts];
   const newFacts: string[] = [];
-  let factsCsv = ctx.query.attr(playerId, KEY_FACTS) as string | undefined;
-  const proposals: Proposal[] = [];
   for (const rule of CASE.rules) {
     if (!rule.when.every((x) => pool.has(x))) continue;
     if (facts.includes(rule.concludes)) continue;
     facts.push(rule.concludes);
     newFacts.push(rule.concludes);
-    // 有投影时不写 attrs（答案/结论不进世界状态）；无投影（对话路径/旧存档）沿用旧写法
-    if (!caseState) {
-      factsCsv = appendCsv(factsCsv, rule.concludes);
-      proposals.push(setAttr(playerId, KEY_FACTS, factsCsv, `推出结论：${rule.concludes}`));
-    }
   }
   const nextHoldings: Holdings = { evidence: h.evidence, facts };
   const board = syncBoard(ctx, playerId, nextHoldings, solvedOf(ctx, playerId, caseState));
   const data = caseState ? { solved: Object.fromEntries(solvedOf(ctx, playerId, caseState, migrateLegacy)), facts } : undefined;
   if (newFacts.length === 0) return ok(["这些线索还凑不出新的结论。"], board, data);
-  return ok([`推出：${newFacts.map(nameOf).join("；")}`], [...proposals, ...board], data);
+  return ok([`推出：${newFacts.map(nameOf).join("；")}`], board, data);
 }
 
 const AccuseArgs = z

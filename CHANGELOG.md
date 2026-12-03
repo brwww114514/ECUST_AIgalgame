@@ -740,3 +740,13 @@
 
 ### 验证
 - deduction 模块 46 例、state 6 例、service 12 例通过；全量（临时叠加 #157 后）见提交说明。
+
+## 未发布 — 复审 #164 F5+F6（I1/I2）
+
+- **I1 频控语义**：`AccuseLimiter` 拆成 `check()`（只读，不扣次数）与 `commit()`（动作真正执行后才记账）；失败/中断不消耗配额。写盘改 tmp + fsync + rename 原子写。
+- **I2 按玩家隔离**：投影路径改为 `data/deduction/<roomId>/<actorId>.json`；旧版房间级文件读取时自动迁移；审计记录补 `actorId`，重建按 room+actor 过滤（早期无 actorId 的记录按单玩家兼容）。归档 `deduction` 字段改为 `actorId → 投影`，导出/导入逐个玩家处理。
+- **`playerIdOf` 合流**：`content/modules/map`、`content/modules/story` 的本地 helper 删除，统一用 `content/lib/players.ts`（deduction 模块与 server 已用）。
+- 测试：check/commit 语义（失败不计次）、落盘结构、按玩家隔离、旧档迁移、重建 actor 过滤、归档 actor 映射。
+
+### 验证
+- service 12 例、state 8 例、archive 7 例、deduction 模块 46 例通过。

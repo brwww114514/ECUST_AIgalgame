@@ -41,7 +41,7 @@ export interface SaveArchive {
    * 不进 EventLog，必须随存档一起带走，否则导入后已结案会丢。
    * 缺失 = 该房间没有推理进度（旧档/非推理玩法），不阻塞导入。
    */
-  deduction?: { solved: Record<string, string>; facts: string[] };
+  deduction?: Record<string, { solved: Record<string, string>; facts: string[] }>;
   saveIndex?: { userId: string; saves: SaveEntry[]; slots?: unknown[] };
 }
 
@@ -58,11 +58,15 @@ const ArchiveSchema = z.object({
   // passthrough：事件里若有本版本不认识的可选字段，必须原样参与 checksum，不能被 zod strip 掉
   events: z.array(EnvelopeSchema.passthrough()).min(1),
   projection: z.unknown(),
+  // actorId → 投影（按玩家隔离；旧版房间级字段已迁移到玩家级）
   deduction: z
-    .object({
-      solved: z.record(z.string(), z.string()),
-      facts: z.array(z.string()),
-    })
+    .record(
+      z.string(),
+      z.object({
+        solved: z.record(z.string(), z.string()),
+        facts: z.array(z.string()),
+      }),
+    )
     .optional(),
   saveIndex: z.object({
     userId: z.string().min(1),
@@ -114,8 +118,8 @@ export interface ExportInput {
   projection?: WorldState;
   savedAt?: number;
   saveIndex?: { userId: string; saves: SaveEntry[]; slots?: unknown[] };
-  /** 推理运行时投影；缺失则归档不带该字段（旧档兼容） */
-  deduction?: { solved: Record<string, string>; facts: string[] };
+  /** 推理运行时投影（actorId → 投影）；缺失则归档不带该字段（旧档兼容） */
+  deduction?: Record<string, { solved: Record<string, string>; facts: string[] }>;
 }
 
 /** 纯函数：读到的事件日志 + 投影 → 归档对象（调用方负责把对象写盘）。 */

@@ -84,7 +84,10 @@ try {
   }
   // 推理投影随归档恢复（#164 B3）：不在 EventLog 里，只能靠归档字段
   if (checked.archive.deduction) {
-    await new DeductionStateStore(dataDir).save(checked.archive.roomId, checked.archive.deduction);
+    const stateStore = new DeductionStateStore(dataDir);
+    for (const [actorId, projection] of Object.entries(checked.archive.deduction)) {
+      await stateStore.save(checked.archive.roomId, actorId, projection);
+    }
   }
   if (jsonOut) console.log(JSON.stringify(result, null, 2));
   else {

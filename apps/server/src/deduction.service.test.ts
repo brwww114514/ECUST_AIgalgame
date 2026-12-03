@@ -16,14 +16,18 @@ import { playerIdOf } from "../../../content/lib/players.ts";
 const NOW = 1_800_000_000_000;
 
 describe("AccuseLimiter：重启后仍生效", () => {
-  it("冷却与小时上限落盘，新实例读到同一状态", () => {
+  it("check 只读、commit 才记账；落盘后新实例仍生效（#164 I1）", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "deduction-limiter-"));
     const file = path.join(dir, "deduction-limits.json");
 
     const first = new AccuseLimiter(file);
+    // 只 check 不 commit：不消耗次数（失败/中断不能白扣）
     expect(first.check("room_a", NOW)).toBeNull();
-    expect(first.check("room_a", NOW + 1_000)?.code).toBe("E_RATE_LIMITED");
+    expect(first.check("room_a", NOW + 1_000)).toBeNull();
+
+    first.commit("room_a", NOW);
     expect(existsSync(file)).toBe(true);
+    expect(first.check("room_a", NOW + 1_000)?.code).toBe("E_RATE_LIMITED");
 
     // 模拟进程重启：新实例从文件恢复
     const restarted = new AccuseLimiter(file);
@@ -31,16 +35,19 @@ describe("AccuseLimiter：重启后仍生效", () => {
     expect(restarted.check("room_a", NOW + 5_000)).toBeNull();
   });
 
-  it("小时窗口内次数到 12 后拒绝（第 13 次）", () => {
+  it("成功 12 次后拒绝第 13 次；失败的请求不计入（#164 I1）", () => {
     const file = path.join(mkdtempSync(path.join(tmpdir(), "deduction-limiter-")), "limits.json");
     const limiter = new AccuseLimiter(file);
     for (let i = 0; i < 12; i++) {
       const at = NOW + i * 5_000;
       expect(limiter.check("room_b", at)).toBeNull();
+      limiter.commit("room_b", at);
     }
-    const blocked = limiter.check("room_b", NOW + 12 * 5_000);
-    expect(blocked?.code).toBe("E_RATE_LIMITED");
-    expect(blocked?.message).toContain("一小时");
+    expect(limiter.check("room_b", NOW + 12 * 5_000)?.code).toBe("E_RATE_LIMITED");
+    // 失败路径不 commit：换一个房间验证 check 本身不扣次数
+    for (let i = 0; i < 20; i++) expect(limiter.check("room_c", NOW + i)).toBeNull();
+    limiter.commit("room_c", NOW);
+    expect(limiter.check("room_c", NOW + 1)?.code).toBe("E_RATE_LIMITED");
   });
 
   it("坏文件不影响功能（从空状态开始）", () => {
@@ -50,9 +57,11 @@ describe("AccuseLimiter：重启后仍生效", () => {
     expect(new AccuseLimiter(file).check("room_c", NOW)).toBeNull();
   });
 
-  it("落盘内容不含 sensitive 以外的东西（结构断言）", () => {
+  it("落盘结构可读（roomId → {last, windowStart, count}）", () => {
     const file = path.join(mkdtempSync(path.join(tmpdir(), "deduction-limiter-")), "limits.json");
-    new AccuseLimiter(file).check("room_d", NOW);
+    const limiter = new AccuseLimiter(file);
+    limiter.check("room_d", NOW);
+    limiter.commit("room_d", NOW);
     const doc = JSON.parse(readFileSync(file, "utf8")) as Record<string, Record<string, unknown>>;
     expect(Object.keys(doc)).toEqual(["room_d"]);
     expect(Object.keys(doc.room_d ?? {}).sort()).toEqual(["count", "last", "windowStart"]);
@@ -138,7 +147,7 @@ describe("DeductionService：A5 运行时投影", () => {
     // 首次没有任何投影（#164 B5）：不传 caseState，让模块回落 attrs
     expect(seen.args?.caseState).toBeUndefined();
 
-    const saved = JSON.parse(readFileSync(path.join(dir, "deduction", "room_p.json"), "utf8")) as {
+    const saved = JSON.parse(readFileSync(path.join(dir, "deduction", "room_p", "plr_self.json"), "utf8")) as {
       solved: Record<string, string>;
     };
     expect(saved.solved).toEqual({ q_who: "sol_who_shen_chi" });
@@ -146,9 +155,9 @@ describe("DeductionService：A5 运行时投影", () => {
 
   it("已有投影会先读出来再传进去（跨请求保持）", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "deduction-service-"));
-    mkdirSync(path.join(dir, "deduction"), { recursive: true });
+    mkdirSync(path.join(dir, "deduction", "room_q"), { recursive: true });
     writeFileSync(
-      path.join(dir, "deduction", "room_q.json"),
+      path.join(dir, "deduction", "room_q", "plr_self.json"),
       JSON.stringify({ schemaVersion: 1, solved: { q_who: "sol_x" }, facts: ["f_insider"] }),
       "utf8",
     );

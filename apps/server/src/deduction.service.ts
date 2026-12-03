@@ -18,7 +18,7 @@ import type {
 } from "../../../packages/shared/src/contract/types.ts";
 import type { LlmPort } from "../../../packages/shared/src/contract/types.ts";
 import type { DefaultArbiter } from "../../../packages/engine/src/index.ts";
-import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { playerIdOf } from "../../../content/lib/players.ts";
 import { DeductionStateStore, type DeductionProjection } from "./deduction.state.ts";
@@ -54,17 +54,23 @@ export interface DeductionServiceDeps {
 
 /** 每房间的指控频控状态；落盘到 <dataDir>/deduction-limits.json，重启/多进程重启后仍有效 */
 export interface RoomLimit {
-  /** 上次指控时间戳（冷却用） */
+  /** 上次成功指控时间戳（冷却用） */
   last: number;
   /** 当前小时窗口起点 */
   windowStart: number;
-  /** 当前窗口内已用次数 */
+  /** 当前窗口内已成功次数 */
   count: number;
 }
 
 const LIMIT_FILE = "deduction-limits.json";
 const LIMIT_STALE_MS = 2 * 3_600_000;
 
+/**
+ * 指控频控（#164 I1）：
+ * - `check()` **只读**：失败/中断的请求不消耗次数；
+ * - `commit()` 只在动作真的执行后记账（冷却 + 小时计数）；
+ * - 落盘用 tmp + fsync + rename 原子写，避免进程被杀时留下半截 JSON。
+ */
 export class AccuseLimiter {
   private readonly state = new Map<string, RoomLimit>();
   private loaded = false;
@@ -83,7 +89,7 @@ export class AccuseLimiter {
         }
       }
     } catch {
-      // 坏文件/首次运行：从空状态开始（宁可多放一次，不让服务起不来）
+      // 坏文件/首次运行：从空状态开始
     }
   }
 
@@ -93,13 +99,21 @@ export class AccuseLimiter {
     for (const [roomId, v] of this.state) if (now - v.last > LIMIT_STALE_MS) this.state.delete(roomId);
     try {
       mkdirSync(dirname(this.file), { recursive: true });
-      writeFileSync(this.file, JSON.stringify(Object.fromEntries(this.state)), "utf8");
+      const tmp = `${this.file}.tmp-${process.pid}-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const fd = openSync(tmp, "w");
+      try {
+        writeSync(fd, JSON.stringify(Object.fromEntries(this.state)));
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(tmp, this.file);
     } catch {
-      // 落盘失败只影响跨重启的有效性，不阻断本次判定
+      // 落盘失败只影响跨重启有效性，不阻断本次判定
     }
   }
 
-  /** 返回 null = 放行；否则返回拒绝原因 */
+  /** 只读检查：返回 null = 放行；不改变任何计数（失败路径不会白扣次数）。 */
   check(roomId: string, now: number): { code: string; message: string } | null {
     this.load();
     const last = this.state.get(roomId)?.last ?? 0;
@@ -108,19 +122,24 @@ export class AccuseLimiter {
       return { code: "E_RATE_LIMITED", message: `推理板刚处理过，${Math.ceil(waitMs / 1000)} 秒后再试` };
     }
     const cur = this.state.get(roomId);
+    if (cur && now - cur.windowStart <= 3_600_000 && cur.count >= ACCUSE_PER_HOUR) {
+      return { code: "E_RATE_LIMITED", message: "这一小时内的指控次数用完了，过一会儿再来" };
+    }
+    return null;
+  }
+
+  /** 动作真的执行后记账：冷却起点 + 当前窗口计数（跨窗口自动重置）。 */
+  commit(roomId: string, now: number): void {
+    this.load();
+    const cur = this.state.get(roomId);
     if (!cur || now - cur.windowStart > 3_600_000) {
       this.state.set(roomId, { last: now, windowStart: now, count: 1 });
     } else {
-      if (cur.count >= ACCUSE_PER_HOUR) {
-        return { code: "E_RATE_LIMITED", message: "这一小时内的指控次数用完了，过一会儿再来" };
-      }
       this.state.set(roomId, { last: now, windowStart: cur.windowStart, count: cur.count + 1 });
     }
     this.save();
-    return null;
   }
 }
-
 export class DeductionService {
   private readonly limiter: AccuseLimiter;
   /** 运行时投影（A5）：答案/结论不进 attrs；无 dataDir 时退化为仅 attrs 旧路径 */
@@ -154,7 +173,7 @@ export class DeductionService {
     const playerId = viewer ?? playerIdOf(state);
     const ctx = this.context(roomId, playerId, state);
     // A5：已结案/已推结论从运行时投影读，通过工具参数交给模块（模块不直接读文件）
-    const projection = this.projection ? await this.projection.load(roomId) : undefined;
+    const projection = this.projection ? await this.projection.load(roomId, playerId) : undefined;
     const callArgs = {
       ...(args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : {}),
       viaEndpoint: true,
@@ -195,10 +214,13 @@ export class DeductionService {
     }
 
     // A5：模块通过 data 回传的新投影落盘（solved 合并、facts 覆盖）；失败要可见（#164 B6）
-    const warning = await this.persistProjection(roomId, projection, out.data);
+    const warning = await this.persistProjection(roomId, playerId, projection, out.data);
 
     const after = await this.deps.store.snapshot(roomId);
     const board = after.entities[playerId]?.attrs["deduction_board"];
+    // 只有真的执行完（模块 ok 且 apply 成功）才记账；失败/中断不消耗次数（#164 I1）
+    if (action === "accuse") this.limiter.commit(roomId, Date.now());
+
     return {
       ok: true,
       facts: out.facts ?? [],
@@ -211,6 +233,7 @@ export class DeductionService {
   /** 把模块回传的投影合并落盘：solved 逐题合并，facts 以本次结果为准 */
   private async persistProjection(
     roomId: string,
+    actorId: string,
     previous: DeductionProjection | undefined,
     data: unknown,
   ): Promise<string | undefined> {
@@ -226,7 +249,7 @@ export class DeductionService {
     // 空投影不落盘：否则 load() 会返回空对象，把旧档 attrs 的回落路径永久遮蔽（#164 B5）
     if (Object.keys(solved).length === 0 && facts.length === 0) return undefined;
     try {
-      await this.projection.save(roomId, { solved, facts });
+      await this.projection.save(roomId, actorId, { solved, facts });
       return undefined;
     } catch (e) {
       // 判定已生效但状态没落盘：必须让调用方知道（否则玩家以为已结案、重启后归零）

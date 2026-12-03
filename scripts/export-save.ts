@@ -62,7 +62,8 @@ try {
   }
 
   // 推理投影不在 EventLog 里（#164 B3），必须随归档带走，否则导入后已结案/结论会丢
-  const deduction = await new DeductionStateStore(dataDir).load(roomId!);
+  const byActor = await new DeductionStateStore(dataDir).list(roomId!);
+  const deduction = Object.keys(byActor).length > 0 ? byActor : undefined;
   const archive = buildArchive({ roomId: roomId!, events, projection, saveIndex, ...(deduction ? { deduction } : {}) });
   if (!dryRun) {
     await mkdir(path.dirname(out), { recursive: true });
@@ -74,7 +75,7 @@ try {
     roomId, seq: archive.seq, eventCount: archive.eventCount,
     schemaVersion: archive.schemaVersion, contractVersion: archive.contractVersion,
     checksum: archive.checksum, savedAt: archive.savedAt,
-    saveIndexUser: userId ?? null, deduction: deduction ? Object.keys(deduction.solved).length : 0, out, dryRun,
+    saveIndexUser: userId ?? null, deductionActors: deduction ? Object.keys(deduction).length : 0, out, dryRun,
   };
   if (jsonOut) console.log(JSON.stringify(summary, null, 2));
   else {

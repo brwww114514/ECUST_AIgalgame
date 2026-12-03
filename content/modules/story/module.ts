@@ -10,6 +10,7 @@
  * tick(ctx, phase)。所以主线只跟「时间推进」走，不额外增加回合成本。
  */
 import type { Module, ModuleContext, Phase, Proposal } from "../../../packages/shared/src/contract/types.ts";
+import { playerIdOf } from "../../lib/players.ts";
 import arcJson from "../../story/arc.json" with { type: "json" };
 import fateJson from "../../story/fate.json" with { type: "json" };
 import metaJson from "../../story/meta.json" with { type: "json" };
@@ -50,10 +51,6 @@ const MOMENTUM_PER_TICK = 3;
 const MOMENTUM_CAP = 100;
 
 /** 房间里的玩家 actor：单人房就是唯一那个 role=player 的成员 */
-function playerOf(ctx: ModuleContext): string {
-  const member = ctx.state.room.members.find((m) => m.role === "player");
-  return member?.actorId ?? ctx.actorId;
-}
 
 function viewOf(ctx: ModuleContext, playerId: string): StoryView {
   const attr = (key: string) => ctx.query.attr(playerId, key);
@@ -129,7 +126,7 @@ function closeArc(playerId: string, view: StoryView): Proposal[] {
 }
 
 export function planTick(ctx: ModuleContext): Proposal[] {
-  const playerId = playerOf(ctx);
+  const playerId = playerIdOf(ctx.state, ctx.actorId);
   const view = viewOf(ctx, playerId);
 
   // 尚未开局：第一个 tick 把 arc / 首节点写上

@@ -198,7 +198,7 @@ describe("save-archive (#99)", () => {
 describe("推理投影随归档（#164 B3）", () => {
   it("带上 deduction 后可 round-trip；缺失时旧归档仍可解析", () => {
     const events = sampleEvents();
-    const deduction = { solved: { q_who: "sol_who_shen_chi" }, facts: ["f_insider"] };
+    const deduction = { plr_self: { solved: { q_who: "sol_who_shen_chi" }, facts: ["f_insider"] } };
     const withDeduction = buildArchive({ roomId: ROOM, events, deduction });
     expect(withDeduction.deduction).toEqual(deduction);
 
@@ -214,7 +214,7 @@ describe("推理投影随归档（#164 B3）", () => {
 
   it("坏 deduction 结构被 zod 拦下（fail-closed）", () => {
     const archive = buildArchive({ roomId: ROOM, events: sampleEvents() }) as unknown as Record<string, unknown>;
-    archive.deduction = { solved: { q_who: 1 }, facts: "x" };
+    archive.deduction = { plr_self: { solved: { q_who: 1 }, facts: "x" } };
     const inspected = inspectArchive(archive);
     expect(inspected.ok).toBe(false);
   });

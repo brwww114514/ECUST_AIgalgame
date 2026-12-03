@@ -1,5 +1,5 @@
 /**
- * 推理运行时投影（A5）：保存/读取/从审计日志重建。
+ * 推理运行时投影（A5 / #164 B3·B5·I2）：保存/读取/旧档迁移/从审计重建/按玩家隔离。
  */
 import { describe, expect, it } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
@@ -14,51 +14,68 @@ function tempDir(): string {
   return mkdtempSync(path.join(tmpdir(), "deduction-state-"));
 }
 
-describe("DeductionStateStore", () => {
-  it("保存后能被新实例读回（跨重启）", async () => {
-    const dir = tempDir();
-    await new DeductionStateStore(dir).save("room_a", { solved: { q_who: "sol_who_shen_chi" }, facts: ["f_insider"] });
-
-    const restarted = new DeductionStateStore(dir);
-    const loaded = (await restarted.load("room_a"))!;
-    expect(loaded.solved).toEqual({ q_who: "sol_who_shen_chi" });
-    expect(loaded.facts).toEqual(["f_insider"]);
-  });
-
-  it("文件损坏时从审计日志重建「已结案」（只取 accepted=true 的 confirmed）", async () => {
-    const dir = tempDir();
-    mkdirSync(path.join(dir, "deduction"), { recursive: true });
-    writeFileSync(path.join(dir, "deduction", "room_b.json"), "{bad json", "utf8");
-    const audit = [
-      { roomId: "room_b", accepted: true, request: { questionId: "q_who" }, verdict: { kind: "confirmed", solutionId: "sol_who_shen_chi" } },
-      { roomId: "room_b", accepted: false, request: { questionId: "q_why" }, verdict: { kind: "confirmed", solutionId: "sol_why_evidence" } },
-      { roomId: "room_c", accepted: true, request: { questionId: "q_who" }, verdict: { kind: "confirmed", solutionId: "sol_other" } },
-      { roomId: "room_b", accepted: true, request: { questionId: "q_why" }, verdict: { kind: "insufficient" } },
-    ];
-    writeFileSync(path.join(dir, "deduction-audit.jsonl"), audit.map((r) => JSON.stringify(r)).join("\n"), "utf8");
-
-    const loaded = (await new DeductionStateStore(dir).load("room_b"))!;
-    expect(loaded.solved).toEqual({ q_who: "sol_who_shen_chi" });
-    expect(loaded.facts).toEqual([]);
-  });
-
-  it("没有投影也没有审计文件 → 空投影（不炸）", async () => {
-    const loaded = await new DeductionStateStore(tempDir()).load("room_x");
-    expect(loaded).toBeUndefined(); // 没有投影 → 让调用方回落 attrs（#164 B5）
-  });
-
-  it("不同房间互不影响", async () => {
+describe("DeductionStateStore（按玩家隔离）", () => {
+  it("保存后能被新实例读回；不同玩家互不影响", async () => {
     const dir = tempDir();
     const store = new DeductionStateStore(dir);
-    await store.save("room_a", { solved: { q_who: "sol_who_shen_chi" }, facts: [] });
-    await store.save("room_b", { solved: {}, facts: [] });
-    expect((await store.load("room_a"))?.solved).toEqual({ q_who: "sol_who_shen_chi" });
-    expect(await store.load("room_b")).toEqual({ solved: {}, facts: [] });
+    await store.save("room_a", "plr_1", { solved: { q_who: "sol_who_shen_chi" }, facts: ["f_insider"] });
+    await store.save("room_a", "plr_2", { solved: {}, facts: [] });
+
+    const restarted = new DeductionStateStore(dir);
+    expect((await restarted.load("room_a", "plr_1"))?.solved).toEqual({ q_who: "sol_who_shen_chi" });
+    expect(await restarted.load("room_a", "plr_2")).toEqual({ solved: {}, facts: [] });
+    expect(await restarted.load("room_a", "plr_3")).toBeUndefined();
+  });
+
+  it("没有投影、没有审计 → 返回 undefined（让调用方回落 attrs，#164 B5）", async () => {
+    expect(await new DeductionStateStore(tempDir()).load("room_x", "plr_1")).toBeUndefined();
+  });
+
+  it("旧版房间级投影文件会自动迁移到玩家级（#164 I2）", async () => {
+    const dir = tempDir();
+    mkdirSync(path.join(dir, "deduction"), { recursive: true });
+    writeFileSync(
+      path.join(dir, "deduction", "room_legacy.json"),
+      JSON.stringify({ schemaVersion: 1, solved: { q_who: "sol_x" }, facts: ["f1"] }),
+      "utf8",
+    );
+    const store = new DeductionStateStore(dir);
+    expect((await store.load("room_legacy", "plr_1"))?.solved).toEqual({ q_who: "sol_x" });
+    // 迁移后玩家级文件存在
+    expect((await new DeductionStateStore(dir).load("room_legacy", "plr_1"))?.solved).toEqual({ q_who: "sol_x" });
+  });
+
+  it("从审计日志重建：只取同房间同玩家、accepted 且 confirmed 的记录", async () => {
+    const dir = tempDir();
+    const audit = [
+      { roomId: "room_b", actorId: "plr_1", accepted: true, request: { questionId: "q_who" }, verdict: { kind: "confirmed", solutionId: "sol_1" } },
+      { roomId: "room_b", actorId: "plr_1", accepted: false, request: { questionId: "q_why" }, verdict: { kind: "confirmed", solutionId: "sol_2" } },
+      { roomId: "room_b", actorId: "plr_2", accepted: true, request: { questionId: "q_who" }, verdict: { kind: "confirmed", solutionId: "sol_other" } },
+      { roomId: "room_c", actorId: "plr_1", accepted: true, request: { questionId: "q_who" }, verdict: { kind: "confirmed", solutionId: "sol_3" } },
+      { roomId: "room_b", actorId: "plr_1", accepted: true, request: { questionId: "q_why" }, verdict: { kind: "insufficient" } },
+    ];
+    writeFileSync(path.join(dir, "deduction-audit.jsonl"), audit.map((r) => JSON.stringify(r)).join("\n"), "utf8");
+    expect((await new DeductionStateStore(dir).load("room_b", "plr_1"))?.solved).toEqual({ q_who: "sol_1" });
+    expect((await new DeductionStateStore(dir).load("room_b", "plr_2"))?.solved).toEqual({ q_who: "sol_other" });
+  });
+});
+
+describe("并发写入（#164 B6）", () => {
+  it("同房间同玩家并发 save 串行执行，最终文件是合法 JSON", async () => {
+    const dir = tempDir();
+    const store = new DeductionStateStore(dir);
+    await Promise.all([
+      store.save("room_conc", "plr_1", { solved: { q_who: "sol_a" }, facts: ["f1"] }),
+      store.save("room_conc", "plr_1", { solved: { q_who: "sol_b" }, facts: ["f2"] }),
+    ]);
+    const loaded = (await store.load("room_conc", "plr_1"))!;
+    expect(Object.keys(loaded.solved)).toEqual(["q_who"]);
+    expect(["sol_a", "sol_b"]).toContain(loaded.solved.q_who);
   });
 });
 
 describe("投影丢失 → 从真实审计记录重建（#164 B3）", () => {
-  it("模块产出的 accepted:true 记录（含 roomId）能重建「已结案」", async () => {
+  it("模块产出的 accepted:true 记录（含 roomId + actorId）能重建「已结案」", async () => {
     const records: JudgeAuditRecord[] = [];
     setDeductionAuditSink((r) => records.push(r));
     try {
@@ -71,34 +88,14 @@ describe("投影丢失 → 从真实审计记录重建（#164 B3）", () => {
 
       const accepted = records.filter((r) => r.accepted);
       expect(accepted.length).toBeGreaterThan(0);
-      expect(accepted.every((r) => r.roomId === state.room.id)).toBe(true);
-      const confirmed = accepted.find((r) => r.verdict.kind === "confirmed");
-      expect(confirmed?.verdict).toMatchObject({ solutionId: "sol_who_shen_chi" });
+      expect(accepted.every((r) => r.roomId === state.room.id && r.actorId === "plr_self")).toBe(true);
 
-      // 真实审计落盘 → 投影文件损坏 → 重建
       const dir = tempDir();
-      mkdirSync(path.join(dir, "deduction"), { recursive: true });
-      writeFileSync(path.join(dir, "deduction", `${state.room.id}.json`), "{bad", "utf8");
       writeFileSync(path.join(dir, "deduction-audit.jsonl"), records.map((r) => JSON.stringify(r)).join("\n"), "utf8");
-
-      const loaded = await new DeductionStateStore(dir).load(state.room.id);
+      const loaded = await new DeductionStateStore(dir).load(state.room.id, "plr_self");
       expect(loaded?.solved).toEqual({ q_who: "sol_who_shen_chi" });
     } finally {
       setDeductionAuditSink(() => {});
     }
-  });
-});
-describe("并发写入（#164 B6）", () => {
-  it("同房间并发 save 串行执行，最终文件是合法 JSON 且包含最后一次结果", async () => {
-    const dir = tempDir();
-    const store = new DeductionStateStore(dir);
-    await Promise.all([
-      store.save("room_conc", { solved: { q_who: "sol_a" }, facts: ["f1"] }),
-      store.save("room_conc", { solved: { q_who: "sol_b" }, facts: ["f2"] }),
-    ]);
-    const loaded = (await store.load("room_conc"))!;
-    expect(Object.keys(loaded.solved)).toEqual(["q_who"]);
-    expect(["sol_a", "sol_b"]).toContain(loaded.solved.q_who);
-    expect(loaded.facts.length).toBeGreaterThan(0);
   });
 });

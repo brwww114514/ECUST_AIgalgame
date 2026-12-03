@@ -129,6 +129,8 @@ export interface JudgeAuditRecord {
   votes?: Verdict[];
   aggregate?: "majority" | "tie";
   roomId?: string;
+  /** 房间里的玩家 actor（投影按玩家隔离，#164 I2） */
+  actorId?: string;
 }
 
 /** 判定器守门：闭集 + 证据门槛 + 失败回落。模型实现得再离谱也不会污染判定。 */

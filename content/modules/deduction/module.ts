@@ -64,9 +64,9 @@ function judgeFor(ctx: ModuleContext): DeductionJudge {
       timeoutMs: CASE.judge?.timeoutMs ?? 4000,
       roomId: ctx.roomId,
       actorId: ctx.actorId,
-      audit: (r) => auditSink?.({ ...r, roomId: ctx.roomId }),
+      audit: (r) => auditSink?.({ ...r, roomId: ctx.roomId, actorId: ctx.actorId }),
     });
-    return guardJudge(model, RULE_JUDGE, CASE, (r) => auditSink?.({ ...r, roomId: ctx.roomId }));
+    return guardJudge(model, RULE_JUDGE, CASE, (r) => auditSink?.({ ...r, roomId: ctx.roomId, actorId: ctx.actorId }));
   }
   return auditedRule(ctx, RULE_JUDGE);
 }
@@ -88,6 +88,7 @@ function auditedRule(ctx: ModuleContext, inner: DeductionJudge): DeductionJudge 
         verdict,
         accepted: verdict.kind === "confirmed",
         roomId: ctx.roomId,
+        actorId: ctx.actorId,
       });
       return verdict;
     },

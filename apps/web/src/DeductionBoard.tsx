@@ -81,7 +81,11 @@ export default function DeductionBoard({ snapshot, busy, lastFacts, onAction, on
         </div>
       ) : (
         <>
-          {solved.length > 0 && <p className="deduction-solved">已结案：{solved.join("、")}</p>}
+          {solved.length > 0 && (
+            <p className="deduction-solved">
+              已结案 {solved.length}/{snapshot.questions.length} 题
+            </p>
+          )}
 
           <section>
             <h4>线索（{snapshot.evidence.length}）</h4>
@@ -139,7 +143,7 @@ export default function DeductionBoard({ snapshot, busy, lastFacts, onAction, on
                       key={`${q.id}:${c.id}`}
                       type="button"
                       className="candidate-chip"
-                      disabled={busy || solved.length > 0}
+                      disabled={busy || solved.includes(q.id)}
                       onClick={() => onAction({ action: "accuse", question: q.id, answer: c.id })}
                       title={`指控：${c.label}`}
                     >

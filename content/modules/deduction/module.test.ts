@@ -143,9 +143,9 @@ describe("推理模块：工具行为", () => {
     expect((out.facts ?? []).join("")).toContain("内部人员");
   });
 
-  it("link：线索不够 → 不产出提案", async () => {
+  it("link：线索不够 → 不产出结论属性（只同步看板快照）", async () => {
     const out = await admod.tool!("deduction.link", {}, ctxWith("e_door_log", ""));
-    expect(out.proposals).toHaveLength(0);
+    expect(out.proposals.some((p) => p.op === "attr.set" && (p.args as { key?: string }).key === "deduction_facts")).toBe(false);
   });
 
   it("accuse：条件齐 → 结案并落库两条属性", async () => {
@@ -237,5 +237,48 @@ describe("A2 回归：按问题结案 / 无解报错", () => {
     const out = await admod.tool!("deduction.accuse", { question: "q_who", answer: "shen_chi" }, ctx);
     expect(out.proposals).toHaveLength(0);
     expect((out.facts ?? []).join("")).toContain("已经结了");
+  });
+});
+describe("A5：运行时投影（答案不写 attrs）", () => {
+  it("带 caseState 结案：不产出 deduction_solved / deduction_verdict 属性写入，改用 data 回传", async () => {
+    const out = await admod.tool!(
+      "deduction.accuse",
+      { question: "q_who", answer: "shen_chi", caseState: { solved: {}, facts: ["f_shen_chi"] } },
+      ctxWith("e_door_log,e_theft_report,e_shen_chi_file", ""),
+    );
+    expect(out.ok).toBe(true);
+    const keys = out.proposals.filter((p) => p.op === "attr.set").map((p) => (p.args as { key: string }).key);
+    expect(keys).not.toContain("deduction_solved");
+    expect(keys).not.toContain("deduction_verdict");
+    expect((out.data as { solved?: Record<string, string> }).solved).toEqual({ q_who: "sol_who_shen_chi" });
+  });
+
+  it("带 caseState 推导：不写 deduction_facts，data.facts 返回新结论", async () => {
+    const out = await admod.tool!("deduction.link", { caseState: { solved: {}, facts: [] } }, ctxWith("e_door_log,e_theft_report", ""));
+    const keys = out.proposals.filter((p) => p.op === "attr.set").map((p) => (p.args as { key: string }).key);
+    expect(keys).not.toContain("deduction_facts");
+    expect((out.data as { facts?: string[] }).facts).toContain("f_insider");
+  });
+
+  it("board 快照只给已解开的 questionId，不含 solutionId", async () => {
+    const out = await admod.tool!("deduction.board", { caseState: { solved: { q_who: "sol_who_shen_chi" }, facts: [] } }, ctxWith("", ""));
+    const boardProposal = out.proposals.find(
+      (p) => p.op === "attr.set" && (p.args as { key?: string }).key === "deduction_board",
+    );
+    expect(boardProposal).toBeTruthy();
+    const raw = (boardProposal!.args as { value: string }).value;
+    expect(JSON.parse(raw).solved).toEqual(["q_who"]);
+    expect(raw).not.toContain("sol_who_shen_chi");
+  });
+
+  it("无 caseState 时保持旧行为（写 attrs，对话/旧存档路径）", async () => {
+    const out = await admod.tool!(
+      "deduction.accuse",
+      { question: "q_who", answer: "shen_chi" },
+      ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi"),
+    );
+    const keys = out.proposals.filter((p) => p.op === "attr.set").map((p) => (p.args as { key: string }).key);
+    expect(keys).toContain("deduction_solved");
+    expect(out.data).toBeUndefined();
   });
 });

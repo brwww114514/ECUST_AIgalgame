@@ -5,7 +5,7 @@
  * - 服务端与模块共用 playerIdOf
  */
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { makeRoom } from "@galgame/testkit";
@@ -102,5 +102,57 @@ describe("playerIdOf（服务端与模块唯一实现）", () => {
     const state = makeRoom();
     state.room.members = state.room.members.filter((m) => m.role !== "player");
     expect(playerIdOf(state, "plr_fallback")).toBe("plr_fallback");
+  });
+});
+
+describe("DeductionService：A5 运行时投影", () => {
+  function depsWith(dir: string, seen: { args?: Record<string, unknown> }, data?: unknown) {
+    const state = makeRoom();
+    return {
+      dataDir: dir,
+      store: {
+        snapshot: async () => state,
+        events: async () => [],
+        replay: async () => state,
+        flush: async () => undefined,
+        load: async () => 1,
+      },
+      arbiter: { apply: async () => ({ ok: true, events: [], rejected: [] }) },
+      registry: { attrs: () => [], attr: () => undefined },
+      modules: {
+        callTool: async (_name: string, args: Record<string, unknown>) => {
+          seen.args = args;
+          return { ok: true, facts: [], proposals: [], ...(data === undefined ? {} : { data }) };
+        },
+      },
+      llm: { chat: async () => ({ raw: "{}", usage: { promptTokens: 0, completionTokens: 0, calls: 0 }, model: "t", latencyMs: 0 }) },
+    } as unknown as DeductionServiceDeps;
+  }
+
+  it("把投影作为 caseState 传给模块，并把模块回传的 data 落盘", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "deduction-service-"));
+    const seen: { args?: Record<string, unknown> } = {};
+    const service = new DeductionService(depsWith(dir, seen, { solved: { q_who: "sol_who_shen_chi" } }));
+    const result = await service.run("room_p", "accuse", { question: "q_who", answer: "shen_chi" });
+    expect(result.ok).toBe(true);
+    expect(seen.args?.caseState).toEqual({ solved: {}, facts: [] });
+
+    const saved = JSON.parse(readFileSync(path.join(dir, "deduction", "room_p.json"), "utf8")) as {
+      solved: Record<string, string>;
+    };
+    expect(saved.solved).toEqual({ q_who: "sol_who_shen_chi" });
+  });
+
+  it("已有投影会先读出来再传进去（跨请求保持）", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "deduction-service-"));
+    mkdirSync(path.join(dir, "deduction"), { recursive: true });
+    writeFileSync(
+      path.join(dir, "deduction", "room_q.json"),
+      JSON.stringify({ schemaVersion: 1, solved: { q_who: "sol_x" }, facts: ["f_insider"] }),
+      "utf8",
+    );
+    const seen: { args?: Record<string, unknown> } = {};
+    await new DeductionService(depsWith(dir, seen, undefined)).run("room_q", "board", {});
+    expect(seen.args?.caseState).toEqual({ solved: { q_who: "sol_x" }, facts: ["f_insider"] });
   });
 });

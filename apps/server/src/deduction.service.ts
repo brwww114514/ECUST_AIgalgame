@@ -21,6 +21,7 @@ import type { DefaultArbiter } from "../../../packages/engine/src/index.ts";
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { playerIdOf } from "../../../content/lib/players.ts";
+import { DeductionStateStore, type DeductionProjection } from "./deduction.state.ts";
 import { hex8 } from "./map.data.ts";
 
 export const DEDUCTION_ACTIONS = ["board", "link", "accuse"] as const;
@@ -120,9 +121,12 @@ export class AccuseLimiter {
 
 export class DeductionService {
   private readonly limiter: AccuseLimiter;
+  /** 运行时投影（A5）：答案/结论不进 attrs；无 dataDir 时退化为仅 attrs 旧路径 */
+  private readonly projection: DeductionStateStore | null;
 
   constructor(private readonly deps: DeductionServiceDeps) {
     this.limiter = new AccuseLimiter(deps.dataDir ? join(deps.dataDir, LIMIT_FILE) : undefined);
+    this.projection = deps.dataDir ? new DeductionStateStore(deps.dataDir) : null;
   }
 
   /** 指控频控：同一房间 4 秒冷却 + 每小时 12 次（≈36 次模型调用）。返回 null 表示放行。 */
@@ -144,8 +148,14 @@ export class DeductionService {
     const state = await this.deps.store.snapshot(roomId);
     const playerId = viewer ?? playerIdOf(state);
     const ctx = this.context(roomId, playerId, state);
+    // A5：已结案/已推结论从运行时投影读，通过工具参数交给模块（模块不直接读文件）
+    const projection = this.projection ? await this.projection.load(roomId) : undefined;
+    const callArgs = {
+      ...(args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : {}),
+      ...(projection ? { caseState: { solved: projection.solved, facts: projection.facts } } : {}),
+    };
 
-    const out = await this.deps.modules.callTool(`deduction.${action}`, args, ctx);
+    const out = await this.deps.modules.callTool(`deduction.${action}`, callArgs, ctx);
     if (!out.ok) {
       return {
         ok: false,
@@ -180,6 +190,9 @@ export class DeductionService {
       applied = out.proposals.length;
     }
 
+    // A5：模块通过 data 回传的新投影落盘（solved 合并、facts 覆盖）
+    await this.persistProjection(roomId, projection, out.data);
+
     const after = await this.deps.store.snapshot(roomId);
     const board = after.entities[playerId]?.attrs["deduction_board"];
     return {
@@ -190,6 +203,27 @@ export class DeductionService {
     };
   }
 
+  /** 把模块回传的投影合并落盘：solved 逐题合并，facts 以本次结果为准 */
+  private async persistProjection(
+    roomId: string,
+    previous: DeductionProjection | undefined,
+    data: unknown,
+  ): Promise<void> {
+    if (!this.projection || !data || typeof data !== "object") return;
+    const next = data as { solved?: unknown; facts?: unknown };
+    const solved = {
+      ...(previous?.solved ?? {}),
+      ...(next.solved && typeof next.solved === "object" && !Array.isArray(next.solved)
+        ? (next.solved as Record<string, string>)
+        : {}),
+    };
+    const facts = Array.isArray(next.facts) ? next.facts.filter((x): x is string => typeof x === "string") : previous?.facts ?? [];
+    try {
+      await this.projection.save(roomId, { solved, facts });
+    } catch {
+      // 投影落盘失败不影响本次判定结果；下次 board 会从审计日志重建
+    }
+  }
   /**
    * 当前已落库的 seq（有 store.load 的实现才拿得到；内存实现返回 undefined 表示不传前置条件）。
    * 与 MapService.seqOf 同口径：载入后才是权威 seq，`seq()` 在载入前只是 0。

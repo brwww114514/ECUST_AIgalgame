@@ -144,8 +144,9 @@ describe("DeductionService：A5 运行时投影", () => {
     const service = new DeductionService(depsWith(dir, seen, { solved: { q_who: "sol_who_shen_chi" } }));
     const result = await service.run("room_p", "accuse", { question: "q_who", answer: "shen_chi" });
     expect(result.ok).toBe(true);
-    // 首次没有任何投影（#164 B5）：不传 caseState，让模块回落 attrs
-    expect(seen.args?.caseState).toBeUndefined();
+    // 端点始终传投影（新游戏为空投影）+ migrateLegacy：模块永不写 attrs（#164 B5/B4）
+    expect(seen.args?.caseState).toEqual({ solved: {}, facts: [] });
+    expect(seen.args?.migrateLegacy).toBe(true);
 
     const saved = JSON.parse(readFileSync(path.join(dir, "deduction", "room_p", "plr_self.json"), "utf8")) as {
       solved: Record<string, string>;

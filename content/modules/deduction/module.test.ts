@@ -156,8 +156,9 @@ describe("推理模块：工具行为", () => {
     );
     expect(out.ok).toBe(true);
     const keys = out.proposals.filter((p) => p.op === "attr.set").map((p) => (p.args as { key: string }).key);
-    expect(keys).toContain("deduction_solved");
-    expect(keys).toContain("deduction_verdict");
+    // A5/#164：任何路径都不再写答案 attrs，状态走 data → 服务端投影
+    expect(keys).not.toContain("deduction_solved");
+    expect((out.data as { solved?: Record<string, string> }).solved).toEqual({ q_who: "sol_who_shen_chi" });
   });
 
   it("accuse：证据不足 → 不改世界", async () => {
@@ -194,7 +195,7 @@ describe("P0 回归：问题闭集与文案", () => {
       ctxWith("e_door_log,e_theft_report", "f_insider"),
     );
     expect(out.ok).toBe(true);
-    expect(out.proposals.some((p) => p.op === "attr.set" && String((p.args as { key?: string }).key) === "deduction_solved")).toBe(true);
+    expect((out.data as { solved?: Record<string, string> }).solved).toMatchObject({ q_why: expect.any(String) });
   });
 
   it("拿动机的答案回答人物题 → 结构化拒绝", async () => {
@@ -223,7 +224,7 @@ describe("A2 回归：按问题结案 / 无解报错", () => {
     solved.attrs["deduction_solved"] = "q_who:sol_who_shen_chi";
     const out = await admod.tool!("deduction.accuse", { viaEndpoint: true, question: "q_why", answer: "destroy_evidence" }, ctx);
     expect(out.ok).toBe(true);
-    expect(out.proposals.some((p) => p.op === "attr.set" && String((p.args as { key?: string }).key) === "deduction_solved")).toBe(true);
+    expect((out.data as { solved?: Record<string, string> }).solved).toMatchObject({ q_why: expect.any(String) });
   });
 
   it("同一问题重复结案被拒", async () => {
@@ -276,15 +277,15 @@ describe("A5：运行时投影（答案不写 attrs）", () => {
     expect(raw).not.toContain("sol_who_shen_chi");
   });
 
-  it("无 caseState 时保持旧行为（写 attrs，对话/旧存档路径）", async () => {
+  it("端点带空投影（新游戏首调用）：也不写 attrs，状态进 data", async () => {
     const out = await admod.tool!(
       "deduction.accuse",
       { viaEndpoint: true, question: "q_who", answer: "shen_chi" },
       ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi"),
     );
     const keys = out.proposals.filter((p) => p.op === "attr.set").map((p) => (p.args as { key: string }).key);
-    expect(keys).toContain("deduction_solved");
-    // 旧档迁移（#164 B5）：没有投影也把状态回传给服务端，下一次起用投影
+    // 旧档迁移（#164 B5）：没有投影也把状态回传给服务端，下一次起用投影；attrs 保持干净
+    expect(keys).not.toContain("deduction_solved");
     expect((out.data as { solved?: Record<string, string> }).solved).toEqual({ q_who: "sol_who_shen_chi" });
   });
 });

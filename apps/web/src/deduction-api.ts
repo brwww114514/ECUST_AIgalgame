@@ -8,6 +8,8 @@ export interface DeductionOk {
   facts: string[];
   applied: number;
   board: string | null;
+  /** 非致命告警（如投影落盘失败） */
+  warning?: string;
 }
 
 export interface DeductionReq {

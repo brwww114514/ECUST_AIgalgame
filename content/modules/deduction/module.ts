@@ -179,14 +179,18 @@ function caseStateFrom(raw: unknown): DeductionCaseState | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
-function holdingsOf(ctx: ModuleContext, playerId: string, caseState?: DeductionCaseState): Holdings {
+function holdingsOf(ctx: ModuleContext, playerId: string, caseState?: DeductionCaseState, migrateLegacy = false): Holdings {
   // 线索 = 手动发放（属性）+ 调查标记（investigate 产出），两边取并集
   const manual = csv(ctx.query.attr(playerId, KEY_EVIDENCE));
   const fromMarkers = evidenceFromMarkers(ctx, playerId);
   return {
     evidence: [...manual, ...fromMarkers.filter((id) => !manual.includes(id))],
-    // 结论优先取自运行时投影（A5）；无投影时回落 attrs（旧存档 / 对话路径）
-    facts: caseState?.facts ?? csv(ctx.query.attr(playerId, KEY_FACTS)),
+    // 结论优先取自运行时投影（A5）；无投影时回落 attrs；migrateLegacy 时把旧档 attrs 并进来（只读）
+    facts: caseState
+      ? migrateLegacy
+        ? [...new Set([...(caseState.facts ?? []), ...csv(ctx.query.attr(playerId, KEY_FACTS))])]
+        : caseState.facts ?? []
+      : csv(ctx.query.attr(playerId, KEY_FACTS)),
   };
 }
 
@@ -207,28 +211,25 @@ function ok(facts: string[], proposals: Proposal[] = [], data?: unknown): Module
   return { ok: true, proposals, facts, ...(data === undefined ? {} : { data }) };
 }
 
-/** 旧档迁移（#164 B5）：没有投影但 attrs 里已有状态 → 交给服务端落成投影，下次起用投影读 */
-function legacyMigration(solved: Map<string, string>, facts: string[]): unknown | undefined {
-  if (solved.size === 0 && facts.length === 0) return undefined;
-  return { solved: Object.fromEntries(solved), facts };
-}
-
 function fail(message: string): ModuleOutcome {
   return { ok: false, proposals: [], error: { code: "E_SCHEMA_INVALID", message } };
 }
 
 /** 已结案映射：投影优先，否则读 attrs（含旧存档 solutionId 写法） */
-function solvedOf(ctx: ModuleContext, playerId: string, caseState?: DeductionCaseState): Map<string, string> {
-  if (caseState?.solved) return new Map(Object.entries(caseState.solved));
-  return solvedMap(ctx.query.attr(playerId, KEY_SOLVED));
+function solvedOf(ctx: ModuleContext, playerId: string, caseState?: DeductionCaseState, migrateLegacy = false): Map<string, string> {
+  if (!caseState) return solvedMap(ctx.query.attr(playerId, KEY_SOLVED));
+  const map = new Map(Object.entries(caseState.solved ?? {}));
+  // 只读迁移：端点首调用时把旧档 attrs 里的已结案并进来，但**不写回 attrs**
+  if (migrateLegacy) for (const [q, s] of solvedMap(ctx.query.attr(playerId, KEY_SOLVED))) if (!map.has(q)) map.set(q, s);
+  return map;
 }
 
 // ---------------------------------------------------------------- tools
 
-function board(ctx: ModuleContext, caseState?: DeductionCaseState): ModuleOutcome {
+function board(ctx: ModuleContext, caseState?: DeductionCaseState, migrateLegacy = false): ModuleOutcome {
   const playerId = playerIdOf(ctx.state, ctx.actorId);
-  const h = holdingsOf(ctx, playerId, caseState);
-  const solved = solvedOf(ctx, playerId, caseState);
+  const h = holdingsOf(ctx, playerId, caseState, migrateLegacy);
+  const solved = solvedOf(ctx, playerId, caseState, migrateLegacy);
   // 案卷第一次被打开时铺线：不挂在 tick 上，避免影响夜间密谋等既有流程的提案/事件计数。
   const seeds = seedAuthorPlots(ctx);
   if (seeds.length > 0) {
@@ -236,7 +237,7 @@ function board(ctx: ModuleContext, caseState?: DeductionCaseState): ModuleOutcom
       ok: true,
       proposals: [...seeds, ...syncBoard(ctx, playerId, h, solved)],
       facts: [`案卷已铺开：新增 ${seeds.length} 条可调查的线（用「调查」去查）。`],
-      ...(legacyMigration(solved, h.facts) === undefined ? {} : { data: legacyMigration(solved, h.facts) }),
+      ...(caseState ? { data: { solved: Object.fromEntries(solved), facts: h.facts } } : {}),
     };
   }
   const lines: string[] = [`【案卷】${CASE.title}`];
@@ -250,8 +251,7 @@ function board(ctx: ModuleContext, caseState?: DeductionCaseState): ModuleOutcom
     lines.push(`问题 ${q.id}：${q.text}`);
     lines.push(`  可选答案：${q.answers.map((c) => `${c.label}（${c.id}）`).join("、")}`);
   }
-  const migration = legacyMigration(solved, h.facts);
-  return ok(lines, syncBoard(ctx, playerId, h, solved), migration);
+  return ok(lines, syncBoard(ctx, playerId, h, solved), caseState ? { solved: Object.fromEntries(solved), facts: h.facts } : undefined);
 }
 
 /**
@@ -283,6 +283,8 @@ const LinkArgs = z
     caseState: CaseStateSchema.optional(),
     /** 只有服务端推理板端点会传 true；对话/LLM 工具调用拿不到投影，必须拒绝（#164 B4） */
     viaEndpoint: z.boolean().optional(),
+    /** 端点首调用可只读迁移旧档 attrs（不写回） */
+    migrateLegacy: z.boolean().optional(),
   })
   .strict();
 
@@ -292,8 +294,9 @@ function link(raw: unknown, ctx: ModuleContext): ModuleOutcome {
   // 双路径收口（#164 B4）：对话/LLM 调用没有运行时投影，写 attrs 会让答案回流到 /state
   if (parsed.data.viaEndpoint !== true) return ok(["推导请从推理板提交（打开推理板 → 推导线索）。"]);
   const caseState = caseStateFrom(raw);
+  const migrateLegacy = parsed.data.migrateLegacy === true;
   const playerId = playerIdOf(ctx.state, ctx.actorId);
-  const h = holdingsOf(ctx, playerId, caseState);
+  const h = holdingsOf(ctx, playerId, caseState, migrateLegacy);
   const pool = new Set([...h.evidence, ...h.facts, ...(parsed.data.ids ?? [])]);
 
   const facts = [...h.facts];
@@ -313,8 +316,9 @@ function link(raw: unknown, ctx: ModuleContext): ModuleOutcome {
   }
   const nextHoldings: Holdings = { evidence: h.evidence, facts };
   const board = syncBoard(ctx, playerId, nextHoldings, solvedOf(ctx, playerId, caseState));
-  if (newFacts.length === 0) return ok(["这些线索还凑不出新的结论。"], board, { facts });
-  return ok([`推出：${newFacts.map(nameOf).join("；")}`], [...proposals, ...board], { facts });
+  const data = caseState ? { solved: Object.fromEntries(solvedOf(ctx, playerId, caseState, migrateLegacy)), facts } : undefined;
+  if (newFacts.length === 0) return ok(["这些线索还凑不出新的结论。"], board, data);
+  return ok([`推出：${newFacts.map(nameOf).join("；")}`], [...proposals, ...board], data);
 }
 
 const AccuseArgs = z
@@ -324,6 +328,8 @@ const AccuseArgs = z
     caseState: CaseStateSchema.optional(),
     /** 只有服务端推理板端点会传 true（#164 B4） */
     viaEndpoint: z.boolean().optional(),
+    /** 端点首调用时是否允许从 attrs 迁移旧档状态（只读迁移，不写回 attrs） */
+    migrateLegacy: z.boolean().optional(),
   })
   .strict();
 
@@ -339,16 +345,17 @@ async function accuse(raw: unknown, ctx: ModuleContext): Promise<ModuleOutcome> 
   if (!q.answers.some((a) => a.id === answer)) return fail(`「${answer}」不是这道题的可选答案`);
 
   const caseState = caseStateFrom(raw);
+  const migrateLegacy = caseStateFrom(raw) !== undefined && parsed.data.migrateLegacy === true;
   const playerId = playerIdOf(ctx.state, ctx.actorId);
-  // 已结案按「问题」分别记账：优先运行时投影（A5），无投影回落 attrs（旧存档/对话路径）
-  const solved = solvedOf(ctx, playerId, caseState);
+  // 已结案按「问题」分别记账：端点走运行时投影（A5），首调用可只读迁移旧档 attrs
+  const solved = solvedOf(ctx, playerId, caseState, migrateLegacy);
   if (solved.has(question)) return ok(["这道题已经结了。"]);
 
   // 没有作者解的题直接报错：以前回退到 solutions[0] 会用错门槛（复审 P0-4）
   const sol = CASE.solutions.find((s) => s.question === question);
   if (!sol) return fail(`题 ${question} 没有作者解（案卷数据未接线）`);
 
-  const h = holdingsOf(ctx, playerId, caseState);
+  const h = holdingsOf(ctx, playerId, caseState, migrateLegacy);
   const req: JudgeRequest = {
     caseId: CASE.caseId,
     questionId: question,
@@ -363,13 +370,8 @@ async function accuse(raw: unknown, ctx: ModuleContext): Promise<ModuleOutcome> 
 
   if (verdict.kind === "confirmed") {
     solved.set(question, verdict.solutionId);
-    // 有运行时投影时不写 attrs：答案进 data 由服务端落 data/deduction/<roomId>.json（A5）
-    const proposals = caseState
-      ? []
-      : [
-          setAttr(playerId, KEY_SOLVED, solvedCsv(solved), `结案：${question}:${verdict.solutionId}`),
-          setAttr(playerId, KEY_VERDICT, JSON.stringify({ question, ...verdict }), "判定结果落库（重放只读它）"),
-        ];
+    // 答案只进 data（服务端落运行时投影），**任何路径都不再写 attrs**（A5/#164 B4）
+    const proposals: Proposal[] = [];
     proposals.push(...syncBoard(ctx, playerId, h, solved));
     const remaining = CASE.solutions.some((s) => !solved.has(s.question));
     const tail = remaining ? "这题你解开了，但还有别的问号。" : "整起案子都说得通了。";
@@ -382,12 +384,14 @@ async function accuse(raw: unknown, ctx: ModuleContext): Promise<ModuleOutcome> 
       const fact = CASE.facts.find((f) => f.id === id) as CaseFactWithHint | undefined;
       return fact?.hint ?? "还缺一条前提";
     };
-    return ok([`证据还不够：${verdict.missing.map(hintOf).join("；")}`], [], legacyMigration(solved, h.facts));
+    const data = caseState ? { solved: Object.fromEntries(solved), facts: h.facts } : undefined;
+    return ok([`证据还不够：${verdict.missing.map(hintOf).join("；")}`], [], data);
   }
   if (verdict.kind === "contradicted") {
     // 模型给的 reason 只进审计：玩家文案必须由作者控制，避免幻觉/剧透。
     // 同时给出升级路径——这是"现在撑不住"，不是"永远错"。
-    return ok(["不成立。这个方向现在还撑不住——先补齐线索，再来一次。"], [], legacyMigration(solved, h.facts));
+    const data = caseState ? { solved: Object.fromEntries(solved), facts: h.facts } : undefined;
+    return ok(["不成立。这个方向现在还撑不住——先补齐线索，再来一次。"], [], data);
   }
   return ok([`这条线索还判不了：${verdict.reason}`]);
 }
@@ -407,9 +411,6 @@ function solvedMap(raw: unknown): Map<string, string> {
   return out;
 }
 
-function solvedCsv(map: Map<string, string>): string {
-  return [...map.entries()].map(([q, s]) => `${q}:${s}`).join(",");
-}
 
 // ---------------------------------------------------------------- module
 

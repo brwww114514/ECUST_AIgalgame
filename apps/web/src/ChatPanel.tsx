@@ -408,7 +408,10 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
       setBoardFacts([]);
       try {
         const res = await runDeduction(roomId, req);
-        setBoardFacts(res.facts.length > 0 ? res.facts : ["（这次没有新的结论）"]);
+        setBoardFacts([
+          ...(res.facts.length > 0 ? res.facts : ["（这次没有新的结论）"]),
+          ...(res.warning ? [`⚠ ${res.warning}`] : []),
+        ]);
         if (res.board) setBoardOverride(parseBoard(res.board));
       } catch (e) {
         setBoardFacts([e instanceof Error ? e.message : "推理板请求失败"]);

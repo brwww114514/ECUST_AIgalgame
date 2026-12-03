@@ -177,7 +177,10 @@ export class DeductionService {
     const callArgs = {
       ...(args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : {}),
       viaEndpoint: true,
-      ...(projection ? { caseState: { solved: projection.solved, facts: projection.facts } } : {}),
+      // 端点**始终**传投影（新游戏是空投影）：模块据此永不写 attrs，答案不会回流 /state
+      caseState: { solved: projection?.solved ?? {}, facts: projection?.facts ?? [] },
+      // 首调用允许只读迁移旧档 attrs（迁移不写回 attrs；无删除 op 无法清理历史值）
+      migrateLegacy: true,
     };
 
     const out = await this.deps.modules.callTool(`deduction.${action}`, callArgs, ctx);

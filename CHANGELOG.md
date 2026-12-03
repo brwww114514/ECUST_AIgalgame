@@ -756,3 +756,16 @@
 - **I5 测试补齐**：`proposal-guard.chain` 新增真 `FileStore` 用例（模块合法 `entity.create` 保留、LLM 恶意提案被丢弃）；尾逗号/尾随 `}`/plot.upsert/合法创建/重启/并发/旧档迁移/审计重建均有覆盖；把 UI 文案断言改成结构断言（`proposals`/`data`/`ok`），保留「模型理由不得出现在玩家可见文本」的安全断言。
 - **I6 保护表热重载**：`protectedKeysProvider` 按文件 mtime 重载，坏文件沿用上一份（不放行全部）；bootstrap 改用 provider，换剧本/改 registry 不必重启。
 - **I4 文档**：`docs/03 §10.31` 补「答案去向 / 单实例边界 / 旧档迁移 / 发射码巡检」；`docs/13` 重写 §10 已知限制并新增 §11「复审 #164 闭环记录」。
+
+## 未发布 — 推理引擎自检修复：无投影时不得回落 attrs 写答案
+
+自检发现：`DeductionService` 只在**已有投影**时才传 `caseState`，于是新游戏/旧档的首次指控会走模块的 legacy 分支，把 `deduction_solved`（含 solutionId）写回 attrs —— 等于把 A5 的漏洞重新打开。
+
+修法：
+- 端点**始终**传 `caseState`（新游戏为空投影）+ `migrateLegacy: true`；
+- 模块**任何路径都不再写** `_solved` / `_facts` / `_verdict`（旧档状态只在读取时并入投影）；
+- `warning` 在前端推理板以 `⚠` 前缀展示（之前只写日志/响应，玩家看不到）；
+- 补测试：端点空投影首调用也不写 attrs（data 回传）、服务端参数断言（caseState + migrateLegacy）。
+
+### 验证
+- deduction 模块 46 例 / service 12 例 / state 6 例通过；全量（临时叠加 #157）见提交说明。

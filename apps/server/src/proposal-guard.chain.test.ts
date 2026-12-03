@@ -8,11 +8,14 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import type { Envelope, LlmPort, LlmRequest, LlmResult, RoomId } from "../../../packages/shared/src/contract/types.ts";
 import { DefaultArbiter } from "../../../packages/engine/src/arbiter.ts";
-import { EventSourcedStore } from "../../../packages/engine/src/store.ts";
+import { EventSourcedStore, FileStore } from "../../../packages/engine/src/store.ts";
 import { JsonRegistry } from "../../../packages/engine/src/registry.ts";
 import { DefaultTurn } from "../../../packages/engine/src/turn.ts";
 import { ModuleHost } from "../../../packages/engine/src/modules.ts";
 import { InMemoryMemory } from "../../../packages/engine/src/memory.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import type { Modules } from "../../../packages/shared/src/contract/types.ts";
 import { guardLlm, loadProtectedKeys, type GuardDrop } from "./proposal-guard.ts";
 
 const CONTENT = fileURLToPath(new URL("../../../content", import.meta.url));
@@ -144,5 +147,72 @@ describe("proposal-guard 真实链路（#164 B1/B2 绕过构造）", () => {
     const stamina = events.find((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "stamina");
     expect(stamina && (stamina.payload as { to?: unknown }).to).toBe(95);
     expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "plot.upsert", "protected-attr"]);
+  });
+});
+describe("I5：真 FileStore + 模块提案不误伤（#164）", () => {
+  it("LLM 的恶意提案被丢弃，但同一批里模块的合法 entity.create 保留（真磁盘日志）", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "guard-chain-"));
+    const store = new FileStore(dir);
+    const registry = new JsonRegistry(undefined, path.join(CONTENT, "registry"));
+    await registry.reload();
+    const arbiter = new DefaultArbiter({ store, registry });
+    // 模块桩：合法建一个 item（模拟 trade/study 的写法）
+    const modules = {
+      list: () => [],
+      get: () => undefined,
+      dispatchIntent: async () => ({
+        ok: true,
+        facts: [],
+        proposals: [
+          {
+            op: "entity.create",
+            args: { id: "item_guard_ok", kind: "item", name: "合法物品", origin: "ai", canon: false },
+            reason: "test",
+            by: "mod.demo",
+          },
+        ],
+      }),
+      callTool: async () => ({ ok: true, proposals: [], facts: [] }),
+      tick: async () => [],
+      context: () => [],
+      view: () => null,
+    } as unknown as Modules;
+    const keys = loadProtectedKeys(path.join(CONTENT, "registry/protected-attrs.json"));
+    const malicious = {
+      narrative: "你放下手里的东西。",
+      dialogue: "",
+      proposals: [
+        { op: "entity.create", args: { id: "npc_evil", kind: "npc", name: "凭空出现的人", origin: "ai", canon: false } },
+        { op: "attr.set", args: { entityId: "plr_self", key: "story_step", value: "end_x", reason: "t" } },
+      ],
+    };
+    const llm: LlmPort = {
+      async chat(): Promise<LlmResult> {
+        return { raw: JSON.stringify(malicious), usage: { promptTokens: 1, completionTokens: 1, calls: 1 }, model: "fake", latencyMs: 0 };
+      },
+    };
+    const turn = new DefaultTurn({
+      store,
+      arbiter,
+      registry,
+      modules,
+      llm: guardLlm(llm, keys),
+      memory: new InMemoryMemory(),
+    });
+    await store.load(ROOM);
+    store.append(ROOM, [seedPlayer()]);
+    await store.flush(ROOM);
+    for await (const _ev of turn.run({ roomId: ROOM, actorId: "plr_self", input: "放下东西", clientTurnId: "c3" })) {
+      // 消费整条流
+    }
+    await store.flush(ROOM);
+    const events = await store.events(ROOM, 1);
+    // 模块的合法 item 落库
+    expect(
+      events.some((e) => e.type === "entity.created" && (e.payload as { entity?: { id?: string } }).entity?.id === "item_guard_ok"),
+    ).toBe(true);
+    // LLM 的 entity.create / story_step 没落库
+    expect(events.some((e) => (e.payload as { entity?: { id?: string } }).entity?.id === "npc_evil")).toBe(false);
+    expect(events.some((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "story_step")).toBe(false);
   });
 });

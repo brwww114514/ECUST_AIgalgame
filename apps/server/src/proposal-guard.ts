@@ -15,7 +15,7 @@
  * 3. **只信 raw**：`res.json` 与 `raw` 可能不一致，Turn 只读 raw，所以解析/重写都以 raw 为准。
  * 4. 模型侧**一律禁止 `plot.upsert`**：夜间密谋走导演通道（不经 Turn 的 LLM 提案），模型不应凭空造剧情线。
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import type { LlmPort } from "../../../packages/shared/src/contract/types.ts";
 
 /** 单条被丢弃的模型提案（用于审计/日志，不进世界状态） */
@@ -36,6 +36,30 @@ export function loadProtectedKeys(file: string): Set<string> {
   return new Set(keys);
 }
 
+/**
+ * 受保护键的**惰性提供者**（#164 I6）：
+ * 启动期只读一次的话，换剧本/改 `protected-attrs.json` 必须重启才生效。
+ * 这里按文件 mtime 缓存：文件变了下次调用自动重载；读失败沿用上一份（不因坏文件放行全部）。
+ */
+export function protectedKeysProvider(file: string): () => ReadonlySet<string> {
+  let cached: { mtimeMs: number; keys: Set<string> } | undefined;
+  return () => {
+    let mtimeMs: number;
+    try {
+      mtimeMs = statSync(file).mtimeMs;
+    } catch {
+      return cached?.keys ?? new Set();
+    }
+    if (cached && cached.mtimeMs === mtimeMs) return cached.keys;
+    try {
+      const keys = loadProtectedKeys(file);
+      cached = { mtimeMs, keys };
+      return keys;
+    } catch {
+      return cached?.keys ?? new Set();
+    }
+  };
+}
 /**
  * 过滤模型输出里的 `proposals`：
  * 1. `entity.create` 一律丢弃（M4：回合内 LLM 不得新建实体）；
@@ -181,9 +205,10 @@ function formatError(message: string): Error & { code: string } {
  */
 export function guardLlm(
   llm: LlmPort,
-  protectedKeys: ReadonlySet<string>,
+  protectedKeys: ReadonlySet<string> | (() => ReadonlySet<string>),
   onDrop?: (dropped: GuardDrop[]) => void,
 ): LlmPort {
+  const keysOf = typeof protectedKeys === "function" ? protectedKeys : () => protectedKeys;
   return {
     async chat(req) {
       const res = await llm.chat(req);
@@ -193,7 +218,7 @@ export function guardLlm(
         // 不能确定模型到底提交了什么 → 当格式错误处理（Turn 会自动重问一次），绝不放行
         throw formatError("模型输出无法被安全解析（proposal-guard fail-closed）");
       }
-      const { payload, dropped } = sanitizeModelPayload(source, protectedKeys);
+      const { payload, dropped } = sanitizeModelPayload(source, keysOf());
       if (dropped.length === 0) return res;
       onDrop?.(dropped);
       return {

@@ -63,7 +63,7 @@ import { LlmSettings, loadPersistedLlmSettings } from "./settings.ts";
 import { appearanceById, loadScenarios } from "./scenarios.ts";
 import { createDebugGate } from "./debug.ts";
 import { DeductionService } from "./deduction.service.ts";
-import { guardLlm, loadProtectedKeys } from "./proposal-guard.ts";
+import { guardLlm, protectedKeysProvider } from "./proposal-guard.ts";
 import { installDeductionAudit } from "./deduction.audit.ts";
 import type { AppDeps } from "./routes.ts";
 import { isStoreFault } from "./store-fault.ts";
@@ -278,7 +278,7 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
   const llm = new LlmSwitch(remoteClient ?? offlineLlm);
   // 模型提案的唯一丢弃层（复审 P0）：entity.create 与受保护属性写入在这里拦下；
   // 模块/后台 job 不经过 LlmPort，trade/study 的合法新建不受影响。
-  const guardedLlm = guardLlm(llm, loadProtectedKeys(path.join(contentDir, "registry/protected-attrs.json")));
+  const guardedLlm = guardLlm(llm, protectedKeysProvider(path.join(contentDir, "registry/protected-attrs.json")));
   const settings = new LlmSettings({
     sw: llm,
     offline: offlineLlm,

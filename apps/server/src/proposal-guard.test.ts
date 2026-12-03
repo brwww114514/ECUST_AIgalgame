@@ -12,7 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LlmPort, LlmRequest, LlmResult } from "../../../packages/shared/src/contract/types.ts";
 import { parseTurn } from "../../../packages/engine/src/turn.parse.ts";
-import { guardLlm, loadProtectedKeys, parseModelObject, sanitizeModelPayload, type GuardDrop } from "./proposal-guard.ts";
+import { guardLlm, loadProtectedKeys, parseModelObject, protectedKeysProvider, sanitizeModelPayload, type GuardDrop } from "./proposal-guard.ts";
 
 const CONTENT = fileURLToPath(new URL("../../../content", import.meta.url));
 const KEYS = loadProtectedKeys(path.join(CONTENT, "registry/protected-attrs.json"));
@@ -140,5 +140,27 @@ describe("guardLlm", () => {
     });
     const res = await guardLlm(fakeLlm(clean), KEYS).chat({ messages: [], json: true });
     expect(res.raw).toBe(clean);
+  });
+});
+
+describe("I6：受保护键按文件变化重载（换剧本不必重启）", () => {
+  it("文件改动后 provider 返回新键集；读失败沿用上一份", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "guard-keys-reload-"));
+    const file = path.join(dir, "protected-attrs.json");
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, keys: ["story_step"] }), "utf8");
+    const provider = protectedKeysProvider(file);
+    expect(provider().has("story_step")).toBe(true);
+    expect(provider().has("story_fate")).toBe(false);
+
+    // mtime 分辨率兜底：改内容 + 等一拍
+    await new Promise((r) => setTimeout(r, 10));
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, keys: ["story_fate"] }), "utf8");
+    expect(provider().has("story_fate")).toBe(true);
+    expect(provider().has("story_step")).toBe(false);
+
+    // 坏文件：沿用上一份（不放行全部）
+    await new Promise((r) => setTimeout(r, 10));
+    writeFileSync(file, "{bad", "utf8");
+    expect(provider().has("story_fate")).toBe(true);
   });
 });

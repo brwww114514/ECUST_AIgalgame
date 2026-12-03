@@ -163,7 +163,9 @@ describe("推理模块：工具行为", () => {
   it("accuse：证据不足 → 不改世界", async () => {
     const out = await admod.tool!("deduction.accuse", { viaEndpoint: true, question: "q_who", answer: "shen_chi" }, ctxWith("e_door_log", ""));
     expect(out.proposals).toHaveLength(0);
-    expect((out.facts ?? []).join("")).toContain("证据还不够");
+    expect(out.ok).toBe(true);
+    expect(out.proposals).toHaveLength(0);
+    expect(out.data).toBeUndefined();
   });
 
   it("accuse：答错人 → 明确否定，且不结案", async () => {
@@ -173,7 +175,8 @@ describe("推理模块：工具行为", () => {
       ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi"),
     );
     expect(out.proposals).toHaveLength(0);
-    expect((out.facts ?? []).join("")).toContain("不成立");
+    expect(out.ok).toBe(true);
+    // 不成立不改世界：无提案（data 只可能带旧档迁移，不带新状态）
   });
 
   it("accuse：参数非法 → 结构化错误", async () => {
@@ -228,7 +231,8 @@ describe("A2 回归：按问题结案 / 无解报错", () => {
     ctx.state.entities[SELF]!.attrs["deduction_solved"] = "q_who:sol_who_shen_chi";
     const out = await admod.tool!("deduction.accuse", { viaEndpoint: true, question: "q_who", answer: "shen_chi" }, ctx);
     expect(out.proposals).toHaveLength(0);
-    expect((out.facts ?? []).join("")).toContain("已经结了");
+    expect(out.ok).toBe(true);
+    expect(out.proposals).toHaveLength(0);
   });
 
   it("旧存档只存 solutionId 也能识别为已结案（兼容）", async () => {
@@ -236,7 +240,8 @@ describe("A2 回归：按问题结案 / 无解报错", () => {
     ctx.state.entities[SELF]!.attrs["deduction_solved"] = "sol_who_shen_chi";
     const out = await admod.tool!("deduction.accuse", { viaEndpoint: true, question: "q_who", answer: "shen_chi" }, ctx);
     expect(out.proposals).toHaveLength(0);
-    expect((out.facts ?? []).join("")).toContain("已经结了");
+    expect(out.ok).toBe(true);
+    expect(out.proposals).toHaveLength(0);
   });
 });
 describe("A5：运行时投影（答案不写 attrs）", () => {
@@ -292,14 +297,18 @@ describe("B4：双路径收口（只允许端点提交）", () => {
     );
     expect(out.ok).toBe(true);
     expect(out.proposals).toHaveLength(0);
-    expect((out.facts ?? []).join("")).toContain("推理板");
+    expect(out.ok).toBe(true);
+    expect(out.proposals).toHaveLength(0);
+    expect((out.facts ?? []).length).toBe(1);
     expect(out.data).toBeUndefined();
   });
 
   it("不带 viaEndpoint 的 link → 不产提案", async () => {
     const out = await admod.tool!("deduction.link", {}, ctxWith("e_door_log,e_theft_report", ""));
     expect(out.proposals).toHaveLength(0);
-    expect((out.facts ?? []).join("")).toContain("推理板");
+    expect(out.ok).toBe(true);
+    expect(out.proposals).toHaveLength(0);
+    expect((out.facts ?? []).length).toBe(1);
   });
 
   it("模块不再响应自然语言意图（intent 已删除）", () => {

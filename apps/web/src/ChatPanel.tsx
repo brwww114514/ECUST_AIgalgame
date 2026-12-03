@@ -641,7 +641,11 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
           <button
             type="button"
             className="btn ghost dock-fold"
-            onClick={() => setBoardOpen((v) => !v)}
+            onClick={() => {
+              // 打开时自动拉一次最新快照：别的 tab/回合改了线索也能看到（目前没有推送通道，见 docs/13）
+              if (!boardOpen) void deductionAction({ action: "board" });
+              setBoardOpen((v) => !v);
+            }}
             aria-pressed={boardOpen}
             title="打开推理板：看线索、推导、提交指控"
           >

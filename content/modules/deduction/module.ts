@@ -8,6 +8,7 @@
  *   模型只做建议，仍受闭集与证据门槛约束（见 judge.ts:guardJudge）。
  */
 import { z } from "zod";
+import { playerIdOf } from "../../lib/players.ts";
 import type { Module, ModuleContext, ModuleOutcome, Proposal } from "../../../packages/shared/src/contract/types.ts";
 import caseJson from "../../deduction/case_blank_page.json" with { type: "json" };
 import plotsJson from "../../deduction/plots_blank_page.json" with { type: "json" };
@@ -100,9 +101,7 @@ function appendCsv(v: unknown, id: string): string {
   return [...list, id].join(",");
 }
 
-function playerOf(ctx: ModuleContext): string {
-  return ctx.state.room.members.find((m) => m.role === "player")?.actorId ?? ctx.actorId;
-}
+
 
 type Holdings = { evidence: string[]; facts: string[] };
 
@@ -168,7 +167,7 @@ function fail(message: string): ModuleOutcome {
 // ---------------------------------------------------------------- tools
 
 function board(ctx: ModuleContext): ModuleOutcome {
-  const playerId = playerOf(ctx);
+  const playerId = playerIdOf(ctx.state, ctx.actorId);
   const h = holdingsOf(ctx, playerId);
   // 案卷第一次被打开时铺线：不挂在 tick 上，避免影响夜间密谋等既有流程的提案/事件计数。
   const seeds = seedAuthorPlots(ctx);
@@ -197,7 +196,8 @@ function board(ctx: ModuleContext): ModuleOutcome {
  * 前端只从 /state 读一次就能渲染卡片，不需要为看板单开 HTTP 端点（避免动契约）。
  */
 function syncBoard(ctx: ModuleContext, playerId: string, h: Holdings): Proposal[] {
-  const solved = csv(ctx.query.attr(playerId, KEY_SOLVED));
+  // 对外快照仍给 solutionId 列表（前端只用于「已结案」展示）；按问题结案的内部格式见 solvedMap
+  const solved = [...solvedMap(ctx.query.attr(playerId, KEY_SOLVED)).values()];
   const snapshot = {
     caseId: CASE.caseId,
     title: CASE.title,
@@ -218,7 +218,7 @@ const LinkArgs = z.object({ ids: z.array(z.string().min(1)).max(4).optional() })
 function link(raw: unknown, ctx: ModuleContext): ModuleOutcome {
   const parsed = LinkArgs.safeParse(raw ?? {});
   if (!parsed.success) return fail("参数应为 { ids?: string[] }");
-  const playerId = playerOf(ctx);
+  const playerId = playerIdOf(ctx.state, ctx.actorId);
   const h = holdingsOf(ctx, playerId);
   const pool = new Set([...h.evidence, ...h.facts, ...(parsed.data.ids ?? [])]);
 
@@ -246,11 +246,17 @@ async function accuse(raw: unknown, ctx: ModuleContext): Promise<ModuleOutcome> 
   if (!q) return fail(`没有这个问题：${question}`);
   // 答案必须是这道题自己的闭集：人物的题不能拿"动机"的回答来交
   if (!q.answers.some((a) => a.id === answer)) return fail(`「${answer}」不是这道题的可选答案`);
-  if (csv(ctx.query.attr(playerOf(ctx), KEY_SOLVED)).length > 0) return ok(["这起案子已经结了。"]);
 
-  const playerId = playerOf(ctx);
+  const playerId = playerIdOf(ctx.state, ctx.actorId);
+  // 已结案按「问题」分别记账：q_who:sol_x,q_why:sol_y（旧存档只存 solutionId 也兼容）
+  const solved = solvedMap(ctx.query.attr(playerId, KEY_SOLVED));
+  if (solved.has(question)) return ok(["这道题已经结了。"]);
+
+  // 没有作者解的题直接报错：以前回退到 solutions[0] 会用错门槛（复审 P0-4）
+  const sol = CASE.solutions.find((s) => s.question === question);
+  if (!sol) return fail(`题 ${question} 没有作者解（案卷数据未接线）`);
+
   const h = holdingsOf(ctx, playerId);
-  const sol = CASE.solutions.find((s) => s.question === question) ?? CASE.solutions[0]!;
   const req: JudgeRequest = {
     caseId: CASE.caseId,
     questionId: question,
@@ -264,12 +270,15 @@ async function accuse(raw: unknown, ctx: ModuleContext): Promise<ModuleOutcome> 
   const verdict: Verdict = await judgeFor(ctx).decide(req);
 
   if (verdict.kind === "confirmed") {
+    solved.set(question, verdict.solutionId);
     const proposals = [
-      setAttr(playerId, KEY_SOLVED, verdict.solutionId, `结案：${verdict.solutionId}`),
-      setAttr(playerId, KEY_VERDICT, JSON.stringify({ ...verdict }), "判定结果落库（重放只读它）"),
+      setAttr(playerId, KEY_SOLVED, solvedCsv(solved), `结案：${question}:${verdict.solutionId}`),
+      setAttr(playerId, KEY_VERDICT, JSON.stringify({ question, ...verdict }), "判定结果落库（重放只读它）"),
     ];
     proposals.push(...syncBoard(ctx, playerId, h));
-    return ok([`成立。${nameOf(answer)} —— 你没有看错。`], proposals);
+    const remaining = CASE.solutions.some((s) => !solved.has(s.question));
+    const tail = remaining ? "这题你解开了，但还有别的问号。" : "整起案子都说得通了。";
+    return ok([`成立。${nameOf(answer)} —— ${tail}`], proposals);
   }
   if (verdict.kind === "insufficient") {
     // 只提示"缺什么类型的前提"，不把结论名（等于答案）直接打出来
@@ -281,10 +290,30 @@ async function accuse(raw: unknown, ctx: ModuleContext): Promise<ModuleOutcome> 
     return ok([`证据还不够：${verdict.missing.map(hintOf).join("；")}`]);
   }
   if (verdict.kind === "contradicted") {
-    // 模型给的 reason 只进审计：玩家文案必须由作者控制，避免幻觉/剧透
-    return ok(["不成立。现有证据支持不了这个判断。"]);
+    // 模型给的 reason 只进审计：玩家文案必须由作者控制，避免幻觉/剧透。
+    // 同时给出升级路径——这是"现在撑不住"，不是"永远错"。
+    return ok(["不成立。这个方向现在还撑不住——先补齐线索，再来一次。"]);
   }
   return ok([`这条线索还判不了：${verdict.reason}`]);
+}
+
+/** 已结案 → Map<questionId, solutionId>；兼容旧存档里只有 solutionId 的写法 */
+function solvedMap(raw: unknown): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const entry of csv(raw)) {
+    const idx = entry.indexOf(":");
+    if (idx > 0) {
+      out.set(entry.slice(0, idx), entry.slice(idx + 1));
+      continue;
+    }
+    const sol = CASE.solutions.find((s) => s.id === entry);
+    if (sol) out.set(sol.question, entry);
+  }
+  return out;
+}
+
+function solvedCsv(map: Map<string, string>): string {
+  return [...map.entries()].map(([q, s]) => `${q}:${s}`).join(",");
 }
 
 // ---------------------------------------------------------------- module

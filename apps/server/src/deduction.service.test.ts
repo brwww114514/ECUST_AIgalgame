@@ -1,0 +1,106 @@
+/**
+ * A2 修复项的单测（复审 §7 P0-4）：
+ * - 频控落盘：新实例（模拟重启）仍生效
+ * - apply 带 expectedSeq（并发写入不覆盖）
+ * - 服务端与模块共用 playerIdOf
+ */
+import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { makeRoom } from "@galgame/testkit";
+import type { Envelope, Proposal } from "../../../packages/shared/src/contract/types.ts";
+import { AccuseLimiter, DeductionService, type DeductionServiceDeps } from "./deduction.service.ts";
+import { playerIdOf } from "../../../content/lib/players.ts";
+
+const NOW = 1_800_000_000_000;
+
+describe("AccuseLimiter：重启后仍生效", () => {
+  it("冷却与小时上限落盘，新实例读到同一状态", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "deduction-limiter-"));
+    const file = path.join(dir, "deduction-limits.json");
+
+    const first = new AccuseLimiter(file);
+    expect(first.check("room_a", NOW)).toBeNull();
+    expect(first.check("room_a", NOW + 1_000)?.code).toBe("E_RATE_LIMITED");
+    expect(existsSync(file)).toBe(true);
+
+    // 模拟进程重启：新实例从文件恢复
+    const restarted = new AccuseLimiter(file);
+    expect(restarted.check("room_a", NOW + 2_000)?.code).toBe("E_RATE_LIMITED");
+    expect(restarted.check("room_a", NOW + 5_000)).toBeNull();
+  });
+
+  it("小时窗口内次数到 12 后拒绝（第 13 次）", () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "deduction-limiter-")), "limits.json");
+    const limiter = new AccuseLimiter(file);
+    for (let i = 0; i < 12; i++) {
+      const at = NOW + i * 5_000;
+      expect(limiter.check("room_b", at)).toBeNull();
+    }
+    const blocked = limiter.check("room_b", NOW + 12 * 5_000);
+    expect(blocked?.code).toBe("E_RATE_LIMITED");
+    expect(blocked?.message).toContain("一小时");
+  });
+
+  it("坏文件不影响功能（从空状态开始）", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "deduction-limiter-"));
+    const file = path.join(dir, "limits.json");
+    writeFileSync(file, "{bad json", "utf8");
+    expect(new AccuseLimiter(file).check("room_c", NOW)).toBeNull();
+  });
+
+  it("落盘内容不含 sensitive 以外的东西（结构断言）", () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "deduction-limiter-")), "limits.json");
+    new AccuseLimiter(file).check("room_d", NOW);
+    const doc = JSON.parse(readFileSync(file, "utf8")) as Record<string, Record<string, unknown>>;
+    expect(Object.keys(doc)).toEqual(["room_d"]);
+    expect(Object.keys(doc.room_d ?? {}).sort()).toEqual(["count", "last", "windowStart"]);
+  });
+});
+
+describe("DeductionService：apply 带 expectedSeq", () => {
+  it("有 store.load 时把当前 seq 作为前置条件传给 Arbiter", async () => {
+    const state = makeRoom();
+    const calls: { expectedSeq?: number }[] = [];
+    const deps = {
+      store: {
+        snapshot: async () => state,
+        events: async () => [],
+        replay: async () => state,
+        flush: async () => undefined,
+        load: async () => 42,
+      },
+      arbiter: {
+        apply: async (_roomId: string, _ops: Proposal[], _cause: Envelope, opts?: { expectedSeq?: number }) => {
+          calls.push(opts ?? {});
+          return { ok: true, events: [], rejected: [] };
+        },
+      },
+      registry: { attrs: () => [], attr: () => undefined },
+      modules: {
+        callTool: async () => ({ ok: true, facts: ["ok"], proposals: [{ op: "attr.set", args: { entityId: "plr_self", key: "deduction_board", value: "{}" }, reason: "t" }] }),
+      },
+      llm: { chat: async () => ({ raw: "{}", usage: { promptTokens: 0, completionTokens: 0, calls: 0 }, model: "t", latencyMs: 0 }) },
+    } as unknown as DeductionServiceDeps;
+
+    const service = new DeductionService(deps);
+    const result = await service.run("room_x", "board", {});
+    expect(result.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.expectedSeq).toBe(42);
+  });
+});
+
+describe("playerIdOf（服务端与模块唯一实现）", () => {
+  it("优先取房间里的 player 成员", () => {
+    const state = makeRoom();
+    expect(playerIdOf(state, "plr_fallback")).toBe("plr_self");
+  });
+
+  it("没有 player 成员时回退到调用方给的 id", () => {
+    const state = makeRoom();
+    state.room.members = state.room.members.filter((m) => m.role !== "player");
+    expect(playerIdOf(state, "plr_fallback")).toBe("plr_fallback");
+  });
+});

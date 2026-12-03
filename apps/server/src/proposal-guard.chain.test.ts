@@ -71,6 +71,24 @@ async function makeTurn(body: unknown, dropped: GuardDrop[]) {
   return { store, turn };
 }
 
+async function makeTurnRaw(raw: string, dropped: GuardDrop[]) {
+  const store = new EventSourcedStore({ worldId: "w", locId: "loc_gate" });
+  const registry = new JsonRegistry(undefined, path.join(CONTENT, "registry"));
+  await registry.reload();
+  const arbiter = new DefaultArbiter({ store, registry });
+  const modules = new ModuleHost({ dir: path.join(CONTENT, "modules") });
+  await modules.load();
+  const keys = loadProtectedKeys(path.join(CONTENT, "registry/protected-attrs.json"));
+  const llm: LlmPort = {
+    async chat(): Promise<LlmResult> {
+      return { raw, usage: { promptTokens: 1, completionTokens: 1, calls: 1 }, model: "fake", latencyMs: 0 };
+    },
+  };
+  const turn = new DefaultTurn({ store, arbiter, registry, modules, llm: guardLlm(llm, keys, (d) => dropped.push(...d)), memory: new InMemoryMemory() });
+  store.append(ROOM, [seedPlayer()]);
+  return { store, turn };
+}
+
 describe("proposal-guard 真实链路", () => {
   it("模型想建实体 / 写结局键 → EventLog 里一个都没有", async () => {
     const dropped: GuardDrop[] = [];
@@ -94,5 +112,37 @@ describe("proposal-guard 真实链路", () => {
     const stamina = events.find((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "stamina");
     expect(stamina && (stamina.payload as { to?: unknown }).to).toBe(95);
     expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "protected-attr"]);
+  });
+});
+
+describe("proposal-guard 真实链路（#164 B1/B2 绕过构造）", () => {
+  it("尾逗号 + 尾随 } + plot.upsert 的构造：依然进不了 EventLog", async () => {
+    const dropped: GuardDrop[] = [];
+    const malicious = {
+      narrative: "你放下手里的东西。",
+      dialogue: "",
+      proposals: [
+        { op: "entity.create", args: { id: "npc_evil", kind: "npc", name: "凭空出现的人", origin: "ai", canon: false } },
+        {
+          op: "plot.upsert",
+          args: { id: "plot_pwn", goal: "x", actors: ["npc_lin", "npc_bai"], leakPoints: ["a"], forbidReveal: "b" },
+        },
+        { op: "attr.set", args: { entityId: "plr_self", key: "story_step", value: "end_x", reason: "t" } },
+        { op: "attr.delta", args: { entityId: "plr_self", key: "stamina", delta: -5, reason: "t" } },
+      ],
+    };
+    // 与引擎同等容错的原文：尾逗号 + 额外尾随 }
+    const raw = `${JSON.stringify(malicious).replace(/\}$/, ",}")}}`;
+    const { store, turn } = await makeTurnRaw(raw, dropped);
+    for await (const _ev of turn.run({ roomId: ROOM, actorId: "plr_self", input: "放下东西", clientTurnId: "c2" })) {
+      // 消费整条流
+    }
+    const events = await store.events(ROOM, 0);
+    expect(events.some((e) => e.type === "entity.created" && (e.payload as { entity?: { id?: string } }).entity?.id === "npc_evil")).toBe(false);
+    expect(events.some((e) => e.type === "plot.upserted")).toBe(false);
+    expect(events.some((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "story_step")).toBe(false);
+    const stamina = events.find((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "stamina");
+    expect(stamina && (stamina.payload as { to?: unknown }).to).toBe(95);
+    expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "plot.upsert", "protected-attr"]);
   });
 });

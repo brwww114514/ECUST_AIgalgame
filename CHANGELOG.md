@@ -704,3 +704,15 @@
 ### 验证
 - 新增 6 例：投影保存/读取/坏文件重建/房间隔离、服务端传 `caseState` 与落盘、跨请求保持、模块投影模式不写 attrs、board 不含 solutionId、无投影时旧行为不变。
 - 全量：1126 例 / 1122 通过 / 4 skipped / 0 失败；`check:contract` 9/9（3.11.0）；`build:web` 成功。
+
+## 未发布 — 复审 #164 F1（B1/B2）：封口真正闭环
+
+- `proposal-guard` 的解析改成与引擎 `turn.parse.ts` **等价**（平衡括号 + 去尾逗号 + 剥外层围栏），并加对拍测试：同一批原文下 `parseModelObject` 必须等于引擎 `parseTurn`。
+- **fail-closed**：json 模式解析失败 → 抛 `E_LLM_FORMAT`（Turn 自动重问），不再"解析失败就放行"。
+- **只信 `res.raw`**：Turn 只读 raw；`res.json` 与之不一致时以 raw 为准（修「json 干净 / raw 恶意」绕过）。
+- 模型侧**一律禁止 `plot.upsert`**（可凭空造剧情线、改 guard/痕迹/禁说项）；夜间密谋仍走导演通道。
+- 新增回归用例：尾逗号、尾随 `}`、json≠raw、fail-closed、`plot.upsert`、非 json 散文路径、合法 `attr.delta` 不误伤；chain 测试用真 DefaultTurn + 真 store 复现绕过构造，断言 EventLog 无 `entity.created` / `plot.upserted` / `story_step`。
+
+### 验证
+- `proposal-guard.test.ts` 11 例、`proposal-guard.chain.test.ts` 2 例通过。
+- 全量（临时叠加 #157 引擎修复后，Windows 本地）：见提交说明。

@@ -2,13 +2,18 @@
  * proposal-guard：模型提案的唯一丢弃层（复审 P0 / M4 前置）。
  *
  * 为什么必须在这一层：
- * - `turn.llm.ts` 从 `res.raw` 解析出 proposals，`entity.create` / `attr.set` 进 Arbiter 时
+ * - `turn.llm.ts` 从 `res.raw` 解析 proposals，`entity.create` / `attr.set` 进 Arbiter 时
  *   只校验结构、不校验来源（`reality.ts` 在正常回合 `kind=null` 时全放行）；
- * - 模块提案与模型提案在**同一个** `Arbiter.apply` 批里合并（cause=turn），
- *   所以在 Arbiter 层按 cause 过滤会误伤 `trade`/`study` 的合法 `entity.create`；
+ * - 模块提案与模型提案在**同一个** `Arbiter.apply` 批里合并（cause=turn）；
  * - 因此只能包 `LlmPort`：模型输出是唯一需要「一律丢弃」的入口。
  *
- * 受保护属性表在 `content/registry/protected-attrs.json`（数据驱动，不在代码里写死键名）。
+ * 关键约束（复审 #164 B1/B2）：
+ * 1. **解析必须与引擎等价**：`packages/engine/src/turn.parse.ts` 用「平衡括号 + 去尾逗号 + 剥外层围栏」，
+ *    而 Turn 只读 `res.raw`。这里用同一套算法（并与之对拍），否则 `...,}` / 尾随 `}` 会被我们判成
+ *    "解析失败 → 放行"，引擎却能解析 → 恶意提案落库。
+ * 2. **fail-closed**：json 模式下解析不出来就抛 `E_LLM_FORMAT`（Turn 会自动重问一次），绝不放行未知输出。
+ * 3. **只信 raw**：`res.json` 与 `raw` 可能不一致，Turn 只读 raw，所以解析/重写都以 raw 为准。
+ * 4. 模型侧**一律禁止 `plot.upsert`**：夜间密谋走导演通道（不经 Turn 的 LLM 提案），模型不应凭空造剧情线。
  */
 import { readFileSync } from "node:fs";
 import type { LlmPort } from "../../../packages/shared/src/contract/types.ts";
@@ -16,7 +21,7 @@ import type { LlmPort } from "../../../packages/shared/src/contract/types.ts";
 /** 单条被丢弃的模型提案（用于审计/日志，不进世界状态） */
 export interface GuardDrop {
   op: string;
-  reason: "entity.create" | "protected-attr";
+  reason: "entity.create" | "protected-attr" | "plot.upsert";
   key?: string;
 }
 
@@ -34,8 +39,9 @@ export function loadProtectedKeys(file: string): Set<string> {
 /**
  * 过滤模型输出里的 `proposals`：
  * 1. `entity.create` 一律丢弃（M4：回合内 LLM 不得新建实体）；
- * 2. 写受保护属性（`story_*` / `deduction_*` / `access_*` 等）的 `attr.set`/`attr.delta` 丢弃（M5）；
- * 3. 其余提案原样保留（narrative/dialogue/memory 字段完全不动）。
+ * 2. `plot.upsert` 一律丢弃（模型不得凭空造/改剧情线）；
+ * 3. 写受保护属性（`story_*` / `deduction_*` / `access_*` 等）的 `attr.set`/`attr.delta` 丢弃（M5）；
+ * 4. 其余提案原样保留（narrative/dialogue/memory 字段完全不动）。
  */
 export function sanitizeModelPayload(
   payload: unknown,
@@ -54,6 +60,10 @@ export function sanitizeModelPayload(
       dropped.push({ op: "entity.create", reason: "entity.create" });
       continue;
     }
+    if (op === "plot.upsert") {
+      dropped.push({ op: "plot.upsert", reason: "plot.upsert" });
+      continue;
+    }
     const key = (p as { args?: { key?: unknown } } | null)?.args?.key;
     if ((op === "attr.set" || op === "attr.delta") && typeof key === "string" && protectedKeys.has(key)) {
       dropped.push({ op, reason: "protected-attr", key });
@@ -65,22 +75,109 @@ export function sanitizeModelPayload(
   return { payload: { ...obj, proposals: kept }, dropped };
 }
 
-/** 容错取 JSON 对象：模型常带围栏/前后缀；取首尾大括号之间 */
-function parseRawObject(raw: unknown): unknown {
-  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_RAW) return undefined;
-  const start = raw.indexOf("{");
-  const end = raw.lastIndexOf("}");
-  if (start < 0 || end <= start) return undefined;
+// ---------------------------------------------------------------- 解析（必须与 engine/turn.parse.ts 等价）
+
+/**
+ * 从模型原文里取第一个 JSON 对象：平衡括号 + 去尾逗号；先直解，失败再剥一层外层围栏。
+ * 与 `packages/engine/src/turn.parse.ts` 的 `parseTurn` 行为一致（`proposal-guard.test.ts` 里对拍）。
+ */
+export function parseModelObject(raw: unknown): unknown | undefined {
+  if (typeof raw !== "string" || raw.trim() === "" || raw.length > MAX_RAW) return undefined;
+  const direct = parseFirstObject(raw);
+  if (direct !== undefined) return direct;
+  const stripped = stripOuterFences(raw);
+  if (stripped === raw) return undefined;
+  return parseFirstObject(stripped);
+}
+
+function parseFirstObject(text: string): unknown | undefined {
+  const start = text.indexOf("{");
+  if (start < 0) return undefined;
+  const end = balancedEnd(text, start);
+  if (end < 0) return undefined;
   try {
-    return JSON.parse(raw.slice(start, end + 1));
+    return JSON.parse(removeTrailingCommas(text.slice(start, end + 1)));
   } catch {
     return undefined;
   }
 }
 
+/** 从 objStart 的 `{` 找配对 `}`；字符串内部与转义引号不计结构。未闭合返回 -1。 */
+function balancedEnd(text: string, objStart: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = objStart; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** 删除对象/数组末尾的多余逗号；字符串内部的 ",}" 不受影响。 */
+function removeTrailingCommas(text: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j]!)) j++;
+      const next = j < text.length ? text[j] : "";
+      if (next === "}" || next === "]") continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** 只剥**文本首尾**的 ``` 围栏；中间内容一律不碰。 */
+function stripOuterFences(text: string): string {
+  let t = text.trim();
+  const open = /^```[a-zA-Z0-9_-]*[ \t]*\r?\n/.exec(t);
+  if (open) t = t.slice(open[0].length);
+  if (/```\s*$/.test(t)) t = t.replace(/```\s*$/, "");
+  return t;
+}
+
+function formatError(message: string): Error & { code: string } {
+  const err = new Error(message) as Error & { code: string };
+  err.code = "E_LLM_FORMAT";
+  return err;
+}
+
 /**
- * 包一层 LlmPort：只在**确有丢弃**时重写 `raw`/`json`，其余情况原样返回
- * （避免无谓地改动模型原文，影响既有解析/日志）。
+ * 包一层 LlmPort：json 模式下解析 raw 并清洗 proposals。
+ * - 非 json 调用（散文/剧本草稿）不解析、原样返回；
+ * - json 模式解析失败 → 抛 `E_LLM_FORMAT`（fail-closed，Turn 重问一次）；
+ * - 确有丢弃时重写 `raw`（Turn 只读 raw），`json` 存在时同步重写。
  */
 export function guardLlm(
   llm: LlmPort,
@@ -90,12 +187,20 @@ export function guardLlm(
   return {
     async chat(req) {
       const res = await llm.chat(req);
-      const source = res.json === undefined ? parseRawObject(res.raw) : res.json;
+      if (req.json !== true) return res;
+      const source = parseModelObject(res.raw);
+      if (source === undefined) {
+        // 不能确定模型到底提交了什么 → 当格式错误处理（Turn 会自动重问一次），绝不放行
+        throw formatError("模型输出无法被安全解析（proposal-guard fail-closed）");
+      }
       const { payload, dropped } = sanitizeModelPayload(source, protectedKeys);
       if (dropped.length === 0) return res;
       onDrop?.(dropped);
-      const raw = JSON.stringify(payload);
-      return { ...res, raw, ...(res.json === undefined ? {} : { json: payload }) };
+      return {
+        ...res,
+        raw: JSON.stringify(payload),
+        ...(res.json === undefined ? {} : { json: payload }),
+      };
     },
   };
 }

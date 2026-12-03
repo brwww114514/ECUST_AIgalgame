@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "note": "模型（LLM）提案不得直接写入的属性。模块与后台 job 不受此表限制（它们走自己的通道，不经 LlmPort）。新增剧情/推理受保护键时只改这里。",
+  "keys": [
+    "story_arc",
+    "story_step",
+    "story_momentum",
+    "story_fate",
+    "story_marks",
+    "story_route",
+    "story_counters",
+    "access_backdoor",
+    "night_access",
+    "access_archive",
+    "access_records",
+    "access_periodicals",
+    "access_union",
+    "deduction_evidence",
+    "deduction_facts",
+    "deduction_solved",
+    "deduction_verdict",
+    "deduction_board"
+  ]
+}

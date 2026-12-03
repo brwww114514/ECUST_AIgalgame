@@ -1,0 +1,98 @@
+/**
+ * proposal-guard 真实链路探针（复审 §7 P0-5）：
+ * 真 DefaultTurn + 真 Arbiter + 真 EventSourcedStore + 真 registry，
+ * 假 LlmPort 返回恶意提案，断言它们**进不了 EventLog**，而合法提案照常落库。
+ */
+import { describe, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import type { Envelope, LlmPort, LlmRequest, LlmResult, RoomId } from "../../../packages/shared/src/contract/types.ts";
+import { DefaultArbiter } from "../../../packages/engine/src/arbiter.ts";
+import { EventSourcedStore } from "../../../packages/engine/src/store.ts";
+import { JsonRegistry } from "../../../packages/engine/src/registry.ts";
+import { DefaultTurn } from "../../../packages/engine/src/turn.ts";
+import { ModuleHost } from "../../../packages/engine/src/modules.ts";
+import { InMemoryMemory } from "../../../packages/engine/src/memory.ts";
+import { guardLlm, loadProtectedKeys, type GuardDrop } from "./proposal-guard.ts";
+
+const CONTENT = fileURLToPath(new URL("../../../content", import.meta.url));
+const ROOM = "room_guard" as RoomId;
+
+function fakeLlm(body: unknown): LlmPort {
+  return {
+    async chat(_req: LlmRequest): Promise<LlmResult> {
+      return {
+        raw: JSON.stringify(body),
+        usage: { promptTokens: 1, completionTokens: 1, calls: 1 },
+        model: "fake",
+        latencyMs: 0,
+      };
+    },
+  };
+}
+
+function seedPlayer(): Envelope {
+  return {
+    v: 1,
+    id: "evt_seed",
+    roomId: ROOM,
+    seq: 1,
+    ts: 1,
+    actorId: "system",
+    type: "entity.created",
+    payload: {
+      entity: {
+        id: "plr_self",
+        kind: "plr",
+        name: "我",
+        attrs: { stamina: 100, story_step: "Act1_Intro" },
+        tags: [],
+        origin: "seed",
+        canon: true,
+        status: "active",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    },
+  };
+}
+
+async function makeTurn(body: unknown, dropped: GuardDrop[]) {
+  const store = new EventSourcedStore({ worldId: "w", locId: "loc_gate" });
+  const registry = new JsonRegistry(undefined, path.join(CONTENT, "registry"));
+  await registry.reload();
+  const arbiter = new DefaultArbiter({ store, registry });
+  const modules = new ModuleHost({ dir: path.join(CONTENT, "modules") });
+  await modules.load();
+  const keys = loadProtectedKeys(path.join(CONTENT, "registry/protected-attrs.json"));
+  const llm = guardLlm(fakeLlm(body), keys, (d) => dropped.push(...d));
+  const turn = new DefaultTurn({ store, arbiter, registry, modules, llm, memory: new InMemoryMemory() });
+  store.append(ROOM, [seedPlayer()]);
+  return { store, turn };
+}
+
+describe("proposal-guard 真实链路", () => {
+  it("模型想建实体 / 写结局键 → EventLog 里一个都没有", async () => {
+    const dropped: GuardDrop[] = [];
+    const malicious = {
+      narrative: "你放下手里的东西。",
+      dialogue: "",
+      proposals: [
+        { op: "entity.create", args: { id: "npc_evil", kind: "npc", name: "凭空出现的人", origin: "ai", canon: false } },
+        { op: "attr.set", args: { entityId: "plr_self", key: "story_step", value: "end_x", reason: "t" } },
+        { op: "attr.delta", args: { entityId: "plr_self", key: "stamina", delta: -5, reason: "t" } },
+      ],
+    };
+    const { store, turn } = await makeTurn(malicious, dropped);
+    for await (const _ev of turn.run({ roomId: ROOM, actorId: "plr_self", input: "放下东西", clientTurnId: "c1" })) {
+      // 消费整条流
+    }
+    const events = await store.events(ROOM, 0);
+    expect(events.some((e) => e.type === "entity.created" && (e.payload as { entity?: { id?: string } }).entity?.id === "npc_evil")).toBe(false);
+    expect(events.some((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "story_step")).toBe(false);
+    // 合法提案照常落库
+    const stamina = events.find((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "stamina");
+    expect(stamina && (stamina.payload as { to?: unknown }).to).toBe(95);
+    expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "protected-attr"]);
+  });
+});

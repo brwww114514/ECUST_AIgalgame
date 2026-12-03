@@ -644,3 +644,20 @@
 
 ### 测试
 - `modules.limits.test.ts` 的测试夹具从自造码 `E_DENY` 改为已登记的 `E_FORBIDDEN`。
+
+## 未发布 — 复审 P0（A1）：封模型写入口 proposal-guard
+
+### 新增
+- `content/registry/protected-attrs.json`：模型不得直接写入的属性表（`story_*` / `deduction_*` / `access_*`），数据驱动、不在代码写死键名。
+- `apps/server/src/proposal-guard.ts`：
+  - `sanitizeModelPayload`：丢弃模型 `proposals` 里的 `entity.create` 与受保护属性的 `attr.set`/`attr.delta`，其余原样保留；
+  - `guardLlm`：包一层 `LlmPort`，只在确有丢弃时重写 `raw`/`json`（避免影响既有解析与日志）。
+- `bootstrap.ts`：Turn / GossipAgent / NpcAgent / MapService 全部改用 `guardedLlm`；`LlmSettings` 仍持有未包装的 switch 以便切换模型。
+
+### 为什么在这一层
+`turn.llm.ts` 从 `res.raw` 解析 proposals，模块提案与模型提案在同一个 `Arbiter.apply` 批（cause=turn）合并；在 Arbiter 层按 cause 过滤会误伤 `trade`/`study` 的合法 `entity.create`。只有 `LlmPort` 能区分「模型产出」与「模块产出」。
+
+### 验证
+- 单元 9 例：受保护键表加载、丢弃规则、json 同步重写、干净输出不改原文、坏 JSON 不处理。
+- 真实链路 1 例（真 DefaultTurn + 真 Arbiter + 真 EventSourcedStore + 真 registry）：恶意提案（`entity.create` + `story_step="end_x"` + 正常 `attr.delta`）→ EventLog 里**没有** `entity.created`、没有 `story_step` 的 `attr.changed`，`stamina` 照常 -5。
+- 全量：1104 例 / 1100 通过 / 4 skipped / 0 失败；`check:contract` 9/9。

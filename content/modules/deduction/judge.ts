@@ -172,7 +172,12 @@ export function guardJudge(
  * - `confirmed` 必须落在作者解里、且满足作者门槛。
  */
 function isAllowed(verdict: Verdict, req: JudgeRequest, caseFile: CaseFile): boolean {
-  if (verdict.kind === "contradicted") return true;
+  if (verdict.kind === "contradicted") {
+    // 「不成立」只有在答案确实不是作者解时才采纳：
+    // 若玩家答的是正确方向、只是证据还不够，模型不能一句话把人劝退——
+    // 回落规则判定会给出「还缺什么」，这就是升级路径。
+    return !caseFile.solutions.some((s) => s.question === req.questionId && s.answer === req.answerId);
+  }
   if (verdict.kind !== "confirmed") return false;
   const sol = caseFile.solutions.find((s) => s.id === verdict.solutionId);
   if (!sol) return false; // 编造的解

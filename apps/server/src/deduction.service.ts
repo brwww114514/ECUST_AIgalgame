@@ -18,6 +18,9 @@ import type {
 } from "../../../packages/shared/src/contract/types.ts";
 import type { LlmPort } from "../../../packages/shared/src/contract/types.ts";
 import type { DefaultArbiter } from "../../../packages/engine/src/index.ts";
+import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { playerIdOf } from "../../../content/lib/players.ts";
 import { hex8 } from "./map.data.ts";
 
 export const DEDUCTION_ACTIONS = ["board", "link", "accuse"] as const;
@@ -42,37 +45,89 @@ export interface DeductionServiceDeps {
   registry: Registry;
   modules: Modules;
   llm: LlmPort;
+  /** 频控状态落盘目录（重启后不丢；缺省则只在内存里生效） */
+  dataDir?: string;
 }
 
-function playerOf(state: WorldState): string {
-  return state.room.members.find((m) => m.role === "player")?.actorId ?? "plr_self";
+/** 每房间的指控频控状态；落盘到 <dataDir>/deduction-limits.json，重启/多进程重启后仍有效 */
+export interface RoomLimit {
+  /** 上次指控时间戳（冷却用） */
+  last: number;
+  /** 当前小时窗口起点 */
+  windowStart: number;
+  /** 当前窗口内已用次数 */
+  count: number;
 }
 
-export class DeductionService {
-  private readonly lastAccuseAt = new Map<string, number>();
-  private readonly accuseWindow = new Map<string, { start: number; n: number }>();
+const LIMIT_FILE = "deduction-limits.json";
+const LIMIT_STALE_MS = 2 * 3_600_000;
 
-  constructor(private readonly deps: DeductionServiceDeps) {}
+export class AccuseLimiter {
+  private readonly state = new Map<string, RoomLimit>();
+  private loaded = false;
 
-  /** 指控频控：同一房间 4 秒冷却 + 每小时 12 次（≈36 次模型调用）。返回 null 表示放行。 */
-  private throttle(roomId: string): { code: string; message: string } | null {
+  constructor(private readonly file: string | undefined) {}
+
+  private load(): void {
+    if (this.loaded) return;
+    this.loaded = true;
+    if (!this.file) return;
+    try {
+      const raw = JSON.parse(readFileSync(this.file, "utf8")) as Record<string, RoomLimit>;
+      for (const [roomId, v] of Object.entries(raw)) {
+        if (v && typeof v.last === "number" && typeof v.windowStart === "number" && typeof v.count === "number") {
+          this.state.set(roomId, v);
+        }
+      }
+    } catch {
+      // 坏文件/首次运行：从空状态开始（宁可多放一次，不让服务起不来）
+    }
+  }
+
+  private save(): void {
+    if (!this.file) return;
     const now = Date.now();
-    const last = this.lastAccuseAt.get(roomId) ?? 0;
+    for (const [roomId, v] of this.state) if (now - v.last > LIMIT_STALE_MS) this.state.delete(roomId);
+    try {
+      mkdirSync(dirname(this.file), { recursive: true });
+      writeFileSync(this.file, JSON.stringify(Object.fromEntries(this.state)), "utf8");
+    } catch {
+      // 落盘失败只影响跨重启的有效性，不阻断本次判定
+    }
+  }
+
+  /** 返回 null = 放行；否则返回拒绝原因 */
+  check(roomId: string, now: number): { code: string; message: string } | null {
+    this.load();
+    const last = this.state.get(roomId)?.last ?? 0;
     const waitMs = ACCUSE_COOLDOWN_MS - (now - last);
     if (waitMs > 0) {
       return { code: "E_RATE_LIMITED", message: `推理板刚处理过，${Math.ceil(waitMs / 1000)} 秒后再试` };
     }
-    const w = this.accuseWindow.get(roomId);
-    if (!w || now - w.start > 3_600_000) {
-      this.accuseWindow.set(roomId, { start: now, n: 1 });
+    const cur = this.state.get(roomId);
+    if (!cur || now - cur.windowStart > 3_600_000) {
+      this.state.set(roomId, { last: now, windowStart: now, count: 1 });
     } else {
-      if (w.n >= ACCUSE_PER_HOUR) {
+      if (cur.count >= ACCUSE_PER_HOUR) {
         return { code: "E_RATE_LIMITED", message: "这一小时内的指控次数用完了，过一会儿再来" };
       }
-      w.n += 1;
+      this.state.set(roomId, { last: now, windowStart: cur.windowStart, count: cur.count + 1 });
     }
-    this.lastAccuseAt.set(roomId, now);
+    this.save();
     return null;
+  }
+}
+
+export class DeductionService {
+  private readonly limiter: AccuseLimiter;
+
+  constructor(private readonly deps: DeductionServiceDeps) {
+    this.limiter = new AccuseLimiter(deps.dataDir ? join(deps.dataDir, LIMIT_FILE) : undefined);
+  }
+
+  /** 指控频控：同一房间 4 秒冷却 + 每小时 12 次（≈36 次模型调用）。返回 null 表示放行。 */
+  private throttle(roomId: string): { code: string; message: string } | null {
+    return this.limiter.check(roomId, Date.now());
   }
 
   async run(
@@ -87,7 +142,7 @@ export class DeductionService {
     }
 
     const state = await this.deps.store.snapshot(roomId);
-    const playerId = viewer ?? playerOf(state);
+    const playerId = viewer ?? playerIdOf(state);
     const ctx = this.context(roomId, playerId, state);
 
     const out = await this.deps.modules.callTool(`deduction.${action}`, args, ctx);
@@ -104,7 +159,14 @@ export class DeductionService {
 
     let applied = 0;
     if (out.proposals.length > 0) {
-      const res = await this.deps.arbiter.apply(roomId, out.proposals, this.cause(roomId));
+      // 先取当前 seq 作为乐观前置条件：读取 state → apply 之间若有并发写入，整批被拒（E_SEQ_GAP）而不是覆盖
+      const expectedSeq = await this.seqOf(roomId);
+      const res = await this.deps.arbiter.apply(
+        roomId,
+        out.proposals,
+        this.cause(roomId),
+        expectedSeq === undefined ? {} : { expectedSeq },
+      );
       if (!res.ok) {
         return {
           ok: false,
@@ -128,6 +190,19 @@ export class DeductionService {
     };
   }
 
+  /**
+   * 当前已落库的 seq（有 store.load 的实现才拿得到；内存实现返回 undefined 表示不传前置条件）。
+   * 与 MapService.seqOf 同口径：载入后才是权威 seq，`seq()` 在载入前只是 0。
+   */
+  private async seqOf(roomId: string): Promise<number | undefined> {
+    const store = this.deps.store as Store & { load?: (roomId: string) => Promise<number> };
+    if (typeof store.load !== "function") return undefined;
+    try {
+      return await store.load(roomId);
+    } catch {
+      return undefined;
+    }
+  }
   /** 模块上下文：与 MapService 同一套（只读 state，llm 只透传，不额外调用） */
   private context(roomId: string, actorId: string, state: WorldState): ModuleContext {
     return {

@@ -157,3 +157,30 @@ describe("模型判定器 + 守门", () => {
     expect(verdict).toMatchObject({ kind: "contradicted", via: "model" });
   });
 });
+
+describe("A2：contradicted 只在『方向确实错』时采纳", () => {
+  const rule = makeRuleJudge(CASE);
+
+  it("模型说『不成立』但玩家答的是正确方向、只是证据不足 → 回落规则给缺口提示（有升级路径）", async () => {
+    const model = makeModelJudge({
+      chat: async () => ({ raw: JSON.stringify({ verdict: "contradicted", reason: "证据不够" }) }),
+      caseFile: CASE,
+      votes: 3,
+    });
+    const guarded = guardJudge(model, rule, CASE);
+    const verdict = await guarded.decide(req({ holdings: { evidence: [], facts: [] } }));
+    expect(verdict.via).toBe("rule");
+    expect(verdict.kind).toBe("insufficient");
+  });
+
+  it("答案确实不是作者解时，模型的『不成立』被采纳", async () => {
+    const model = makeModelJudge({
+      chat: async () => ({ raw: JSON.stringify({ verdict: "contradicted", reason: "方向不对" }) }),
+      caseFile: CASE,
+      votes: 3,
+    });
+    const guarded = guardJudge(model, rule, CASE);
+    const verdict = await guarded.decide(req({ answerId: "npc_zhou" }));
+    expect(verdict).toMatchObject({ kind: "contradicted", via: "model" });
+  });
+});

@@ -555,7 +555,7 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
   installDeductionAudit(dataRoot);
 
   // 推理板动作（3.9.0）：直接调 deduction 模块工具，不进回合
-  const deduction = new DeductionService({ store, arbiter, registry, modules, llm });
+  const deduction = new DeductionService({ store, arbiter, registry, modules, llm, dataDir: dataRoot });
 
   const map = new MapService({
     store,

@@ -213,3 +213,29 @@ describe("P0 回归：问题闭集与文案", () => {
     installJudge(null as unknown as DeductionJudge);
   });
 });
+describe("A2 回归：按问题结案 / 无解报错", () => {
+  it("q_who 结案后 q_why 仍可单独结案（不再一刀切『已经结了』）", async () => {
+    const ctx = ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi,f_insider");
+    const solved = ctx.state.entities[SELF]!;
+    solved.attrs["deduction_solved"] = "q_who:sol_who_shen_chi";
+    const out = await admod.tool!("deduction.accuse", { question: "q_why", answer: "destroy_evidence" }, ctx);
+    expect(out.ok).toBe(true);
+    expect(out.proposals.some((p) => p.op === "attr.set" && String((p.args as { key?: string }).key) === "deduction_solved")).toBe(true);
+  });
+
+  it("同一问题重复结案被拒", async () => {
+    const ctx = ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi");
+    ctx.state.entities[SELF]!.attrs["deduction_solved"] = "q_who:sol_who_shen_chi";
+    const out = await admod.tool!("deduction.accuse", { question: "q_who", answer: "shen_chi" }, ctx);
+    expect(out.proposals).toHaveLength(0);
+    expect((out.facts ?? []).join("")).toContain("已经结了");
+  });
+
+  it("旧存档只存 solutionId 也能识别为已结案（兼容）", async () => {
+    const ctx = ctxWith("e_door_log,e_theft_report,e_shen_chi_file", "f_shen_chi");
+    ctx.state.entities[SELF]!.attrs["deduction_solved"] = "sol_who_shen_chi";
+    const out = await admod.tool!("deduction.accuse", { question: "q_who", answer: "shen_chi" }, ctx);
+    expect(out.proposals).toHaveLength(0);
+    expect((out.facts ?? []).join("")).toContain("已经结了");
+  });
+});

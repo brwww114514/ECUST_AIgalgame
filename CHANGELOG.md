@@ -661,3 +661,17 @@
 - 单元 9 例：受保护键表加载、丢弃规则、json 同步重写、干净输出不改原文、坏 JSON 不处理。
 - 真实链路 1 例（真 DefaultTurn + 真 Arbiter + 真 EventSourcedStore + 真 registry）：恶意提案（`entity.create` + `story_step="end_x"` + 正常 `attr.delta`）→ EventLog 里**没有** `entity.created`、没有 `story_step` 的 `attr.changed`，`stamina` 照常 -5。
 - 全量：1104 例 / 1100 通过 / 4 skipped / 0 失败；`check:contract` 9/9。
+
+## 未发布 — 复审 P0（A2）：7 条功能缺陷
+
+1. **两问分别结案**：`deduction_solved` 改存 `q_who:sol_x,q_why:sol_y`，q_who 结案后 q_why 仍可提交；旧存档只存 solutionId 也能识别（兼容）。
+2. **`contradicted` 有升级路径**：模型说「不成立」只有在「答案确实不是作者解」时才采纳；玩家答的是正确方向、只是证据不足时回落规则，给出「还缺什么」的提示。
+3. **删 `?? solutions[0]` 回退**：题目没有作者解 → `E_SCHEMA_INVALID`（不再用错门槛）。
+4. **`apply` 带 `expectedSeq`**：`DeductionService` 先取当前 seq 再 apply，读取与写入之间被并发改过 → 整批 `E_SEQ_GAP`，不覆盖。
+5. **看板刷新**：动作响应始终返回最新 `board`；前端打开推理板时自动拉一次快照。（真正的多端推送需要新 SSE 通道 = 契约变更，本 PR 不做，记入已知限制）
+6. **频控落盘**：`AccuseLimiter` 状态写 `<dataDir>/deduction-limits.json`，重启后冷却与小时上限仍生效；坏文件从空状态开始。
+7. **`playerOf` 收敛**：新增 `content/lib/players.ts` 的 `playerIdOf`，deduction 模块与服务端共用一份实现。
+
+### 验证
+- 新增 10 例：频控落盘/重启/坏文件/结构、`apply` 带 `expectedSeq`、`playerIdOf`、两问分别结案 + 兼容旧档、`contradicted` 采纳边界。
+- 全量：1116 例 / 1112 通过 / 4 skipped / 0 失败；`check:contract` 9/9；`build:web` 成功。

@@ -113,11 +113,12 @@ describe("推理引擎：真实链路", () => {
     await deps.arbiter.apply(roomId, probe.proposals, cause(roomId, "evt_probe_2"));
 
     const after = await ctxOf();
-    const link = await host.callTool("deduction.link", { viaEndpoint: true,}, after.ctx);
+    const link = await host.callTool("deduction.link", { viaEndpoint: true, caseState: { solved: {}, facts: [] } }, after.ctx);
     expect(link.ok).toBe(true);
     const text = (link.facts ?? []).join("");
     expect(text).toContain("内部人员");
-    expect(link.proposals.some((p) => p.op === "attr.set" && String((p.args as { key?: string }).key) === "deduction_facts")).toBe(true);
+    expect(link.proposals.some((p) => p.op === "attr.set" && String((p.args as { key?: string }).key) === "deduction_facts")).toBe(false);
+    expect((link.data as { facts?: string[] }).facts).toContain("f_insider");
   });
 
   it("没有线索时不会凭空结案", async () => {

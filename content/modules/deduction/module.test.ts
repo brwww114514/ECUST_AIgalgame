@@ -137,9 +137,11 @@ describe("推理模块：工具行为", () => {
   });
 
   it("link：规则命中 → 推出结论并产出 attr.set", async () => {
-    const out = await admod.tool!("deduction.link", { viaEndpoint: true,}, ctxWith("e_door_log,e_theft_report", ""));
+    const out = await admod.tool!("deduction.link", { viaEndpoint: true, caseState: { solved: {}, facts: [] } }, ctxWith("e_door_log,e_theft_report", ""));
     expect(out.ok).toBe(true);
-    expect(out.proposals.some((p) => p.op === "attr.set" && String((p.args as { key?: string }).key) === "deduction_facts")).toBe(true);
+    // 任何路径都不写 attrs：结论走 data（服务端投影）
+    expect(out.proposals.some((p) => p.op === "attr.set" && String((p.args as { key?: string }).key) === "deduction_facts")).toBe(false);
+    expect((out.data as { facts?: string[] }).facts).toContain("f_insider");
     expect((out.facts ?? []).join("")).toContain("内部人员");
   });
 

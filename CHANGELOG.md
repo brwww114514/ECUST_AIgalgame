@@ -675,3 +675,15 @@
 ### 验证
 - 新增 10 例：频控落盘/重启/坏文件/结构、`apply` 带 `expectedSeq`、`playerIdOf`、两问分别结案 + 兼容旧档、`contradicted` 采纳边界。
 - 全量：1116 例 / 1112 通过 / 4 skipped / 0 失败；`check:contract` 9/9；`build:web` 成功。
+
+## 未发布 — 复审 P0（A3）：文档口径对齐实现
+
+- `docs/03` §5.2.13 / §10.29：「不调 LLM」修正为「默认不调；案卷配 `judge.kind="model"` 时每次 `accuse` 最多 3 票」，并在 §10.30 变更表补文档修正行。
+- `docs/03` §5.2.13：补「频控状态落盘，重启后仍生效」「`apply` 带 `expectedSeq`，并发 → `E_SEQ_GAP`」「变更通知当前只有响应内快照，无 SSE 推送」三条语义。
+- `docs/13` 重写：
+  - 新增 §2「`secret` 不是写保护，也不负责出站裁剪」——`/state` 按 `docs/03` §5.2.5 原样返回 attrs；
+  - 新增 §4「模型写入口保护」——`proposal-guard` 规则与「为什么在 `LlmPort` 而不在 Arbiter」；
+  - 判定链补「`contradicted` 只在答案确实不是作者解时采纳」与升级路径；
+  - 重放/幂等补「按问题结案」「`expectedSeq` 并发拒绝」；
+  - 已知限制补 A5 未完成、无多端推送、三票同模型。
+- `docs/12` §6：把「`/state` 不做 secret 过滤」从"等 #74 修"改为「按 `docs/03` 的既有口径，不是 bug」，并列出 `maxFPerAct1`/`maxMarksPerAct`/`closures`/`echo`/`detect`/`window`/`story_counters` 等未接线字段，避免换剧本作者误以为生效；同步 OP 挂载位置已移到 `App`。

@@ -160,6 +160,16 @@ export function guardJudge(
         accepted: false,
         fallback: settled,
       });
+      // 被采用的回落结论单独记一条 accepted:true：
+      // 运行时投影（A5）靠它从审计日志重建「问题 → 解」
+      audit?.({
+        at: Date.now(),
+        judgeId: fallback.id,
+        request: req,
+        verdict: settled,
+        accepted: true,
+        fallback: settled,
+      });
       return settled;
     },
   };

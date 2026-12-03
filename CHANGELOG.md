@@ -687,3 +687,20 @@
   - 重放/幂等补「按问题结案」「`expectedSeq` 并发拒绝」；
   - 已知限制补 A5 未完成、无多端推送、三票同模型。
 - `docs/12` §6：把「`/state` 不做 secret 过滤」从"等 #74 修"改为「按 `docs/03` 的既有口径，不是 bug」，并列出 `maxFPerAct1`/`maxMarksPerAct`/`closures`/`echo`/`detect`/`window`/`story_counters` 等未接线字段，避免换剧本作者误以为生效；同步 OP 挂载位置已移到 `App`。
+
+## 未发布 — 复审 P0（A5）：答案移出 attrs，契约 3.11.0
+
+- `ModuleOutcome` 新增可选 `data?: unknown`（契约 **3.11.0**，只增字段）：模块把「不该进 `WorldState.attrs` 的运行时状态」交调用方持久化，引擎不解释、原样透传。
+- 新增 `apps/server/src/deduction.state.ts`：`<dataDir>/deduction/<roomId>.json` 运行时投影（`{solved:{questionId→solutionId}, facts[]}`）；缺失/损坏时从 `deduction-audit.jsonl` 的 `accepted=true` confirmed 记录重建。
+- `DeductionService`：调用模块前读投影并以 `caseState` 传入；模块回传的 `data` 合并落盘（原子 tmp→rename）。
+- deduction 模块：
+  - 带 `caseState` 时**不再写** `deduction_solved` / `deduction_facts` / `deduction_verdict`（改由 `data` 回传）；无 `caseState`（对话 intent/旧存档）保留旧写法；
+  - `deduction_board` 快照只给已解开的 **questionId**，不再写 `solutionId`（`/state` 是原值通道，board 是 public）；
+  - `link` 无论是否推出新结论都同步看板。
+- 审计：`guardJudge` 被采用的回落结论补一条 `accepted:true` 记录（投影重建依赖它）；模块审计记录补 `roomId`。
+- 前端：推理板按题禁用已解开的题，显示「已结案 N/M 题」。
+- 文档：`docs/03` §2.2 + §10.31 + 版本头 3.11.0；`docs/13` §2/§5/§7/§10 同步。
+
+### 验证
+- 新增 6 例：投影保存/读取/坏文件重建/房间隔离、服务端传 `caseState` 与落盘、跨请求保持、模块投影模式不写 attrs、board 不含 solutionId、无投影时旧行为不变。
+- 全量：1126 例 / 1122 通过 / 4 skipped / 0 失败；`check:contract` 9/9（3.11.0）；`build:web` 成功。

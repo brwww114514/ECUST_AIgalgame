@@ -281,7 +281,10 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
   const protectedAttrsFile = path.join(contentDir, "registry/protected-attrs.json");
 // 启动时先精确校验一次：文件缺失/为空直接起不来，避免运行期静默放行（#165 P1-1）
 loadProtectedKeys(protectedAttrsFile);
-const guardedLlm = guardLlm(llm, protectedKeysProvider(protectedAttrsFile));
+// 预热 provider 缓存：启动校验通过后，运行期文件被删/换剧本读到坏文件都沿用本份（不静默放行、也不首回合就炸）
+const protectedKeysOf = protectedKeysProvider(protectedAttrsFile);
+protectedKeysOf();
+const guardedLlm = guardLlm(llm, protectedKeysOf);
   const settings = new LlmSettings({
     sw: llm,
     offline: offlineLlm,

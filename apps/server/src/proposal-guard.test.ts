@@ -168,8 +168,15 @@ describe("I6：受保护键按文件变化重载（换剧本不必重启）", ()
 describe("P1-1：受保护键首读失败 fail-closed（#165）", () => {
   it("没有缓存且文件不存在 → 抛错，绝不返回空集合", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "guard-keys-missing-"));
-    const provider = protectedKeysProvider(path.join(dir, "nope.json"));
+    const file = path.join(dir, "nope.json");
+    const provider = protectedKeysProvider(file);
+    // 错误信息里不能带路径：turn.error 会原样回给客户端
     expect(() => provider()).toThrow(/受保护属性表不可用/);
+    try {
+      provider();
+    } catch (e) {
+      expect(e instanceof Error ? e.message.includes(dir) : true).toBe(false);
+    }
   });
 
   it("读过一次后文件损坏 → 沿用上一份（不因坏文件放行全部）", async () => {

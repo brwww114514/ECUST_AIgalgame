@@ -47,22 +47,24 @@ export function protectedKeysProvider(file: string): () => ReadonlySet<string> {
     // 绝不返回空集合：那等于「所有受保护属性都可写」。有旧缓存就用旧缓存（fail-safe 到上一份），
     // 从没成功读过则抛错（fail-closed）——bootstrap 启动时也会先精确校验一次。
     if (cached) return cached.keys;
-    throw Object.assign(new Error(`受保护属性表不可用（${reason}）：${file}`), { code: "E_PRECONDITION" });
+    // 不把文件路径带进错误信息：turn.error 会原样回给客户端（只在服务端日志里能看到路径）
+    console.error(`[proposal-guard] 受保护属性表不可用（${reason}）：${file}`);
+    throw Object.assign(new Error(`受保护属性表不可用（${reason}）`), { code: "E_PRECONDITION" });
   };
   return () => {
     let mtimeMs: number;
     try {
       mtimeMs = statSync(file).mtimeMs;
-    } catch (e) {
-      return failClosed(e instanceof Error ? e.message : "stat 失败");
+    } catch {
+      return failClosed("stat 失败");
     }
     if (cached && cached.mtimeMs === mtimeMs) return cached.keys;
     try {
       const keys = loadProtectedKeys(file);
       cached = { mtimeMs, keys };
       return keys;
-    } catch (e) {
-      return failClosed(e instanceof Error ? e.message : "读取失败");
+    } catch {
+      return failClosed("读取失败");
     }
   };
 }

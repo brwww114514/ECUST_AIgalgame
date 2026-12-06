@@ -1258,7 +1258,14 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
       return reply.code(404).send({ ok: false, code: "E_TOOL_UNKNOWN", message: "推理板未装配" });
     }
     const viewer = access.userId ? playerOf(access.state, access.userId) : undefined;
-    const result = await deps.deduction.run(roomId, action, parsed.data, viewer);
+    // 内部异常（store/投影坏档等）必须回契约错误体，不能冒成 500（#165 P2-7）
+  let result: Awaited<ReturnType<typeof deps.deduction.run>>;
+  try {
+    result = await deps.deduction.run(roomId, action, parsed.data, viewer);
+  } catch (e) {
+    console.error("[deduction] route 执行失败", e);
+    return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "推理板服务暂时不可用，请稍后重试" });
+  }
     if (!result.ok) {
       const code = result.code ?? "E_TOOL_UNKNOWN";
       const status =

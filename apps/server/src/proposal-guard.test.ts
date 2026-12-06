@@ -36,6 +36,7 @@ const MALICIOUS = {
   dialogue: "",
   proposals: [
     { op: "entity.create", args: { id: "npc_evil", kind: "npc", name: "凭空出现的人" } },
+    { op: "entity.update", args: { entityId: "npc_lin", patch: { tags: ["leak:case_lab", "investigate"] } } },
     { op: "plot.upsert", args: { id: "plot_pwn", goal: "x", actors: ["npc_lin"], leakPoints: ["a"], forbidReveal: "b" } },
     { op: "attr.set", args: { entityId: "plr_self", key: "story_step", value: "end_x" } },
     { op: "attr.delta", args: { entityId: "plr_self", key: "stamina", delta: -5 } },
@@ -84,7 +85,7 @@ describe("sanitizeModelPayload", () => {
     expect(out.narrative).toBe("你放下手里的东西。");
     expect(out.proposals).toHaveLength(1);
     expect(out.proposals[0]).toMatchObject({ op: "attr.delta", args: { key: "stamina" } });
-    expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "plot.upsert", "protected-attr"]);
+    expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "entity.update", "plot.upsert", "protected-attr"]);
   });
 
   it("没有 proposals / 不是对象时原样返回", () => {
@@ -103,7 +104,7 @@ describe("guardLlm", () => {
     expect(res.raw).not.toContain("npc_evil");
     expect(res.raw).not.toContain("plot_pwn");
     expect(res.raw).not.toContain("story_step");
-    expect(dropped).toHaveLength(3);
+    expect(dropped).toHaveLength(4); // entity.create / entity.update / plot.upsert / protected-attr
   });
 
   it("尾随 `}` 绕过尝试 → 仍被清洗", async () => {
@@ -162,5 +163,23 @@ describe("I6：受保护键按文件变化重载（换剧本不必重启）", ()
     await new Promise((r) => setTimeout(r, 10));
     writeFileSync(file, "{bad", "utf8");
     expect(provider().has("story_fate")).toBe(true);
+  });
+});
+describe("P1-1：受保护键首读失败 fail-closed（#165）", () => {
+  it("没有缓存且文件不存在 → 抛错，绝不返回空集合", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "guard-keys-missing-"));
+    const provider = protectedKeysProvider(path.join(dir, "nope.json"));
+    expect(() => provider()).toThrow(/受保护属性表不可用/);
+  });
+
+  it("读过一次后文件损坏 → 沿用上一份（不因坏文件放行全部）", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "guard-keys-bad-"));
+    const file = path.join(dir, "protected-attrs.json");
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, keys: ["story_step"] }), "utf8");
+    const provider = protectedKeysProvider(file);
+    expect(provider().has("story_step")).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    writeFileSync(file, "{bad", "utf8");
+    expect(provider().has("story_step")).toBe(true);
   });
 });

@@ -246,3 +246,30 @@ describe("F4（#164 B6）：seq 先取 / viaEndpoint / 落盘失败可见", () =
     expect(result.warning).toBeTruthy();
   });
 });
+describe("并发 accuse（#165 P2-8）", () => {
+  it("两个并发请求串行：第一个成功，第二个被 4s 冷却拦下", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "deduction-service-"));
+    const state = makeRoom();
+    const deps = {
+      dataDir: dir,
+      store: {
+        load: async () => 1,
+        snapshot: async () => state,
+        events: async () => [],
+        replay: async () => state,
+        flush: async () => undefined,
+      },
+      arbiter: { apply: async () => ({ ok: true, events: [], rejected: [] }) },
+      registry: { attrs: () => [], attr: () => undefined },
+      modules: { callTool: async () => ({ ok: true, facts: [], proposals: [] }) },
+      llm: { chat: async () => ({ raw: "{}", usage: { promptTokens: 0, completionTokens: 0, calls: 0 }, model: "t", latencyMs: 0 }) },
+    } as unknown as DeductionServiceDeps;
+    const service = new DeductionService(deps);
+    const results = await Promise.all([
+      service.run("room_conc2", "accuse", { question: "q_who", answer: "shen_chi" }),
+      service.run("room_conc2", "accuse", { question: "q_who", answer: "shen_chi" }),
+    ]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.filter((r) => !r.ok && r.code === "E_RATE_LIMITED")).toHaveLength(1);
+  });
+});

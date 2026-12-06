@@ -100,6 +100,7 @@ describe("proposal-guard 真实链路", () => {
       dialogue: "",
       proposals: [
         { op: "entity.create", args: { id: "npc_evil", kind: "npc", name: "凭空出现的人", origin: "ai", canon: false } },
+        { op: "entity.update", args: { entityId: "npc_lin", patch: { tags: ["investigate", "leak:case_lab"] } } },
         { op: "attr.set", args: { entityId: "plr_self", key: "story_step", value: "end_x", reason: "t" } },
         { op: "attr.delta", args: { entityId: "plr_self", key: "stamina", delta: -5, reason: "t" } },
       ],
@@ -114,7 +115,7 @@ describe("proposal-guard 真实链路", () => {
     // 合法提案照常落库
     const stamina = events.find((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "stamina");
     expect(stamina && (stamina.payload as { to?: unknown }).to).toBe(95);
-    expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "protected-attr"]);
+    expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "entity.update", "protected-attr"]);
   });
 });
 
@@ -130,6 +131,7 @@ describe("proposal-guard 真实链路（#164 B1/B2 绕过构造）", () => {
           op: "plot.upsert",
           args: { id: "plot_pwn", goal: "x", actors: ["npc_lin", "npc_bai"], leakPoints: ["a"], forbidReveal: "b" },
         },
+        { op: "entity.update", args: { entityId: "npc_lin", patch: { tags: ["investigate", "leak:case_lab"] } } },
         { op: "attr.set", args: { entityId: "plr_self", key: "story_step", value: "end_x", reason: "t" } },
         { op: "attr.delta", args: { entityId: "plr_self", key: "stamina", delta: -5, reason: "t" } },
       ],
@@ -143,6 +145,7 @@ describe("proposal-guard 真实链路（#164 B1/B2 绕过构造）", () => {
     const events = await store.events(ROOM, 0);
     expect(events.some((e) => e.type === "entity.created" && (e.payload as { entity?: { id?: string } }).entity?.id === "npc_evil")).toBe(false);
     expect(events.some((e) => e.type === "plot.upserted")).toBe(false);
+    expect(events.some((e) => e.type === "entity.updated")).toBe(false);
     expect(events.some((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "story_step")).toBe(false);
     const stamina = events.find((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "stamina");
     expect(stamina && (stamina.payload as { to?: unknown }).to).toBe(95);
@@ -183,6 +186,7 @@ describe("I5：真 FileStore + 模块提案不误伤（#164）", () => {
       dialogue: "",
       proposals: [
         { op: "entity.create", args: { id: "npc_evil", kind: "npc", name: "凭空出现的人", origin: "ai", canon: false } },
+        { op: "entity.update", args: { entityId: "npc_lin", patch: { tags: ["investigate", "leak:case_lab"] } } },
         { op: "attr.set", args: { entityId: "plr_self", key: "story_step", value: "end_x", reason: "t" } },
       ],
     };

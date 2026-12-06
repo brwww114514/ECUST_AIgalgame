@@ -155,7 +155,37 @@ export class DeductionService {
     return this.limiter.check(roomId, Date.now());
   }
 
+  /** 房间级串行：accuse 的 check + commit 必须对并发请求原子（#165 P2-8） */
+  private readonly roomChains = new Map<string, Promise<void>>();
+
+  private async serialize<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.roomChains.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chain = prev.then(() => gate);
+    this.roomChains.set(key, chain);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.roomChains.get(key) === chain) this.roomChains.delete(key);
+    }
+  }
+
   async run(
+    roomId: string,
+    action: DeductionAction,
+    args: unknown,
+    viewer?: string,
+  ): Promise<DeductionResult> {
+    if (action === "accuse") return this.serialize(roomId, () => this.runInner(roomId, action, args, viewer));
+    return this.runInner(roomId, action, args, viewer);
+  }
+
+  private async runInner(
     roomId: string,
     action: DeductionAction,
     args: unknown,

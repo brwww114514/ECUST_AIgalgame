@@ -21,7 +21,7 @@ import type { LlmPort } from "../../../packages/shared/src/contract/types.ts";
 /** 单条被丢弃的模型提案（用于审计/日志，不进世界状态） */
 export interface GuardDrop {
   op: string;
-  reason: "entity.create" | "protected-attr" | "plot.upsert";
+  reason: "entity.create" | "entity.update" | "protected-attr" | "plot.upsert";
   key?: string;
 }
 
@@ -43,26 +43,32 @@ export function loadProtectedKeys(file: string): Set<string> {
  */
 export function protectedKeysProvider(file: string): () => ReadonlySet<string> {
   let cached: { mtimeMs: number; keys: Set<string> } | undefined;
+  const failClosed = (reason: string): ReadonlySet<string> => {
+    // 绝不返回空集合：那等于「所有受保护属性都可写」。有旧缓存就用旧缓存（fail-safe 到上一份），
+    // 从没成功读过则抛错（fail-closed）——bootstrap 启动时也会先精确校验一次。
+    if (cached) return cached.keys;
+    throw Object.assign(new Error(`受保护属性表不可用（${reason}）：${file}`), { code: "E_PRECONDITION" });
+  };
   return () => {
     let mtimeMs: number;
     try {
       mtimeMs = statSync(file).mtimeMs;
-    } catch {
-      return cached?.keys ?? new Set();
+    } catch (e) {
+      return failClosed(e instanceof Error ? e.message : "stat 失败");
     }
     if (cached && cached.mtimeMs === mtimeMs) return cached.keys;
     try {
       const keys = loadProtectedKeys(file);
       cached = { mtimeMs, keys };
       return keys;
-    } catch {
-      return cached?.keys ?? new Set();
+    } catch (e) {
+      return failClosed(e instanceof Error ? e.message : "读取失败");
     }
   };
 }
 /**
  * 过滤模型输出里的 `proposals`：
- * 1. `entity.create` 一律丢弃（M4：回合内 LLM 不得新建实体）；
+ * 1. `entity.create` 一律丢弃（M4：回合内 LLM 不得新建实体）；`entity.update` 一律丢弃（防伪造线索 tags）；
  * 2. `plot.upsert` 一律丢弃（模型不得凭空造/改剧情线）；
  * 3. 写受保护属性（`story_*` / `deduction_*` / `access_*` 等）的 `attr.set`/`attr.delta` 丢弃（M5）；
  * 4. 其余提案原样保留（narrative/dialogue/memory 字段完全不动）。
@@ -82,6 +88,10 @@ export function sanitizeModelPayload(
     const op = (p as { op?: unknown } | null)?.op;
     if (op === "entity.create") {
       dropped.push({ op: "entity.create", reason: "entity.create" });
+      continue;
+    }
+    if (op === "entity.update") {
+      dropped.push({ op: "entity.update", reason: "entity.update" });
       continue;
     }
     if (op === "plot.upsert") {

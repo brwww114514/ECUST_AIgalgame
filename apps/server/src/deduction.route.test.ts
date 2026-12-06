@@ -131,3 +131,19 @@ describe("推理板端点：指控频控", () => {
     expect(link.statusCode).toBe(200);
   });
 });
+describe("路由异常收口（#165 P2）", () => {
+  it("服务层抛异常 → 503 E_STORE_FAULT 契约错误体（不冒 500）", async () => {
+    const { deps, post } = await setup();
+    const original = deps.deduction!.run.bind(deps.deduction);
+    deps.deduction!.run = async () => {
+      throw new Error("boom");
+    };
+    try {
+      const res = await post("board");
+      expect(res.statusCode).toBe(503);
+      expect(res.json()).toMatchObject({ ok: false, code: "E_STORE_FAULT" });
+    } finally {
+      deps.deduction!.run = original;
+    }
+  });
+});

@@ -299,7 +299,7 @@ function link(raw: unknown, ctx: ModuleContext): ModuleOutcome {
     newFacts.push(rule.concludes);
   }
   const nextHoldings: Holdings = { evidence: h.evidence, facts };
-  const board = syncBoard(ctx, playerId, nextHoldings, solvedOf(ctx, playerId, caseState));
+  const board = syncBoard(ctx, playerId, nextHoldings, solvedOf(ctx, playerId, caseState, migrateLegacy));
   const data = caseState ? { solved: Object.fromEntries(solvedOf(ctx, playerId, caseState, migrateLegacy)), facts } : undefined;
   if (newFacts.length === 0) return ok(["这些线索还凑不出新的结论。"], board, data);
   return ok([`推出：${newFacts.map(nameOf).join("；")}`], board, data);

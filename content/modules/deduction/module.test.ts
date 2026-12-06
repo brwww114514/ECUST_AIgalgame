@@ -318,3 +318,16 @@ describe("B4：双路径收口（只允许端点提交）", () => {
     expect(admod.intent).toBeUndefined();
   });
 });
+describe("P2：link 也做旧档只读迁移（#165）", () => {
+  it("caseState 为空 + migrateLegacy → 旧档 solved 进入 data.solved", async () => {
+    const ctx = ctxWith("e_door_log,e_theft_report", "");
+    ctx.state.entities["plr_self"]!.attrs["deduction_solved"] = "q_why:sol_why_zhou";
+    const out = await admod.tool!(
+      "deduction.link",
+      { viaEndpoint: true, migrateLegacy: true, caseState: { solved: {}, facts: [] } },
+      ctx,
+    );
+    expect(out.ok).toBe(true);
+    expect((out.data as { solved?: Record<string, string> }).solved).toMatchObject({ q_why: "sol_why_zhou" });
+  });
+});

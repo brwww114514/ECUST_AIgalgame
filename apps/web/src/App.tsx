@@ -19,7 +19,7 @@ import GalleryPanel from "./GalleryPanel.tsx";
 import MapOverlay from "./MapOverlay.tsx";
 import TitleScreen from "./TitleScreen.tsx";
 import OpeningScene from "./OpeningScene.tsx";
-import { markOpeningSeen } from "./opening.ts";
+import { markOpeningSeen, shouldPlayOpening } from "./opening.ts";
 import { fetchScenarios } from "./scenarios.ts";
 import type { Scenario } from "./scenarios.ts";
 import { candidatePosition, positionFromState, turnSuggestions } from "./suggestions.ts";
@@ -80,11 +80,12 @@ export default function App() {
   /**
    * 开场 OP：挂在 App 层而不是 ChatPanel 里——ChatPanel 要等进房才挂载，
    * 挂在里面会出现「选完角色却看不到 OP」。
-   * 带 ?op=1 可强制重看（调试用）。
+   * 播放规则（docs/12 §5）：「只看一次」localStorage 门；`?op=1` 强制重看（调试用）；
+   * 且只在**游戏分支**渲染（选完角色进入游戏才出现，不在标题页挡着）。
    */
-  // 强制播放：每次打开页面进入游戏都播一次（不再看 localStorage 的"已看过"标记）。
-  // 想恢复"只播一次"，把这里改成 shouldPlayOpening(...) 即可。
-  const [opening, setOpening] = useState(true);
+  const [opening, setOpening] = useState(() =>
+    shouldPlayOpening(undefined, { force: new URLSearchParams(window.location.search).get("op") === "1" }),
+  );
   const [tab, setTab] = useState<Tab>("chat");
   /** 调试面板：首页快捷键 + 口令解锁，平时完全隐藏 */
   const [debugPrompt, setDebugPrompt] = useState(false);
@@ -1223,7 +1224,7 @@ await runTurn(
 
   return (
     <div className="app screen-in">
-      {opening && (
+      {screen === "game" && opening && (
         <OpeningScene
           onDone={() => {
             markOpeningSeen();

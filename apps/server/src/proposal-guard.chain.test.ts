@@ -149,7 +149,7 @@ describe("proposal-guard 真实链路（#164 B1/B2 绕过构造）", () => {
     expect(events.some((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "story_step")).toBe(false);
     const stamina = events.find((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "stamina");
     expect(stamina && (stamina.payload as { to?: unknown }).to).toBe(95);
-    expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "plot.upsert", "protected-attr"]);
+    expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "plot.upsert", "entity.update", "protected-attr"]);
   });
 });
 describe("I5：真 FileStore + 模块提案不误伤（#164）", () => {

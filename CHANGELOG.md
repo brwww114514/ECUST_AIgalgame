@@ -769,3 +769,13 @@
 
 ### 验证
 - deduction 模块 46 例 / service 12 例 / state 6 例通过；全量（临时叠加 #157）见提交说明。
+
+## 未发布 — 复审 #165 P1/P2 修复
+
+- **P1-1** 受保护键 provider 首读失败改 **fail-closed**（无缓存即抛错，绝不返回空集合）；bootstrap 启动先 `loadProtectedKeys()` 精确校验。
+- **P1-2** 模型侧 `entity.update` 一律丢弃（防覆写标记实体 tags 伪造推理线索）；chain 用例断言 `entity.updated` 不进 EventLog。
+- **P2** 投影路径文档统一为 `data/deduction/<roomId>/<actorId>.json`（`docs/02`/`docs/03`/`docs/13` + 代码注释）；删除 §2 intent 残留；错误码改 `E_TOOL_NOT_FOUND`、内部异常回 503 `E_STORE_FAULT`；§10.31 表格行拆正；OP 恢复「只看一次」门 + `?op=1` + 仅游戏分支渲染；`link` 补旧档迁移；推理端点包异常收口；accuse 按房间串行（频控原子）。
+- 测试：guard 首读失败/先好后坏/`entity.update`、chain 恶意 `entity.update`、并发 accuse、路由 503、link 迁移。
+
+### 验证
+- guard 14 例、deduction 模块 47 例、service 14 例、route 10 例；全量（临时叠加 #157）见提交说明。

@@ -149,9 +149,9 @@ function evidenceFromMarkers(ctx: ModuleContext, playerId: string): string[] {
 }
 
 /**
- * 运行时投影（A5 方案 A）：已结案/已推结论由服务端放在 `<dataDir>/deduction/<roomId>.json`，
+ * 运行时投影（A5 方案 A）：已结案/已推结论由服务端放在 `<dataDir>/deduction/<roomId>/<actorId>.json`，
  * 不进 `WorldState.attrs`（`/state` 原值通道看不到答案）。
- * 模块通过工具参数拿到它，处理完用 `ModuleOutcome.data` 交回；没有投影时回落到 attrs（旧存档/对话路径）。
+ * 模块通过工具参数拿到它，处理完用 `ModuleOutcome.data` 交回；没有投影时只把旧档 attrs 作为**只读**迁移来源。
  */
 export interface DeductionCaseState {
   solved?: Record<string, string>;

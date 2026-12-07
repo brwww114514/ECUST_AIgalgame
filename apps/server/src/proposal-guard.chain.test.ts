@@ -34,6 +34,35 @@ function fakeLlm(body: unknown): LlmPort {
   };
 }
 
+/** 非 canon 调查标记（真实形状见 investigate/module.ts：kind=fact、origin=system、tags=investigate/plot/actor/leaks） */
+const MARKER_ID = "fact_inv_case_lab_plr_self";
+
+function seedMarker(): Envelope {
+  return {
+    v: 1,
+    id: "evt_marker",
+    roomId: ROOM,
+    seq: 2,
+    ts: 2,
+    actorId: "system",
+    type: "entity.created",
+    payload: {
+      entity: {
+        id: MARKER_ID,
+        kind: "fact",
+        name: "已调查标记",
+        attrs: {},
+        tags: ["investigate", "plot:case_lab", "actor:plr_self", "leaks:0"],
+        origin: "system",
+        canon: false,
+        status: "active",
+        createdAt: 2,
+        updatedAt: 2,
+      },
+    },
+  };
+}
+
 function seedPlayer(): Envelope {
   return {
     v: 1,
@@ -70,7 +99,7 @@ async function makeTurn(body: unknown, dropped: GuardDrop[]) {
   const keys = loadProtectedKeys(path.join(CONTENT, "registry/protected-attrs.json"));
   const llm = guardLlm(fakeLlm(body), keys, (d) => dropped.push(...d));
   const turn = new DefaultTurn({ store, arbiter, registry, modules, llm, memory: new InMemoryMemory() });
-  store.append(ROOM, [seedPlayer()]);
+  store.append(ROOM, [seedPlayer(), seedMarker()]);
   return { store, turn };
 }
 
@@ -88,7 +117,7 @@ async function makeTurnRaw(raw: string, dropped: GuardDrop[]) {
     },
   };
   const turn = new DefaultTurn({ store, arbiter, registry, modules, llm: guardLlm(llm, keys, (d) => dropped.push(...d)), memory: new InMemoryMemory() });
-  store.append(ROOM, [seedPlayer()]);
+  store.append(ROOM, [seedPlayer(), seedMarker()]);
   return { store, turn };
 }
 
@@ -100,7 +129,8 @@ describe("proposal-guard 真实链路", () => {
       dialogue: "",
       proposals: [
         { op: "entity.create", args: { id: "npc_evil", kind: "npc", name: "凭空出现的人", origin: "ai", canon: false } },
-        { op: "entity.update", args: { entityId: "npc_lin", patch: { tags: ["investigate", "leak:case_lab"] } } },
+        { op: "entity.update", args: { entityId: MARKER_ID, tags: ["investigate", "plot:case_lab", "actor:plr_self", "leaks:0,1"] } },
+{ op: "entity.tombstone", args: { entityId: MARKER_ID, reason: "清理痕迹" } },
         { op: "attr.set", args: { entityId: "plr_self", key: "story_step", value: "end_x", reason: "t" } },
         { op: "attr.delta", args: { entityId: "plr_self", key: "stamina", delta: -5, reason: "t" } },
       ],
@@ -115,7 +145,10 @@ describe("proposal-guard 真实链路", () => {
     // 合法提案照常落库
     const stamina = events.find((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "stamina");
     expect(stamina && (stamina.payload as { to?: unknown }).to).toBe(95);
-    expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "entity.update", "protected-attr"]);
+    expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "entity.update", "entity.tombstone", "protected-attr"]);
+    // 靶标真实存在且 tags 没被改（负断言才有判别力，#165 P2-4）
+    const state = await store.snapshot(ROOM);
+    expect(state.entities[MARKER_ID]?.tags).toEqual(["investigate", "plot:case_lab", "actor:plr_self", "leaks:0"]);
   });
 });
 
@@ -131,7 +164,8 @@ describe("proposal-guard 真实链路（#164 B1/B2 绕过构造）", () => {
           op: "plot.upsert",
           args: { id: "plot_pwn", goal: "x", actors: ["npc_lin", "npc_bai"], leakPoints: ["a"], forbidReveal: "b" },
         },
-        { op: "entity.update", args: { entityId: "npc_lin", patch: { tags: ["investigate", "leak:case_lab"] } } },
+        { op: "entity.update", args: { entityId: MARKER_ID, tags: ["investigate", "plot:case_lab", "actor:plr_self", "leaks:0,1"] } },
+{ op: "entity.tombstone", args: { entityId: MARKER_ID, reason: "清理痕迹" } },
         { op: "attr.set", args: { entityId: "plr_self", key: "story_step", value: "end_x", reason: "t" } },
         { op: "attr.delta", args: { entityId: "plr_self", key: "stamina", delta: -5, reason: "t" } },
       ],
@@ -149,7 +183,7 @@ describe("proposal-guard 真实链路（#164 B1/B2 绕过构造）", () => {
     expect(events.some((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "story_step")).toBe(false);
     const stamina = events.find((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "stamina");
     expect(stamina && (stamina.payload as { to?: unknown }).to).toBe(95);
-    expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "plot.upsert", "entity.update", "protected-attr"]);
+    expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "plot.upsert", "entity.update", "entity.tombstone", "protected-attr"]);
   });
 });
 describe("I5：真 FileStore + 模块提案不误伤（#164）", () => {
@@ -186,7 +220,8 @@ describe("I5：真 FileStore + 模块提案不误伤（#164）", () => {
       dialogue: "",
       proposals: [
         { op: "entity.create", args: { id: "npc_evil", kind: "npc", name: "凭空出现的人", origin: "ai", canon: false } },
-        { op: "entity.update", args: { entityId: "npc_lin", patch: { tags: ["investigate", "leak:case_lab"] } } },
+        { op: "entity.update", args: { entityId: MARKER_ID, tags: ["investigate", "plot:case_lab", "actor:plr_self", "leaks:0,1"] } },
+{ op: "entity.tombstone", args: { entityId: MARKER_ID, reason: "清理痕迹" } },
         { op: "attr.set", args: { entityId: "plr_self", key: "story_step", value: "end_x", reason: "t" } },
       ],
     };
@@ -204,7 +239,7 @@ describe("I5：真 FileStore + 模块提案不误伤（#164）", () => {
       memory: new InMemoryMemory(),
     });
     await store.load(ROOM);
-    store.append(ROOM, [seedPlayer()]);
+    store.append(ROOM, [seedPlayer(), seedMarker()]);
     await store.flush(ROOM);
     for await (const _ev of turn.run({ roomId: ROOM, actorId: "plr_self", input: "放下东西", clientTurnId: "c3" })) {
       // 消费整条流
@@ -218,5 +253,24 @@ describe("I5：真 FileStore + 模块提案不误伤（#164）", () => {
     // LLM 的 entity.create / story_step 没落库
     expect(events.some((e) => (e.payload as { entity?: { id?: string } }).entity?.id === "npc_evil")).toBe(false);
     expect(events.some((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === "story_step")).toBe(false);
+  });
+});
+
+describe("阳性对照（#165 P2-4）：同一提案不经 guard 会真的改 tags", () => {
+  it("arbiter 直接 apply 同一 entity.update → 事件出现且 tags 变化", async () => {
+    const store = new EventSourcedStore({ worldId: "w", locId: "loc_gate" });
+    const registry = new JsonRegistry(undefined, path.join(CONTENT, "registry"));
+    await registry.reload();
+    const arbiter = new DefaultArbiter({ store, registry });
+    store.append(ROOM, [seedPlayer(), seedMarker()]);
+    const res = await arbiter.apply(
+      ROOM,
+      [{ op: "entity.update", args: { entityId: MARKER_ID, tags: ["investigate", "plot:case_lab", "actor:plr_self", "leaks:0,1"] }, reason: "positive-control", by: "test" }],
+      { type: "turn", actorId: "plr_self" } as never,
+      {},
+    );
+    expect(res.ok).toBe(true);
+    expect((await store.events(ROOM, 0)).some((e) => e.type === "entity.updated")).toBe(true);
+    expect((await store.snapshot(ROOM)).entities[MARKER_ID]?.tags).toContain("leaks:0,1");
   });
 });

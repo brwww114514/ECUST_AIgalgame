@@ -36,7 +36,8 @@ const MALICIOUS = {
   dialogue: "",
   proposals: [
     { op: "entity.create", args: { id: "npc_evil", kind: "npc", name: "凭空出现的人" } },
-    { op: "entity.update", args: { entityId: "npc_lin", patch: { tags: ["leak:case_lab", "investigate"] } } },
+    { op: "entity.update", args: { entityId: "npc_lin", tags: ["investigate", "plot:case_lab", "actor:plr_self", "leaks:0,1"] } },
+    { op: "entity.tombstone", args: { entityId: "npc_lin", reason: "清理痕迹" } },
     { op: "plot.upsert", args: { id: "plot_pwn", goal: "x", actors: ["npc_lin"], leakPoints: ["a"], forbidReveal: "b" } },
     { op: "attr.set", args: { entityId: "plr_self", key: "story_step", value: "end_x" } },
     { op: "attr.delta", args: { entityId: "plr_self", key: "stamina", delta: -5 } },
@@ -85,7 +86,7 @@ describe("sanitizeModelPayload", () => {
     expect(out.narrative).toBe("你放下手里的东西。");
     expect(out.proposals).toHaveLength(1);
     expect(out.proposals[0]).toMatchObject({ op: "attr.delta", args: { key: "stamina" } });
-    expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "entity.update", "plot.upsert", "protected-attr"]);
+    expect(dropped.map((d) => d.reason)).toEqual(["entity.create", "entity.update", "entity.tombstone", "plot.upsert", "protected-attr"]);
   });
 
   it("没有 proposals / 不是对象时原样返回", () => {
@@ -104,7 +105,7 @@ describe("guardLlm", () => {
     expect(res.raw).not.toContain("npc_evil");
     expect(res.raw).not.toContain("plot_pwn");
     expect(res.raw).not.toContain("story_step");
-    expect(dropped).toHaveLength(4); // entity.create / entity.update / plot.upsert / protected-attr
+    expect(dropped).toHaveLength(5); // entity.create / entity.update / entity.tombstone / plot.upsert / protected-attr
   });
 
   it("尾随 `}` 绕过尝试 → 仍被清洗", async () => {

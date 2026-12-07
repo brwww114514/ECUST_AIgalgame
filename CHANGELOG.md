@@ -779,3 +779,16 @@
 
 ### 验证
 - guard 14 例、deduction 模块 47 例、service 14 例、route 10 例；全量（临时叠加 #157）见提交说明。
+
+## 未发布 — 复审 #165 第二轮（P1 并发投影 + P2 四条）
+
+- **P1 投影「读-改-写」丢更新**：三种 action（board/link/accuse）全部按房间串行；新增 `DeductionStateStore.update()`——在写链内**重新读取当前投影 → 合并 → 写**，不再用请求开头的 stale `previous` 直接覆盖；`load()` 的旧档迁移也走链内合并；补并发 merge 用例。
+- **P2-3 board 旧档迁移**：`deduction.board` 工具转发 `migrateLegacy`（旧档首开看板即迁移）+ 模块用例。
+- **P2-1 状态码映射**：`E_SEQ_GAP` / `E_STORE_FAULT` → **503 + `retryable:true`**，`E_MODULE_FAULT` 等内部错误 → 500（不再一律 404）；客户端对 board/link 的可重试错误自动重试一次；补路由用例。
+- **P2-2 判定成本**：`E_SEQ_GAP` 有界重试一次（重取 seq 再 apply，**不重跑判定**）；最终失败计入频控（判定已执行），防止用并发冲突绕过配额；`docs/03 §5.2.13` + `docs/13 §7` 写明取舍。
+- **P2-4 chain 证据**：fixture 改为**真实非 canon 标记实体**（`kind=fact` / `origin=system` / tags `investigate`+`plot:`+`actor:`+`leaks:`）+ 扁平 `tags` 参数 + **阳性对照**（同一提案不经 guard 会真的改 tags）；`docs/02` op 表 row4 修正为 `{entityId, name?, tags?, status?}`。
+- **P3**：`entity.tombstone` 与 `entity.update` 同层丢弃；bootstrap 给 `guardLlm` 传 `onDrop` 日志；`types.ts` / `DeductionBoard` 注释修正；`docs/02` 补 `protected-attrs.json` 清单；`docs/03 §7` 补 `E_PRECONDITION` 新触发；`docs/13` §4/§7/§8/§9/§10/§13 同步。
+
+### 验证
+- 本批新增用例：state 并发 merge、service `E_SEQ_GAP` 重试与失败计次、route 503/500 映射、board 迁移、chain 阳性对照。
+- 全量（Windows，临时叠加 #157 引擎修复）：**1147 例 / 1143 通过 / 4 skipped / 0 失败**；`check:contract` 9/9（3.11.0）；`typecheck` 0；`build:web` 成功。

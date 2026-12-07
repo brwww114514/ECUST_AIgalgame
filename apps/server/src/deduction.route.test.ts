@@ -147,3 +147,21 @@ describe("路由异常收口（#165 P2）", () => {
     }
   });
 });
+
+describe("#165 P2-1：错误码 → HTTP 状态映射", () => {
+  it("E_SEQ_GAP → 503 + retryable（不再 404）", async () => {
+    const { deps, post } = await setup();
+    deps.deduction!.run = async () => ({ ok: false, facts: [], applied: 0, board: null, code: "E_SEQ_GAP", message: "写入冲突", retryable: true });
+    const res = await post("board");
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toMatchObject({ ok: false, code: "E_SEQ_GAP", retryable: true });
+  });
+
+  it("E_STORE_FAULT → 503；E_MODULE_FAULT → 500", async () => {
+    const { deps, post } = await setup();
+    deps.deduction!.run = async () => ({ ok: false, facts: [], applied: 0, board: null, code: "E_STORE_FAULT", message: "存储故障", retryable: true });
+    expect((await post("link")).statusCode).toBe(503);
+    deps.deduction!.run = async () => ({ ok: false, facts: [], applied: 0, board: null, code: "E_MODULE_FAULT", message: "模块炸了" });
+    expect((await post("link")).statusCode).toBe(500);
+  });
+});

@@ -99,3 +99,15 @@ describe("投影丢失 → 从真实审计记录重建（#164 B3）", () => {
     }
   });
 });
+
+describe("并发 update（#165 P1-1）", () => {
+  it("链内读-合并-写：两个并发更新各自加一个键，最终两个键都在", async () => {
+    const dir = tempDir();
+    const store = new DeductionStateStore(dir);
+    await Promise.all([
+      store.update("room_u", "plr_1", (cur) => ({ solved: { ...cur.solved, q_who: "sol_a" }, facts: cur.facts }), { solved: {}, facts: [] }),
+      store.update("room_u", "plr_1", (cur) => ({ solved: { ...cur.solved, q_why: "sol_b" }, facts: cur.facts }), { solved: {}, facts: [] }),
+    ]);
+    expect((await store.load("room_u", "plr_1"))?.solved).toEqual({ q_who: "sol_a", q_why: "sol_b" });
+  });
+});

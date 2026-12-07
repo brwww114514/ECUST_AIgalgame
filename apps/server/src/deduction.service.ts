@@ -37,6 +37,8 @@ export interface DeductionResult {
   applied: number;
   board: string | null;
   /** 非致命告警（如投影落盘失败）：判定已生效但状态可能丢失，需要玩家/运维知道 */
+  /** 可重试（E_SEQ_GAP / E_STORE_FAULT）：客户端可自动重试一次（board/link 幂等） */
+  retryable?: boolean;
   warning?: string;
   code?: string;
   message?: string;
@@ -181,8 +183,8 @@ export class DeductionService {
     args: unknown,
     viewer?: string,
   ): Promise<DeductionResult> {
-    if (action === "accuse") return this.serialize(roomId, () => this.runInner(roomId, action, args, viewer));
-    return this.runInner(roomId, action, args, viewer);
+    // 三种 action 一律房间串行（#165 P1-1）：board/link 与 accuse 并发会读同一份旧投影互相覆盖
+    return this.serialize(roomId, () => this.runInner(roomId, action, args, viewer));
   }
 
   private async runInner(
@@ -198,7 +200,7 @@ export class DeductionService {
 
     // seq 必须先于 snapshot（#164 B6，与 map.tick 同规）：
     // 若先 snapshot 再取 seq，两者之间的并发写入会让 expectedSeq 变新 → 基于旧快照的提案照样通过
-    const expectedSeq = await this.seqOf(roomId);
+    let expectedSeq = await this.seqOf(roomId);
     const state = await this.deps.store.snapshot(roomId);
     const playerId = viewer ?? playerIdOf(state);
     const ctx = this.context(roomId, playerId, state);
@@ -227,23 +229,39 @@ export class DeductionService {
 
     let applied = 0;
     if (out.proposals.length > 0) {
-      const res = await this.deps.arbiter.apply(
-        roomId,
-        out.proposals,
-        this.cause(roomId),
-        expectedSeq === undefined ? {} : { expectedSeq },
-      );
-      if (!res.ok) {
+      // E_SEQ_GAP = 读与写之间被并发写抢先：判定模型调用已经花掉，
+      // 重取 seq 再 apply 一次（提案不变、apply 原子），避免"成本烧掉但状态没写"（#165 P2-2）
+      let attempts = 0;
+      for (;;) {
+        const res = await this.deps.arbiter.apply(
+          roomId,
+          out.proposals,
+          this.cause(roomId),
+          expectedSeq === undefined ? {} : { expectedSeq },
+        );
+        if (res.ok) {
+          applied = out.proposals.length;
+          break;
+        }
+        const code = res.error?.code ?? "E_PRECONDITION";
+        if (code === "E_SEQ_GAP" && attempts < 1) {
+          attempts += 1;
+          expectedSeq = await this.seqOf(roomId);
+          continue;
+        }
+        // 判定已执行但写入最终失败：计入频控，防止反复用并发冲突绕过模型调用配额
+        if (action === "accuse") this.limiter.commit(roomId, Date.now());
+        const retryable = code === "E_SEQ_GAP" || code === "E_STORE_FAULT";
         return {
           ok: false,
           facts: [],
           applied: 0,
           board: null,
-          code: res.error?.code ?? "E_PRECONDITION",
+          code,
           message: res.error?.message ?? "推理提案被裁决器拒绝",
+          ...(retryable ? { retryable: true } : {}),
         };
       }
-      applied = out.proposals.length;
     }
 
     // A5：模块通过 data 回传的新投影落盘（solved 合并、facts 覆盖）；失败要可见（#164 B6）
@@ -272,17 +290,19 @@ export class DeductionService {
   ): Promise<string | undefined> {
     if (!this.projection || !data || typeof data !== "object") return undefined;
     const next = data as { solved?: unknown; facts?: unknown };
-    const solved = {
-      ...(previous?.solved ?? {}),
-      ...(next.solved && typeof next.solved === "object" && !Array.isArray(next.solved)
+    const solved =
+      next.solved && typeof next.solved === "object" && !Array.isArray(next.solved)
         ? (next.solved as Record<string, string>)
-        : {}),
-    };
-    const facts = Array.isArray(next.facts) ? next.facts.filter((x): x is string => typeof x === "string") : previous?.facts ?? [];
-    // 空投影不落盘：否则 load() 会返回空对象，把旧档 attrs 的回落路径永久遮蔽（#164 B5）
-    if (Object.keys(solved).length === 0 && facts.length === 0) return undefined;
+        : {};
+    const facts = Array.isArray(next.facts) ? next.facts.filter((x): x is string => typeof x === "string") : undefined;
     try {
-      await this.projection.save(roomId, actorId, { solved, facts });
+      // 链内读-合并-写：不使用请求开头读到的 previous 直接覆盖（#165 P1-1）
+      await this.projection.update(
+        roomId,
+        actorId,
+        (current) => ({ solved: { ...current.solved, ...solved }, facts: facts ?? current.facts }),
+        previous,
+      );
       return undefined;
     } catch (e) {
       // 判定已生效但状态没落盘：必须让调用方知道（否则玩家以为已结案、重启后归零）

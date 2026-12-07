@@ -3,7 +3,7 @@
  *
  * 数据来源：`/state` 里玩家身上的 `deduction_board`（public 快照，由 deduction 模块在
  * 看板/推导/结案时写入）。动作（推导、指控）通过一句话发回对话回合，
- * 由模块的 intent 命中——这样前端不需要新开 HTTP 端点，也不碰契约。
+ * 走 3.9.0 的推理板端点（POST /rooms/:roomId/deduction/:action），不进对话回合、不碰契约 op。
  */
 import type { Line } from "./ui.ts";
 

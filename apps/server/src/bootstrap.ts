@@ -284,7 +284,10 @@ loadProtectedKeys(protectedAttrsFile);
 // 预热 provider 缓存：启动校验通过后，运行期文件被删/换剧本读到坏文件都沿用本份（不静默放行、也不首回合就炸）
 const protectedKeysOf = protectedKeysProvider(protectedAttrsFile);
 protectedKeysOf();
-const guardedLlm = guardLlm(llm, protectedKeysOf);
+const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
+  // 被丢弃的模型提案要可观测（不静默）：只记 op/key，不落原文
+  console.warn(`[proposal-guard] 丢弃模型提案：${drops.map((d) => (d.key ? `${d.op}:${d.key}` : d.op)).join(", ")}`);
+});
   const settings = new LlmSettings({
     sw: llm,
     offline: offlineLlm,

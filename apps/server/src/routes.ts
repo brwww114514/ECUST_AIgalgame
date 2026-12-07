@@ -1269,8 +1269,23 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     if (!result.ok) {
       const code = result.code ?? "E_TOOL_UNKNOWN";
       const status =
-        code === "E_SCHEMA_INVALID" ? 400 : code === "E_PRECONDITION" ? 409 : code === "E_RATE_LIMITED" ? 429 : 404;
-      return reply.code(status).send({ ok: false, code, message: result.message ?? "" });
+        code === "E_SCHEMA_INVALID"
+          ? 400
+          : code === "E_PRECONDITION"
+            ? 409
+            : code === "E_RATE_LIMITED"
+              ? 429
+              : code === "E_TOOL_NOT_FOUND" || code === "E_TOOL_UNKNOWN"
+                ? 404
+                : code === "E_SEQ_GAP" || code === "E_STORE_FAULT"
+                  ? 503
+                  : 500;
+      // 契约语义（#165 P2-1）：E_SEQ_GAP=可重试写入冲突；E_STORE_FAULT=存储故障；
+      // 其余内部错误 500，不再一律 404（404 表示"不存在"，客户端会误判）
+      const retryable = result.retryable === true || code === "E_SEQ_GAP" || code === "E_STORE_FAULT";
+      return reply
+        .code(status)
+        .send({ ok: false, code, message: result.message ?? "", ...(retryable ? { retryable: true } : {}) });
     }
     return {
       ok: true,

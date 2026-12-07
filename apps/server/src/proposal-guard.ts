@@ -21,7 +21,7 @@ import type { LlmPort } from "../../../packages/shared/src/contract/types.ts";
 /** 单条被丢弃的模型提案（用于审计/日志，不进世界状态） */
 export interface GuardDrop {
   op: string;
-  reason: "entity.create" | "entity.update" | "protected-attr" | "plot.upsert";
+  reason: "entity.create" | "entity.update" | "entity.tombstone" | "protected-attr" | "plot.upsert";
   key?: string;
 }
 
@@ -70,7 +70,7 @@ export function protectedKeysProvider(file: string): () => ReadonlySet<string> {
 }
 /**
  * 过滤模型输出里的 `proposals`：
- * 1. `entity.create` 一律丢弃（M4：回合内 LLM 不得新建实体）；`entity.update` 一律丢弃（防伪造线索 tags）；
+ * 1. `entity.create` 一律丢弃（M4：回合内 LLM 不得新建实体）；`entity.update` / `entity.tombstone` 一律丢弃（防伪造/删除线索标记）；
  * 2. `plot.upsert` 一律丢弃（模型不得凭空造/改剧情线）；
  * 3. 写受保护属性（`story_*` / `deduction_*` / `access_*` 等）的 `attr.set`/`attr.delta` 丢弃（M5）；
  * 4. 其余提案原样保留（narrative/dialogue/memory 字段完全不动）。
@@ -94,6 +94,10 @@ export function sanitizeModelPayload(
     }
     if (op === "entity.update") {
       dropped.push({ op: "entity.update", reason: "entity.update" });
+      continue;
+    }
+    if (op === "entity.tombstone") {
+      dropped.push({ op: "entity.tombstone", reason: "entity.tombstone" });
       continue;
     }
     if (op === "plot.upsert") {

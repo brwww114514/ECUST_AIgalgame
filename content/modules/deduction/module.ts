@@ -165,6 +165,11 @@ const CaseStateSchema = z
   })
   .strict();
 
+/** 端点首调用允许从旧档 attrs 只读迁移（与 caseState 一起从工具参数取） */
+function migrateLegacyFrom(raw: unknown): boolean {
+  return (raw as { migrateLegacy?: unknown } | null)?.migrateLegacy === true;
+}
+
 function caseStateFrom(raw: unknown): DeductionCaseState | undefined {
   const parsed = CaseStateSchema.safeParse((raw as { caseState?: unknown } | null)?.caseState);
   return parsed.success ? parsed.data : undefined;
@@ -431,7 +436,7 @@ const mod: Module = {
   async tool(name, args, ctx) {
     switch (name) {
       case "deduction.board":
-        return board(ctx, caseStateFrom(args));
+        return board(ctx, caseStateFrom(args), migrateLegacyFrom(args));
       case "deduction.link":
         return link(args, ctx);
       case "deduction.accuse":

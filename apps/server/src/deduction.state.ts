@@ -57,9 +57,16 @@ export class DeductionStateStore {
     if (direct) return direct;
     const legacy = await this.readFile(this.legacyFile(roomId));
     if (legacy) {
-      // 迁移：房间级 → 玩家级（保留旧文件不删，避免并发读到一半）
-      await this.save(roomId, actorId, legacy);
-      return legacy;
+      // 迁移：房间级 → 玩家级（链内合并：并发已写入的玩家级数据优先，不被旧文件覆盖）
+      return this.update(
+        roomId,
+        actorId,
+        (current) => ({
+          solved: { ...legacy.solved, ...current.solved },
+          facts: current.facts.length > 0 ? current.facts : legacy.facts,
+        }),
+        legacy,
+      );
     }
     const rebuilt = await this.rebuildFromAudit(roomId, actorId);
     const empty = Object.keys(rebuilt.solved).length === 0 && rebuilt.facts.length === 0;
@@ -122,11 +129,10 @@ export class DeductionStateStore {
     return { solved, facts: [] };
   }
 
-  /** 每房间/玩家一条写链：并发 link/accuse 不会互相覆盖（#164 B6） */
-  private readonly writeChains = new Map<string, Promise<void>>();
+  /** 每房间/玩家一条写链：所有对投影的读-改-写都在链内串行（#164 B6 / #165 P1-1） */
+  private readonly writeChains = new Map<string, Promise<unknown>>();
 
-  async save(roomId: string, actorId: string, projection: DeductionProjection): Promise<void> {
-    const key = `${roomId}/${actorId}`;
+  private async enqueue<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.writeChains.get(key) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -136,23 +142,52 @@ export class DeductionStateStore {
     this.writeChains.set(key, chain);
     await prev;
     try {
-      await mkdir(path.dirname(this.file(roomId, actorId)), { recursive: true });
-      const target = this.file(roomId, actorId);
-      // 唯一 tmp 名：多进程/多请求不会共用同一个临时文件
-      const tmp = `${target}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      const body = JSON.stringify({ schemaVersion: 1, ...projection });
-      const handle = await open(tmp, "w");
-      try {
-        await handle.writeFile(body, "utf8");
-        // fsync 后再 rename：断电/崩溃后不会留下"文件名对、内容空"的投影
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      await rename(tmp, target);
+      return await fn();
     } finally {
       release();
       if (this.writeChains.get(key) === chain) this.writeChains.delete(key);
     }
+  }
+
+  /** 唯一 tmp + fsync + rename：断电/崩溃后不会留下"文件名对、内容空"的投影 */
+  private async writeAtomic(target: string, projection: DeductionProjection): Promise<void> {
+    await mkdir(path.dirname(target), { recursive: true });
+    const tmp = `${target}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const body = JSON.stringify({ schemaVersion: 1, ...projection });
+    const handle = await open(tmp, "w");
+    try {
+      await handle.writeFile(body, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(tmp, target);
+  }
+
+  /** 整份覆盖（导入归档等一次性写入用；运行期请用 update） */
+  async save(roomId: string, actorId: string, projection: DeductionProjection): Promise<void> {
+    await this.enqueue(`${roomId}/${actorId}`, () => this.writeAtomic(this.file(roomId, actorId), projection));
+  }
+
+  /**
+   * 链内「读当前 → 合并 → 写」：运行期唯一写入路径（#165 P1-1）。
+   * 不能用请求开头读到的 previous 直接覆盖——并发 board/link/accuse 会互相丢更新。
+   * `fallback` 仅在没有文件时使用（旧档迁移/首次写入）；合并后为空则不写盘（见 #164 B5）。
+   */
+  async update(
+    roomId: string,
+    actorId: string,
+    mutate: (current: DeductionProjection) => DeductionProjection,
+    fallback?: DeductionProjection,
+  ): Promise<DeductionProjection> {
+    return this.enqueue(`${roomId}/${actorId}`, async () => {
+      const target = this.file(roomId, actorId);
+      const current = (await this.readFile(target)) ?? fallback ?? { solved: {}, facts: [] };
+      const next = mutate(current);
+      const merged: DeductionProjection = { solved: { ...current.solved, ...next.solved }, facts: next.facts };
+      if (Object.keys(merged.solved).length === 0 && merged.facts.length === 0) return merged;
+      await this.writeAtomic(target, merged);
+      return merged;
+    });
   }
 }

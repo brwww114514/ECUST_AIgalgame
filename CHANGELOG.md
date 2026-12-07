@@ -791,4 +791,4 @@
 
 ### 验证
 - 本批新增用例：state 并发 merge、service `E_SEQ_GAP` 重试与失败计次、route 503/500 映射、board 迁移、chain 阳性对照。
-- 全量（Windows，临时叠加 #157 引擎修复）：**1147 例 / 1143 通过 / 4 skipped / 0 失败**；`check:contract` 9/9（3.11.0）；`typecheck` 0；`build:web` 成功。
+- 全量（Windows，临时叠加 #157 引擎修复）：**1154 例 / 1150 通过 / 4 skipped / 0 失败**；`check:contract` 9/9（3.11.0）；`typecheck` 0；`build:web` 成功。

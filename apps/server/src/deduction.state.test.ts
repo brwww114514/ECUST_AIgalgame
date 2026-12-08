@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { makeCtx, makeRoom } from "@galgame/testkit";
 import { DeductionStateStore } from "./deduction.state.ts";
+import { appendDeductionCommit } from "./deduction.audit.ts";
 import admod, { setDeductionAuditSink } from "../../../content/modules/deduction/module.ts";
 import type { JudgeAuditRecord } from "../../../content/modules/deduction/judge.ts";
 
@@ -93,13 +94,9 @@ describe("投影丢失 → 从真实审计记录重建（#164 B3）", () => {
       expect(accepted.every((r) => r.roomId === state.room.id && r.actorId === "plr_self")).toBe(true);
 
       const dir = tempDir();
-      // #166 review P1：恢复只认「已提交」标记（判定通过 ≠ 已落库）；这里模拟 Arbiter 写入成功后的标记
-      const commit = { type: "commit", roomId: state.room.id, actorId: "plr_self", questionId: "q_who", solutionId: "sol_who_shen_chi" };
-      writeFileSync(
-        path.join(dir, "deduction-audit.jsonl"),
-        [...records.map((r) => JSON.stringify(r)), JSON.stringify(commit)].join("\n"),
-        "utf8",
-      );
+      // #166 第二轮复审 P1：恢复只认「已提交」标记；用真实写入器写（避免测试自造格式掩盖分隔符 bug）
+      writeFileSync(path.join(dir, "deduction-audit.jsonl"), records.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+      await appendDeductionCommit(dir, { roomId: state.room.id, actorId: "plr_self", questionId: "q_who", solutionId: "sol_who_shen_chi" });
       const loaded = await new DeductionStateStore(dir).load(state.room.id, "plr_self");
       expect(loaded?.solved).toEqual({ q_who: "sol_who_shen_chi" });
     } finally {

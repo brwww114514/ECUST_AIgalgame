@@ -25,7 +25,7 @@ export function appendDeductionCommit(
   rec: { roomId: string; actorId?: string; questionId: string; solutionId: string },
 ): Promise<void> {
   const file = deductionAuditPath(dataDir);
-  const line = JSON.stringify({ type: "commit", at: Date.now(), ...rec }) + "\\n";
+  const line = JSON.stringify({ type: "commit", at: Date.now(), ...rec }) + "\n";
   const prev = appendChains.get(file) ?? Promise.resolve();
   const next = prev.then(async () => {
     await mkdir(path.dirname(file), { recursive: true });

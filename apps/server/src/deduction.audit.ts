@@ -13,6 +13,30 @@ export function deductionAuditPath(dataDir: string): string {
   return path.join(dataDir, "deduction-audit.jsonl");
 }
 
+/** 同一文件的 append 串行队列（#165 遗留：审计 append 无串行，坏行会破坏重建） */
+const appendChains = new Map<string, Promise<unknown>>();
+
+/**
+ * 记录"判定已真正落库"的提交标记。恢复时只认这类记录：
+ * JudgeAuditRecord 的 accepted=true 只代表判定通过，Arbiter 写入可能失败（#166 review P1）。
+ */
+export function appendDeductionCommit(
+  dataDir: string,
+  rec: { roomId: string; actorId?: string; questionId: string; solutionId: string },
+): Promise<void> {
+  const file = deductionAuditPath(dataDir);
+  const line = JSON.stringify({ type: "commit", at: Date.now(), ...rec }) + "\\n";
+  const prev = appendChains.get(file) ?? Promise.resolve();
+  const next = prev.then(async () => {
+    await mkdir(path.dirname(file), { recursive: true });
+    await appendFile(file, line, "utf8");
+  }).catch(() => undefined).finally(() => {
+    if (appendChains.get(file) === next) appendChains.delete(file);
+  });
+  appendChains.set(file, next);
+  return next as Promise<void>;
+}
+
 /**
  * 幂等安装：重复调用只是覆盖 sink（测试里可反复装）。
  *

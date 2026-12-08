@@ -296,7 +296,7 @@ describe("#165 P2-2：E_SEQ_GAP 有界重试与失败计次", () => {
     { op: "attr.set", args: { entityId: "plr_self", key: "deduction_board", value: "{}" }, reason: "t", by: "mod.deduction" },
   ];
 
-  it("apply 首次 E_SEQ_GAP → 重取 seq 重试一次成功（模块只跑一次）", async () => {
+  it("apply 首次 E_SEQ_GAP → 基于新快照重算提案后重试一次成功（#166 review P2）", async () => {
     const deps = baseDeps(mkdtempSync(path.join(tmpdir(), "deduction-service-")));
     let moduleCalls = 0;
     let applies = 0;
@@ -315,7 +315,7 @@ describe("#165 P2-2：E_SEQ_GAP 有界重试与失败计次", () => {
     const result = await new DeductionService(deps).run("room_retry", "accuse", { question: "q_who", answer: "shen_chi" });
     expect(result.ok).toBe(true);
     expect(applies).toBe(2);
-    expect(moduleCalls).toBe(1);
+    expect(moduleCalls).toBe(2);
   });
 
   it("apply 最终失败 → 计次（防成本绕过）：紧接着的 accuse 被冷却拦下", async () => {

@@ -792,3 +792,9 @@
 ### 验证
 - 本批新增用例：state 并发 merge、service `E_SEQ_GAP` 重试与失败计次、route 503/500 映射、board 迁移、chain 阳性对照。
 - 全量（Windows，临时叠加 #157 引擎修复）：**1154 例 / 1150 通过 / 4 skipped / 0 失败**；`check:contract` 9/9（3.11.0）；`typecheck` 0；`build:web` 成功。
+
+## 未发布 — 处理 #166 review 继承自 #165 的 2 条
+
+- **P1 失败指控被恢复成已结案**：审计 `accepted=true` 只代表判定通过，不再作为恢复依据；新增 `type:"commit"` 提交标记（Arbiter apply 成功后才写，append 走进程内串行队列），`rebuildFromAudit` 只认 commit 标记；补"只有 accepted 不恢复"回归用例。
+- **P2 冲突重试提交旧看板**：E_SEQ_GAP 时不再用旧快照生成的提案重试，改为重读快照、重算投影与提案后再提交一次（仅一次）；指控频控按最终结果计次。测试同步改为"冲突后重算提案（模块跑两次）"。
+- 说明：本分支缺 #157 的 Windows fsync 修复，路由级测试需临时叠加该修复后运行；#157 合并后本修复随 #166 rebase 带入。

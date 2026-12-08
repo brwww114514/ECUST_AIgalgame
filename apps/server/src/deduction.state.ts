@@ -24,8 +24,12 @@ export interface DeductionProjection {
 }
 
 interface AuditLine {
+  /** "commit" = 判定结果已真正经 Arbiter 落库（恢复唯一可信来源） */
+  type?: string;
   roomId?: string;
   actorId?: string;
+  questionId?: string;
+  solutionId?: string;
   accepted?: boolean;
   judgeId?: string;
   request?: { questionId?: string };
@@ -112,12 +116,14 @@ export class DeductionStateStore {
         if (!line.trim()) continue;
         try {
           const rec = JSON.parse(line) as AuditLine;
-          if (rec.roomId !== roomId || rec.accepted !== true) continue;
-          // actorId 缺失 = 早期记录（单玩家房间），按兼容处理；有多玩家记录时不会被这条命中
+          // #166 review P1：只认「已提交」标记。accepted=true 只代表判定通过，
+          // 判定后的 Arbiter 写入可能因并发/存储失败而没有落库，不能据此恢复成已结案。
+          if (rec.type !== "commit") continue;
+          if (rec.roomId !== roomId) continue;
+          // actorId 缺失 = 早期记录（单玩家房间），按兼容处理
           if (rec.actorId !== undefined && rec.actorId !== actorId) continue;
-          if (rec.verdict?.kind !== "confirmed") continue;
-          const q = rec.request?.questionId;
-          const s = rec.verdict.solutionId;
+          const q = rec.questionId;
+          const s = rec.solutionId;
           if (q && s) solved[q] = s;
         } catch {
           // 坏行跳过，不影响其余记录

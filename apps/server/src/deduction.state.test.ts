@@ -48,15 +48,17 @@ describe("DeductionStateStore（按玩家隔离）", () => {
   it("从审计日志重建：只取同房间同玩家、accepted 且 confirmed 的记录", async () => {
     const dir = tempDir();
     const audit = [
-      { roomId: "room_b", actorId: "plr_1", accepted: true, request: { questionId: "q_who" }, verdict: { kind: "confirmed", solutionId: "sol_1" } },
-      { roomId: "room_b", actorId: "plr_1", accepted: false, request: { questionId: "q_why" }, verdict: { kind: "confirmed", solutionId: "sol_2" } },
-      { roomId: "room_b", actorId: "plr_2", accepted: true, request: { questionId: "q_who" }, verdict: { kind: "confirmed", solutionId: "sol_other" } },
-      { roomId: "room_c", actorId: "plr_1", accepted: true, request: { questionId: "q_who" }, verdict: { kind: "confirmed", solutionId: "sol_3" } },
-      { roomId: "room_b", actorId: "plr_1", accepted: true, request: { questionId: "q_why" }, verdict: { kind: "insufficient" } },
+      { type: "commit", roomId: "room_b", actorId: "plr_1", questionId: "q_who", solutionId: "sol_1" },
+      { type: "commit", roomId: "room_b", actorId: "plr_2", questionId: "q_who", solutionId: "sol_other" },
+      { type: "commit", roomId: "room_c", actorId: "plr_1", questionId: "q_who", solutionId: "sol_3" },
+      // 判定通过但没落库（accepted=true 但无 commit 标记）→ 不能恢复成已结案
+      { roomId: "room_b", actorId: "plr_1", accepted: true, request: { questionId: "q_why" }, verdict: { kind: "confirmed", solutionId: "sol_2" } },
     ];
     writeFileSync(path.join(dir, "deduction-audit.jsonl"), audit.map((r) => JSON.stringify(r)).join("\n"), "utf8");
     expect((await new DeductionStateStore(dir).load("room_b", "plr_1"))?.solved).toEqual({ q_who: "sol_1" });
     expect((await new DeductionStateStore(dir).load("room_b", "plr_2"))?.solved).toEqual({ q_who: "sol_other" });
+    // 失败指控不会因为 accepted=true 被恢复（#166 review P1）
+    expect((await new DeductionStateStore(dir).load("room_b", "plr_1"))?.solved).toEqual({ q_who: "sol_1" });
   });
 });
 
@@ -91,7 +93,13 @@ describe("投影丢失 → 从真实审计记录重建（#164 B3）", () => {
       expect(accepted.every((r) => r.roomId === state.room.id && r.actorId === "plr_self")).toBe(true);
 
       const dir = tempDir();
-      writeFileSync(path.join(dir, "deduction-audit.jsonl"), records.map((r) => JSON.stringify(r)).join("\n"), "utf8");
+      // #166 review P1：恢复只认「已提交」标记（判定通过 ≠ 已落库）；这里模拟 Arbiter 写入成功后的标记
+      const commit = { type: "commit", roomId: state.room.id, actorId: "plr_self", questionId: "q_who", solutionId: "sol_who_shen_chi" };
+      writeFileSync(
+        path.join(dir, "deduction-audit.jsonl"),
+        [...records.map((r) => JSON.stringify(r)), JSON.stringify(commit)].join("\n"),
+        "utf8",
+      );
       const loaded = await new DeductionStateStore(dir).load(state.room.id, "plr_self");
       expect(loaded?.solved).toEqual({ q_who: "sol_who_shen_chi" });
     } finally {

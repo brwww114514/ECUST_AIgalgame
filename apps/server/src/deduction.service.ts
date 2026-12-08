@@ -22,6 +22,7 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, wr
 import { dirname, join } from "node:path";
 import { playerIdOf } from "../../../content/lib/players.ts";
 import { DeductionStateStore, type DeductionProjection } from "./deduction.state.ts";
+import { appendDeductionCommit } from "./deduction.audit.ts";
 import { hex8 } from "./map.data.ts";
 
 export const DEDUCTION_ACTIONS = ["board", "link", "accuse"] as const;
@@ -192,8 +193,9 @@ export class DeductionService {
     action: DeductionAction,
     args: unknown,
     viewer?: string,
+    attempt = 0,
   ): Promise<DeductionResult> {
-    if (action === "accuse") {
+    if (action === "accuse" && attempt === 0) {
       const blocked = this.throttle(roomId);
       if (blocked) return { ok: false, facts: [], applied: 0, board: null, ...blocked };
     }
@@ -229,25 +231,20 @@ export class DeductionService {
 
     let applied = 0;
     if (out.proposals.length > 0) {
-      // E_SEQ_GAP = 读与写之间被并发写抢先：判定模型调用已经花掉，
-      // 重取 seq 再 apply 一次（提案不变、apply 原子），避免"成本烧掉但状态没写"（#165 P2-2）
-      let attempts = 0;
-      for (;;) {
-        const res = await this.deps.arbiter.apply(
-          roomId,
-          out.proposals,
-          this.cause(roomId),
-          expectedSeq === undefined ? {} : { expectedSeq },
-        );
-        if (res.ok) {
-          applied = out.proposals.length;
-          break;
-        }
+      const res = await this.deps.arbiter.apply(
+        roomId,
+        out.proposals,
+        this.cause(roomId),
+        expectedSeq === undefined ? {} : { expectedSeq },
+      );
+      if (res.ok) {
+        applied = out.proposals.length;
+      } else {
         const code = res.error?.code ?? "E_PRECONDITION";
-        if (code === "E_SEQ_GAP" && attempts < 1) {
-          attempts += 1;
-          expectedSeq = await this.seqOf(roomId);
-          continue;
+        // #166 review P2：冲突后不能用旧快照生成的提案重试——重读快照、重算投影与提案后再来一次。
+        // 只重试一次，避免判定模型被无限调用。
+        if (code === "E_SEQ_GAP" && attempt < 1) {
+          return this.runInner(roomId, action, args, viewer, attempt + 1);
         }
         // 判定已执行但写入最终失败：计入频控，防止反复用并发冲突绕过模型调用配额
         if (action === "accuse") this.limiter.commit(roomId, Date.now());
@@ -266,6 +263,9 @@ export class DeductionService {
 
     // A5：模块通过 data 回传的新投影落盘（solved 合并、facts 覆盖）；失败要可见（#164 B6）
     const warning = await this.persistProjection(roomId, playerId, projection, out.data);
+    // #166 review P1：只有真正 apply 成功后才写"已提交"标记；恢复时只认这个标记，
+    // 避免判定通过但写入失败的指控在下次打开看板时被错误恢复成已结案。
+    if (action === "accuse") await this.markCommitted(roomId, playerId, out.data);
 
     const after = await this.deps.store.snapshot(roomId);
     const board = after.entities[playerId]?.attrs["deduction_board"];
@@ -281,9 +281,21 @@ export class DeductionService {
     };
   }
 
+  /** 判定结果已真正落库后写"提交标记"；恢复逻辑只认它（#166 review P1） */
+  private async markCommitted(roomId: string, actorId: string, data: unknown): Promise<void> {
+    const dataDir = this.deps.dataDir;
+    if (!dataDir) return;
+    if (!data || typeof data !== "object") return;
+    const solved = (data as { solved?: unknown }).solved;
+    if (!solved || typeof solved !== "object" || Array.isArray(solved)) return;
+    for (const [questionId, solutionId] of Object.entries(solved as Record<string, unknown>)) {
+      if (typeof solutionId !== "string") continue;
+      await appendDeductionCommit(dataDir, { roomId, actorId, questionId, solutionId });
+    }
+  }
+
   /** 把模块回传的投影合并落盘：solved 逐题合并，facts 以本次结果为准 */
-  private async persistProjection(
-    roomId: string,
+  private async persistProjection(    roomId: string,
     actorId: string,
     previous: DeductionProjection | undefined,
     data: unknown,

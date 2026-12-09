@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "npcs": {
+    "npc_lin": { "loved": ["flower", "notebook"], "liked": ["coffee", "pen"], "disliked": ["print"], "hated": [] },
+    "npc_zhou": { "loved": ["chocolate"], "liked": ["pen", "coffee"], "disliked": [], "hated": ["water"] },
+    "npc_yan": { "loved": ["notebook"], "liked": ["flower", "bread"], "disliked": ["print"], "hated": [] },
+    "npc_bai": { "loved": ["coffee"], "liked": ["flower", "notebook"], "disliked": [], "hated": ["print"] },
+    "npc_jin": { "loved": ["chocolate"], "liked": ["bread"], "disliked": ["pen"], "hated": [] },
+    "npc_lu": { "loved": ["water"], "liked": ["bread", "pen"], "disliked": [], "hated": [] },
+    "npc_ma": { "loved": ["coffee"], "liked": ["bread"], "disliked": ["notebook"], "hated": [] }
+  }
+}

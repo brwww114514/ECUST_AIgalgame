@@ -11,21 +11,54 @@
           "name": "速溶咖啡",
           "price": 8,
           "stock": 20,
-          "effect": { "key": "focus", "delta": 8 }
+          "effect": {
+            "key": "focus",
+            "delta": 8
+          }
         },
         {
           "id": "water",
           "name": "矿泉水",
           "price": 2,
           "stock": 50,
-          "effect": { "key": "hunger", "delta": -10 }
+          "effect": {
+            "key": "hunger",
+            "delta": -10
+          }
         },
         {
           "id": "bread",
           "name": "面包",
           "price": 5,
           "stock": 30,
-          "effect": { "key": "hunger", "delta": -20 }
+          "effect": {
+            "key": "hunger",
+            "delta": -20
+          }
+        },
+        {
+          "id": "notebook",
+          "name": "线圈笔记本",
+          "price": 10,
+          "stock": 30
+        },
+        {
+          "id": "pen",
+          "name": "钢笔",
+          "price": 15,
+          "stock": 20
+        },
+        {
+          "id": "flower",
+          "name": "小盆栽",
+          "price": 12,
+          "stock": 15
+        },
+        {
+          "id": "chocolate",
+          "name": "巧克力礼盒",
+          "price": 18,
+          "stock": 10
         }
       ]
     },
@@ -36,7 +69,7 @@
       "goods": [
         {
           "id": "print",
-          "name": "打印（10 页）",
+          "name": "打印件",
           "price": 3,
           "stock": 999
         }

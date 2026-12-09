@@ -1,0 +1,19 @@
+{
+  "id": "clues",
+  "name": "线索拼图",
+  "version": "0.1.0",
+  "apiVersion": 3,
+  "dependsOn": [],
+  "capabilities": {
+    "intents": ["clues.puzzle"],
+    "tools": [],
+    "triggers": [],
+    "views": [],
+    "contentFiles": ["data/puzzles.json"],
+    "keywords": ["拼线索", "整理线索", "线索拼图", "推演", "选a", "选b", "选c", "选d"]
+  },
+  "priority": 55,
+  "costWeight": 0,
+  "budget": { "maxLlmCallsPerRoomHour": 0, "maxTokensPerTurn": 0 },
+  "limits": { "proposalsPerTurn": 8, "maxArrayItems": 8 }
+}

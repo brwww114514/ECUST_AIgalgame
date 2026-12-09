@@ -1,0 +1,19 @@
+{
+  "id": "jobs",
+  "name": "校园兼职",
+  "version": "0.1.0",
+  "apiVersion": 3,
+  "dependsOn": [],
+  "capabilities": {
+    "intents": ["jobs.work"],
+    "tools": ["jobs.work"],
+    "triggers": [],
+    "views": [],
+    "contentFiles": [],
+    "keywords": ["跑腿", "兼职", "打工", "勤工", "搬货", "整理书架"]
+  },
+  "priority": 60,
+  "costWeight": 0,
+  "budget": { "maxLlmCallsPerRoomHour": 0, "maxTokensPerTurn": 0 },
+  "limits": { "proposalsPerTurn": 4, "maxArrayItems": 8 }
+}

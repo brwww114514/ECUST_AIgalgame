@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "categories": [
+    {
+      "id": "drink",
+      "name": "饮品"
+    },
+    {
+      "id": "food",
+      "name": "食物"
+    },
+    {
+      "id": "stationery",
+      "name": "文具"
+    },
+    {
+      "id": "gift",
+      "name": "礼物"
+    }
+  ],
+  "items": [
+    {
+      "id": "coffee",
+      "name": "速溶咖啡",
+      "category": "drink",
+      "icon": "/items/coffee.png",
+      "price": 8,
+      "description": "便利店最便宜的那种。熬夜的人靠它续命。",
+      "giftTaste": "liked"
+    },
+    {
+      "id": "water",
+      "name": "矿泉水",
+      "category": "drink",
+      "icon": "/items/water.png",
+      "price": 2,
+      "description": "普普通通一瓶水，但总有人忘带杯子。",
+      "giftTaste": "neutral"
+    },
+    {
+      "id": "bread",
+      "name": "面包",
+      "category": "food",
+      "icon": "/items/bread.png",
+      "price": 5,
+      "description": "食堂早上烤的，还带着一点温度。",
+      "giftTaste": "neutral"
+    },
+    {
+      "id": "print",
+      "name": "打印件",
+      "category": "stationery",
+      "icon": "/items/print.png",
+      "price": 3,
+      "description": "十页 A4，墨迹还很新。",
+      "giftTaste": "disliked"
+    },
+    {
+      "id": "notebook",
+      "name": "线圈笔记本",
+      "category": "stationery",
+      "icon": "/items/notebook.png",
+      "price": 10,
+      "description": "封皮是牛皮纸的，适合记下那些不想忘的事。",
+      "giftTaste": "liked"
+    },
+    {
+      "id": "pen",
+      "name": "钢笔",
+      "category": "stationery",
+      "icon": "/items/pen.png",
+      "price": 15,
+      "description": "笔尖有点旧，但写起来很顺。",
+      "giftTaste": "liked"
+    },
+    {
+      "id": "flower",
+      "name": "小盆栽",
+      "category": "gift",
+      "icon": "/items/flower.png",
+      "price": 12,
+      "description": "一盆开得正好的小花，放在窗台上会显得日子没那么赶。",
+      "giftTaste": "loved"
+    },
+    {
+      "id": "chocolate",
+      "name": "巧克力礼盒",
+      "category": "gift",
+      "icon": "/items/gift.png",
+      "price": 18,
+      "description": "包装得有点郑重，像是在等一个合适的理由送出去。",
+      "giftTaste": "loved"
+    }
+  ]
+}

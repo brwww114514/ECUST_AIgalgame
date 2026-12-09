@@ -5,16 +5,45 @@
   "apiVersion": 3,
   "dependsOn": [],
   "capabilities": {
-    "intents": ["study.quiz"],
-    "keywords": ["自习", "学习", "复习", "刷题", "做题"],
-    "tools": ["study.quiz"],
-    "triggers": ["night"],
+    "intents": [
+      "study.quiz"
+    ],
+    "keywords": [
+      "自习",
+      "学习",
+      "复习",
+      "刷题",
+      "做题",
+      "答题",
+      "小测",
+      "测验",
+      "考试",
+      "选a",
+      "选b",
+      "选c",
+      "选d",
+      "回答"
+    ],
+    "tools": [
+      "study.quiz"
+    ],
+    "triggers": [
+      "night"
+    ],
     "views": [],
-    "contentFiles": []
+    "contentFiles": [
+      "data/quizzes.json"
+    ]
   },
   "priority": 60,
   "costWeight": 0,
-  "budget": { "maxLlmCallsPerRoomHour": 0, "maxTokensPerTurn": 0 },
-  "limits": { "proposalsPerTurn": 1, "maxArrayItems": 4 },
+  "budget": {
+    "maxLlmCallsPerRoomHour": 0,
+    "maxTokensPerTurn": 0
+  },
+  "limits": {
+    "proposalsPerTurn": 8,
+    "maxArrayItems": 8
+  },
   "entryLocations": []
 }

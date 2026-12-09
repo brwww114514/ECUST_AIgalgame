@@ -4,297 +4,583 @@
     {
       "key": "stamina",
       "type": "number",
-      "scope": ["plr", "npc"],
+      "scope": [
+        "plr",
+        "npc"
+      ],
       "min": 0,
       "max": 100,
       "default": 100,
       "visibility": "public",
-      "display": { "label": "体力", "unit": "点" }
+      "display": {
+        "label": "体力",
+        "unit": "点"
+      }
     },
     {
       "key": "money",
       "type": "number",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "min": 0,
       "max": 99999,
       "default": 200,
       "visibility": "public",
-      "display": { "label": "现金", "unit": "元" }
+      "display": {
+        "label": "现金",
+        "unit": "元"
+      }
     },
     {
       "key": "intellect",
       "type": "number",
-      "scope": ["plr", "npc"],
+      "scope": [
+        "plr",
+        "npc"
+      ],
       "min": 0,
       "max": 100,
       "default": 50,
       "visibility": "public",
-      "display": { "label": "学力", "unit": "点" }
+      "display": {
+        "label": "学力",
+        "unit": "点"
+      }
     },
     {
       "key": "reputation",
       "type": "number",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "min": 0,
       "max": 100,
       "default": 40,
       "visibility": "public",
-      "display": { "label": "声望", "unit": "点" }
+      "display": {
+        "label": "声望",
+        "unit": "点"
+      }
     },
     {
       "key": "trust",
       "type": "number",
-      "scope": ["plr", "npc"],
+      "scope": [
+        "plr",
+        "npc"
+      ],
       "min": 0,
       "max": 100,
       "default": 50,
       "visibility": "self",
-      "display": { "label": "信任", "unit": "点" }
+      "display": {
+        "label": "信任",
+        "unit": "点"
+      }
     },
     {
       "key": "debt",
       "type": "number",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "min": 0,
       "max": 99999,
       "default": 0,
       "visibility": "secret",
-      "display": { "label": "负债", "unit": "元" }
+      "display": {
+        "label": "负债",
+        "unit": "元"
+      }
     },
     {
       "key": "guard",
       "type": "number",
-      "scope": ["npc"],
+      "scope": [
+        "npc"
+      ],
       "min": 0,
       "max": 100,
       "default": 30,
       "visibility": "secret",
-      "display": { "label": "戒备", "unit": "点" }
+      "display": {
+        "label": "戒备",
+        "unit": "点"
+      }
     },
     {
       "key": "mood",
       "type": "string",
-      "scope": ["plr", "npc"],
+      "scope": [
+        "plr",
+        "npc"
+      ],
       "default": "平静",
       "visibility": "self",
-      "display": { "label": "心情" }
+      "display": {
+        "label": "心情"
+      }
     },
     {
       "key": "focus",
       "type": "number",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "min": 0,
       "max": 100,
       "default": 60,
       "visibility": "public",
-      "display": { "label": "专注", "unit": "点" }
+      "display": {
+        "label": "专注",
+        "unit": "点"
+      }
     },
     {
       "key": "stress",
       "type": "number",
-      "scope": ["plr", "npc"],
+      "scope": [
+        "plr",
+        "npc"
+      ],
       "min": 0,
       "max": 100,
       "default": 20,
       "visibility": "self",
-      "display": { "label": "压力", "unit": "点" }
+      "display": {
+        "label": "压力",
+        "unit": "点"
+      }
     },
     {
       "key": "hunger",
       "type": "number",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "min": 0,
       "max": 100,
       "default": 30,
       "visibility": "public",
-      "display": { "label": "饥饿", "unit": "点" }
+      "display": {
+        "label": "饥饿",
+        "unit": "点"
+      }
     },
     {
       "key": "credit",
       "type": "number",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "min": 0,
       "max": 200,
       "default": 0,
       "visibility": "self",
-      "display": { "label": "学分", "unit": "分" }
+      "display": {
+        "label": "学分",
+        "unit": "分"
+      }
     },
     {
       "key": "coord_x",
       "type": "number",
-      "scope": ["loc", "npc", "plr"],
+      "scope": [
+        "loc",
+        "npc",
+        "plr"
+      ],
       "min": 0,
       "max": 6000,
       "default": 0,
       "visibility": "public",
-      "display": { "label": "地图 X", "hidden": true }
+      "display": {
+        "label": "地图 X",
+        "hidden": true
+      }
     },
     {
       "key": "coord_y",
       "type": "number",
-      "scope": ["loc", "npc", "plr"],
+      "scope": [
+        "loc",
+        "npc",
+        "plr"
+      ],
       "min": 0,
       "max": 4500,
       "default": 0,
       "visibility": "public",
-      "display": { "label": "地图 Y", "hidden": true }
+      "display": {
+        "label": "地图 Y",
+        "hidden": true
+      }
     },
     {
       "key": "knows_name",
       "type": "boolean",
-      "scope": ["npc"],
+      "scope": [
+        "npc"
+      ],
       "default": false,
       "visibility": "public",
-      "display": { "label": "认识" }
+      "display": {
+        "label": "认识"
+      }
     },
     {
       "key": "action_points",
       "type": "number",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "min": 0,
       "max": 6,
       "default": 6,
       "visibility": "public",
-      "display": { "label": "行动点", "unit": "次" },
+      "display": {
+        "label": "行动点",
+        "unit": "次"
+      },
       "desc": "玩家每个时段可行动的次数；普通回合消耗 1 点，归零后只能休息推进时段（content/sim/policy.json 配置）"
     },
     {
       "key": "sim_lease",
       "type": "string",
-      "scope": ["npc"],
+      "scope": [
+        "npc"
+      ],
       "default": "",
       "visibility": "self",
-      "display": { "label": "行动租约", "hidden": true },
+      "display": {
+        "label": "行动租约",
+        "hidden": true
+      },
       "desc": "NPC 当前动作的租约（JSON 字符串：action/target/remaining/phase；action 可为 move/stay/talk，talk 额外带 resume 原租约）；为空表示空闲。由 map 模块 tick 维护"
     },
     {
       "key": "story_arc",
       "type": "string",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "default": "",
       "visibility": "secret",
-      "display": { "label": "主线幕", "hidden": true }
+      "display": {
+        "label": "主线幕",
+        "hidden": true
+      }
     },
     {
       "key": "story_step",
       "type": "string",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "default": "",
       "visibility": "secret",
-      "display": { "label": "主线节点", "hidden": true }
+      "display": {
+        "label": "主线节点",
+        "hidden": true
+      }
     },
     {
       "key": "story_route",
       "type": "string",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "default": "",
       "visibility": "secret",
-      "display": { "label": "路线分", "hidden": true }
+      "display": {
+        "label": "路线分",
+        "hidden": true
+      }
     },
     {
       "key": "night_access",
       "type": "boolean",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "default": false,
       "visibility": "secret",
-      "display": { "label": "夜间通行", "hidden": true }
+      "display": {
+        "label": "夜间通行",
+        "hidden": true
+      }
     },
     {
       "key": "deduction_evidence",
       "type": "string",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "default": "",
       "visibility": "secret",
-      "display": { "label": "已获线索", "hidden": true }
+      "display": {
+        "label": "已获线索",
+        "hidden": true
+      }
     },
     {
       "key": "deduction_facts",
       "type": "string",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "default": "",
       "visibility": "secret",
-      "display": { "label": "已推出结论", "hidden": true }
+      "display": {
+        "label": "已推出结论",
+        "hidden": true
+      }
     },
     {
       "key": "deduction_solved",
       "type": "string",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "default": "",
       "visibility": "secret",
-      "display": { "label": "已结案", "hidden": true }
+      "display": {
+        "label": "已结案",
+        "hidden": true
+      }
     },
     {
       "key": "deduction_verdict",
       "type": "string",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "default": "",
       "visibility": "secret",
-      "display": { "label": "判定记录", "hidden": true }
+      "display": {
+        "label": "判定记录",
+        "hidden": true
+      }
     },
     {
       "key": "deduction_board",
       "type": "string",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "default": "",
       "visibility": "public",
-      "display": { "label": "推理板", "hidden": true }
+      "display": {
+        "label": "推理板",
+        "hidden": true
+      }
     },
     {
       "key": "story_evidence",
       "type": "string",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "default": "",
       "visibility": "secret",
-      "display": { "label": "已获证据", "hidden": true },
+      "display": {
+        "label": "已获证据",
+        "hidden": true
+      },
       "desc": "《闭架》玩家已取得的证据 ID，逗号分隔；只由剧情服务端写入"
     },
     {
       "key": "story_known_evidence",
       "type": "string",
-      "scope": ["npc"],
+      "scope": [
+        "npc"
+      ],
       "default": "",
       "visibility": "secret",
-      "display": { "label": "已见证据", "hidden": true },
+      "display": {
+        "label": "已见证据",
+        "hidden": true
+      },
       "desc": "该 NPC 被玩家出示过的证据 ID，逗号分隔；逐 NPC 可见性，不跨角色共享"
     },
     {
       "key": "story_testimony",
       "type": "string",
-      "scope": ["npc"],
+      "scope": [
+        "npc"
+      ],
       "default": "",
       "visibility": "secret",
-      "display": { "label": "已交证词", "hidden": true },
+      "display": {
+        "label": "已交证词",
+        "hidden": true
+      },
       "desc": "该 NPC 已正式交付的证词 ID，逗号分隔；用于换场/重启后按原可见性恢复"
     },
     {
       "key": "story_verify_receipt",
       "type": "string",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "default": "",
       "visibility": "secret",
-      "display": { "label": "核对回执", "hidden": true },
+      "display": {
+        "label": "核对回执",
+        "hidden": true
+      },
       "writableBy": "story.verify",
       "desc": "《闭架》显式核对最后一次回执（版本化紧凑 JSON，≤512 字符）；只由剧情服务端写入，任何出站投影都会剥离"
     },
     {
       "key": "story_t3_points",
       "type": "string",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "default": "",
       "visibility": "secret",
-      "display": { "label": "t3 私有进度", "hidden": true },
+      "display": {
+        "label": "t3 私有进度",
+        "hidden": true
+      },
       "writableBy": "story.verify",
       "desc": "《闭架》t3 本人已取得的单点（空/A/B）；只代表已取得单点，不代表证据已展示、NPC 记忆或当前话题；只由服务端核对批次写入，任何出站投影都会剥离"
     },
     {
       "key": "story_t3_auto_attempt",
       "type": "string",
-      "scope": ["plr"],
+      "scope": [
+        "plr"
+      ],
       "default": "",
       "visibility": "secret",
-      "display": { "label": "自动判定尝试", "hidden": true },
+      "display": {
+        "label": "自动判定尝试",
+        "hidden": true
+      },
       "writableBy": "dialogue.speak",
       "desc": "《闭架》t3 自然对话自动判定的私有尝试记录（版本化紧凑 JSON，≤512 字符）；只含作用域/键/指纹摘要与 pending/committed 状态，不含原话、证词、模型结果；只由对话服务端占位/回执写入，任何出站投影都会剥离"
+    },
+    {
+      "key": "affinity",
+      "type": "number",
+      "scope": [
+        "npc"
+      ],
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "visibility": "public",
+      "display": {
+        "label": "好感度",
+        "unit": "点"
+      }
+    },
+    {
+      "key": "gifted_day",
+      "type": "string",
+      "scope": [
+        "npc"
+      ],
+      "default": "",
+      "visibility": "secret",
+      "display": {
+        "label": "上次收礼日",
+        "hidden": true
+      }
+    },
+    {
+      "key": "talked_day",
+      "type": "string",
+      "scope": [
+        "npc"
+      ],
+      "default": "",
+      "visibility": "secret",
+      "display": {
+        "label": "上次聊天日",
+        "hidden": true
+      }
+    },
+    {
+      "key": "gift_known",
+      "type": "string",
+      "scope": [
+        "npc"
+      ],
+      "default": "",
+      "visibility": "secret",
+      "display": {
+        "label": "已知礼物偏好",
+        "hidden": true
+      }
+    },
+    {
+      "key": "quiz_q",
+      "type": "string",
+      "scope": [
+        "plr"
+      ],
+      "default": "",
+      "visibility": "secret",
+      "display": {
+        "label": "当前题号",
+        "hidden": true
+      }
+    },
+    {
+      "key": "quiz_solved",
+      "type": "string",
+      "scope": [
+        "plr"
+      ],
+      "default": "",
+      "visibility": "secret",
+      "display": {
+        "label": "已答对题目",
+        "hidden": true
+      }
+    },
+    {
+      "key": "puzzle_q",
+      "type": "string",
+      "scope": [
+        "plr"
+      ],
+      "default": "",
+      "visibility": "secret",
+      "display": {
+        "label": "当前线索题",
+        "hidden": true
+      }
+    },
+    {
+      "key": "puzzle_solved",
+      "type": "string",
+      "scope": [
+        "plr"
+      ],
+      "default": "",
+      "visibility": "secret",
+      "display": {
+        "label": "已拼线索",
+        "hidden": true
+      }
+    },
+    {
+      "key": "rest_pending",
+      "type": "string",
+      "scope": [
+        "plr"
+      ],
+      "default": "",
+      "visibility": "secret",
+      "display": {
+        "label": "待补的睡眠恢复",
+        "hidden": true
+      }
     }
   ]
 }

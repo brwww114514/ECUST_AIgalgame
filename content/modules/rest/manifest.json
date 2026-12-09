@@ -1,0 +1,12 @@
+{
+  "id": "rest",
+  "name": "休息",
+  "version": "0.1.0",
+  "apiVersion": 3,
+  "dependsOn": [],
+  "capabilities": { "intents": [], "tools": ["rest.sleep"], "triggers": [], "views": [], "contentFiles": [], "keywords": [] },
+  "priority": 70,
+  "costWeight": 0,
+  "budget": { "maxLlmCallsPerRoomHour": 0, "maxTokensPerTurn": 0 },
+  "limits": { "proposalsPerTurn": 4, "maxArrayItems": 4 }
+}

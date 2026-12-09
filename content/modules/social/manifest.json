@@ -1,0 +1,19 @@
+{
+  "id": "social",
+  "name": "校园社交",
+  "version": "0.1.0",
+  "apiVersion": 3,
+  "dependsOn": [],
+  "capabilities": {
+    "intents": ["social.gift", "social.talk"],
+    "tools": ["social.gift", "social.talk"],
+    "triggers": [],
+    "views": [],
+    "contentFiles": ["data/gift-preferences.json"],
+    "keywords": ["送", "礼物", "聊天", "聊聊", "说话", "打招呼", "好感"]
+  },
+  "priority": 45,
+  "costWeight": 0,
+  "budget": { "maxLlmCallsPerRoomHour": 0, "maxTokensPerTurn": 0 },
+  "limits": { "proposalsPerTurn": 4, "maxArrayItems": 8 }
+}

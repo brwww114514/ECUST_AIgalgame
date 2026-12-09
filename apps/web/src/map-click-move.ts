@@ -100,6 +100,11 @@ export function stepMove(opts: StepOptions): StepResult {
   };
 }
 
+/** 不可达点：连续 stalled 帧数超过阈值就放弃目标（默认 20 帧 ≈ 0.33s） */
+export function shouldAbandonTarget(stalledFrames: number, threshold = 20): boolean {
+  return stalledFrames > threshold;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }

@@ -12,7 +12,7 @@ import type { MapNpc } from "./api.ts";
 import type { InteriorMap } from "./interior.ts";
 import { stepExitDwell } from "./map-autoenter.ts";
 import type { StoryProp } from "./story-api.ts";
-import { clickToWorld, stepMove, type Point } from "./map-click-move.ts";
+import { clickToWorld, shouldAbandonTarget, stepMove, type Point } from "./map-click-move.ts";
 
 const SCALE = 0.85;
 const SPEED = 380;
@@ -188,7 +188,7 @@ export default function InteriorMap({
         if (step.arrived) setWalkTarget(null);
         if (step.stalled) {
           walkStuckRef.current += 1;
-          if (walkStuckRef.current > 20) {
+          if (shouldAbandonTarget(walkStuckRef.current)) {
             walkStuckRef.current = 0;
             setWalkTarget(null);
           }

@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hudStats } from "./hud-stats.ts";
 import InventoryPanel from "./InventoryPanel.tsx";
 import NpcDialogueBox from "./NpcDialogueBox.tsx";
+import { localPanelsOpen } from "./overlay-gate.ts";
 import { nearbyNpcs, type NearbyNpc } from "./inventory.ts";
 import { runSocial } from "./social-api.ts";
 import QuestPanel from "./QuestPanel.tsx";
@@ -759,7 +760,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
         { key: e.key, repeat: e.repeat, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey },
         {
           // 局内面板（背包/NPC/日志/更多）打开时数字键不能穿透成候选快选（#166 P2-7）
-          overlayOpen: overlayOpen || invOpen || npcOpenId !== null || questOpen || moreOpen,
+          overlayOpen: overlayOpen || localPanelsOpen({ invOpen, npcOpenId, questOpen, moreOpen }),
           busy: busyRef.current,
           ready: Boolean(state),
           count: candidates.length,

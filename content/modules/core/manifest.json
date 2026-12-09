@@ -5,15 +5,37 @@
   "apiVersion": 3,
   "dependsOn": [],
   "capabilities": {
-    "intents": ["core.move", "core.look", "core.say"],
-    "tools": ["core.move", "core.look", "core.say"],
+    "intents": [
+      "core.move",
+      "core.look",
+      "core.say"
+    ],
+    "tools": [
+      "core.move",
+      "core.look",
+      "core.say"
+    ],
     "triggers": [],
     "views": [],
-    "contentFiles": []
+    "contentFiles": [],
+    "keywords": [
+      "观察",
+      "看看",
+      "周围",
+      "环境",
+      "回宿舍",
+      "回宿舍休息"
+    ]
   },
   "priority": 0,
   "costWeight": 0,
-  "budget": { "maxLlmCallsPerRoomHour": 0, "maxTokensPerTurn": 0 },
-  "limits": { "proposalsPerTurn": 2, "maxArrayItems": 10 },
+  "budget": {
+    "maxLlmCallsPerRoomHour": 0,
+    "maxTokensPerTurn": 0
+  },
+  "limits": {
+    "proposalsPerTurn": 2,
+    "maxArrayItems": 10
+  },
   "entryLocations": []
 }

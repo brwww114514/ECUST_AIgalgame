@@ -18,6 +18,7 @@ import { fetchGallery, muttersByNpcId } from "./api-gallery.ts";
 import type { GalleryNpc } from "./api-gallery.ts";
 import { interiorFor } from "./interior.ts";
 import { decideTravel, nextPending, stepEntryDwell } from "./map-autoenter.ts";
+import { clickToWorld, stepMove } from "./map-click-move.ts";
 
 const W = 6000;
 const H = 4500;
@@ -129,6 +130,9 @@ export default function CampusMap({
   const viewportRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
   const heroRef = useRef<HTMLDivElement>(null);
+  /** 鼠标点击移动：目标只在 rAF 里消费，不触发 React 渲染 */
+  const walkTargetRef = useRef<Point | null>(null);
+  const walkMarkerRef = useRef<HTMLDivElement | null>(null);
   const [ready, setReady] = useState(false);
   const [nearScene, setNearScene] = useState<MapScene | null>(null);
   const [nearNpc, setNearNpc] = useState<{ id: string; name: string } | null>(null);
@@ -332,6 +336,20 @@ export default function CampusMap({
     }
   }, [map]);
 
+
+  /** 设置/清除点击移动目标；标记点只改 DOM */
+  const setWalkTarget = (target: Point | null) => {
+    walkTargetRef.current = target;
+    const marker = walkMarkerRef.current;
+    if (!marker) return;
+    if (target) {
+      marker.style.left = `${Math.round(target.x * SCALE)}px`;
+      marker.style.top = `${Math.round(target.y * SCALE)}px`;
+      marker.classList.add("on");
+    } else {
+      marker.classList.remove("on");
+    }
+  };
   // 键盘只绑一次：不随任何 React 状态重建
   useEffect(() => {
     const keys = keysRef.current;
@@ -369,27 +387,29 @@ export default function CampusMap({
       const vp = viewportRef.current;
       if (p && vp) {
         const keys = keysRef.current;
-        let vx = 0;
-        let vy = 0;
-        if (keys.has("a") || keys.has("arrowleft")) vx -= 1;
-        if (keys.has("d") || keys.has("arrowright")) vx += 1;
-        if (keys.has("w") || keys.has("arrowup")) vy -= 1;
-        if (keys.has("s") || keys.has("arrowdown")) vy += 1;
-        if (vx !== 0 || vy !== 0) {
-          const len = Math.hypot(vx, vy);
-          const step = SPEED * dt;
-          const nx = clamp(p.x + (vx / len) * step, 40, W - 40);
-          const ny = clamp(p.y + (vy / len) * step, 40, H - 40);
-          const col = collisionRef.current;
-          if (COLLISION_ENABLED && col) {
-            // 分轴检测：撞墙时还能沿着墙滑动，而不是整个卡死
-            if (!blockedAt(col, nx, p.y)) p.x = nx;
-            if (!blockedAt(col, p.x, ny)) p.y = ny;
-          } else {
-            p.x = nx;
-            p.y = ny;
-          }
-        }
+        let dirX = 0;
+        let dirY = 0;
+        if (keys.has("a") || keys.has("arrowleft")) dirX -= 1;
+        if (keys.has("d") || keys.has("arrowright")) dirX += 1;
+        if (keys.has("w") || keys.has("arrowup")) dirY -= 1;
+        if (keys.has("s") || keys.has("arrowdown")) dirY += 1;
+        // 键盘一按就接管：取消点击目标
+        if (dirX !== 0 || dirY !== 0) setWalkTarget(null);
+        const col = collisionRef.current;
+        const step = stepMove({
+          pos: p,
+          target: dirX !== 0 || dirY !== 0 ? null : walkTargetRef.current,
+          dir: { x: dirX, y: dirY },
+          speed: SPEED,
+          dt,
+          bounds: { width: W, height: H, padding: 40 },
+          blocked: COLLISION_ENABLED && col ? (x, y) => blockedAt(col, x, y) : undefined,
+        });
+        p.x = step.pos.x;
+        p.y = step.pos.y;
+        if (step.arrived) setWalkTarget(null);
+        const vx = step.dir.x;
+        const vy = step.dir.y;
         const viewW = vp.clientWidth / SCALE;
         const viewH = vp.clientHeight / SCALE;
         const cam = camRef.current;
@@ -592,9 +612,16 @@ export default function CampusMap({
       className="campus"
       ref={viewportRef}
       // 点场景 = 把焦点从输入框挪开；否则 WASD 会被当成打字
-      onClick={() => {
+      onClick={(e) => {
         const el = document.activeElement;
         if (el instanceof HTMLElement && el !== document.body) el.blur();
+        // 点到按钮/链接（场景、NPC、进入）时保持原交互，不当成"走过去"
+        if ((e.target as HTMLElement).closest("button, a, input, select, textarea")) return;
+        const vp = viewportRef.current;
+        if (!vp) return;
+        setWalkTarget(
+          clickToWorld(e.clientX, e.clientY, vp.getBoundingClientRect(), camRef.current, SCALE, { width: W, height: H, padding: 40 }),
+        );
       }}
     >
       <div className="campus-world" ref={worldRef} style={{ width: W * SCALE, height: H * SCALE }}>
@@ -689,6 +716,8 @@ export default function CampusMap({
               onClick={() => {
                 // 必须走到身边才能开口：`isNear` 是同一套 TALK_DIST 判定
                 if (!isNear) {
+                  // 点远处的 NPC：先自动走过去，靠近后再点即可说话
+                  setWalkTarget({ x: n.x, y: n.y });
                   // 静默无反应会让人以为点坏了：给圈 + 文案指引
                   if (nudgeTimerRef.current !== null) window.clearTimeout(nudgeTimerRef.current);
                   setNudge(n.id);
@@ -714,6 +743,7 @@ export default function CampusMap({
           );
         })}
 
+        <div className="campus-walk-target" ref={walkMarkerRef} aria-hidden="true" />
         <div className="campus-hero" ref={heroRef}>
           <img
             ref={heroImgRef}

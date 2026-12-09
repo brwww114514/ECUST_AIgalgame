@@ -6,6 +6,12 @@
  * 输入框的提示也跟着换 —— 但输入仍然是自然语言，不受对话对象限制。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import InventoryPanel from "./InventoryPanel.tsx";
+import NpcDialogueBox from "./NpcDialogueBox.tsx";
+import { nearbyNpcs, type NearbyNpc } from "./inventory.ts";
+import { runSocial } from "./social-api.ts";
+import QuestPanel from "./QuestPanel.tsx";
+import { runSleep } from "./sleep-api.ts";
 import type { ViewPatch, WorldState } from "../../../packages/shared/src/contract/types.ts";
 import CampusMap from "./CampusMap.tsx";
 import CandidatePanel from "./CandidatePanel.tsx";
@@ -53,6 +59,8 @@ export interface ChatPanelProps {
   onInput: (value: string) => void;
   /** 提交行动；带上当前对话对象，服务端才知道你在跟谁说话 */
   onSend: (target?: { id: string; name: string } | null) => void;
+  /** 物品栏/NPC 面板的按钮动作：直接发一句指定文本（走 App 的 send，兼容 v1/v2） */
+  onQuickSend?: (text: string, target?: { id: string; name: string } | null) => void;
   /** 每回合结束后的快捷行动建议（点击即说出这句话）；空数组 = 不显示 */
   suggestions: SuggestionInput[];
   /** 提交候选行动；返回 send 的 Promise 时，数字键快选在 settle 后解除自锁（见 busyRef） */
@@ -104,6 +112,7 @@ export default function ChatPanel({
   input,
   onInput,
   onSend,
+  onQuickSend,
   suggestions,
   onPick,
   roomId,
@@ -127,6 +136,112 @@ export default function ChatPanel({
   /** 周围可说话的 NPC（由地图每 160ms 上报；对话/公开说都以它为门槛） */
   /** null = 地图还没上报（放行）；[] = 确实没人在旁边（拦） */
   const [nearby, setNearby] = useState<string[] | null>(null);
+  /** 星露谷式面板：物品栏 / 当前打开的 NPC 互动 */
+  const [invOpen, setInvOpen] = useState(false);
+  const [npcOpenId, setNpcOpenId] = useState<string | null>(null);
+  const [questOpen, setQuestOpen] = useState(false);
+  /** "更多"动作面板：把场景类按钮收起来，保持底栏清爽 */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [toasts, setToasts] = useState<{ id: number; text: string }[]>([]);
+  const prevStateRef = useRef<WorldState | null>(null);
+  const prevRoomRef = useRef<string>("");
+
+  const playerId = state?.room.members.find((m) => m.role === "player")?.actorId ?? "";
+  const npcs: NearbyNpc[] = state && playerId ? nearbyNpcs(state, playerId) : [];
+  const npcOpen = npcOpenId ? (npcs.find((n) => n.id === npcOpenId) ?? null) : null;
+
+  const say = (text: string, target?: { id: string; name: string } | null) => {
+    onQuickSend?.(text, target ?? null);
+  };
+
+  /** 按钮动作优先走 3.12.0 端点；端点不可用时回退成自然语言回合（v1/v2 都能兜底） */
+  const socialAction = async (action: "gift" | "talk", args: { npcId?: string; itemId?: string }) => {
+    try {
+      const res = await runSocial(roomId, action, args);
+      const loc = state?.room.scene.locId;
+      if (loc) await onEnterScene(loc);
+      // #166 P2：展示接口返回的 facts（收礼反应/今日为何没变化），不再静默吞掉
+      if (res.facts?.length) {
+        const batch = res.facts.slice(0, 3).map((text, i) => ({ id: Date.now() + i, text }));
+        setToasts((cur) => [...cur, ...batch].slice(-4));
+        window.setTimeout(() => setToasts((cur) => cur.filter((x) => !batch.some((b) => b.id === x.id))), 3600);
+      }
+    } catch (e) {
+      setSpeakErr(e instanceof Error ? e.message : "社交操作失败");
+      // 提交状态不明（网络断开/响应丢失）：先静默核对一次状态，再让玩家决定是否重试
+      const loc = state?.room.scene.locId;
+      if (loc) void onEnterScene(loc);
+    }
+  };
+  const sceneLocId = state?.room.scene.locId ?? "";
+
+  /** 睡觉（3.13.0）：宿舍 + 傍晚/晚上才显示按钮；成功后静默同步到新一天 */
+  const sleepNow = async () => {
+    try {
+      await runSleep(roomId);
+      const loc = state?.room.scene.locId;
+      if (loc) await onEnterScene(loc);
+    } catch (e) {
+      setSpeakErr(e instanceof Error ? e.message : "睡觉失败");
+    }
+  };
+  useEffect(() => {
+    const prev = prevStateRef.current;
+    const roomId = state?.room.id ?? "";
+    const sameRoom = prevRoomRef.current === roomId;
+    prevRoomRef.current = roomId;
+    prevStateRef.current = (state ?? null) as WorldState | null;
+    // 换房/回档时状态整体替换：不做差分会冒出一串无关提示
+    if (!prev || !state || !playerId || !sameRoom) return;
+    const out: string[] = [];
+    const labels: Record<string, string> = { money: "金钱", stamina: "体力", focus: "专注", hunger: "饥饿" };
+    for (const key of Object.keys(labels)) {
+      const b = prev.entities[playerId]?.attrs[key];
+      const a = state.entities[playerId]?.attrs[key];
+      const bv = typeof b === "number" ? b : 0;
+      const av = typeof a === "number" ? a : 0;
+      if (av !== bv) out.push(`${labels[key]} ${av > bv ? "+" : ""}${av - bv}`);
+    }
+    for (const id of state.room.scene.presentIds) {
+      if (id === playerId) continue;
+      const entity = state.entities[id];
+      if (!entity || entity.kind !== "npc") continue;
+      const b = prev.entities[id]?.attrs["affinity"];
+      const a = entity.attrs["affinity"];
+      const bv = typeof b === "number" ? b : 0;
+      const av = typeof a === "number" ? a : 0;
+      if (av !== bv) out.push(`${entity.name} 好感 ${av > bv ? "+" : ""}${av - bv}`);
+    }
+    const bm = prev.entities[playerId]?.attrs["story_marks"];
+    const am = state.entities[playerId]?.attrs["story_marks"];
+    if (typeof am === "string" && am !== bm) out.push("命痕更新（按 J 看主线日志）");
+    if (out.length > 0) {
+      const batch = out.slice(0, 4).map((text, i) => ({ id: Date.now() + i, text }));
+      setToasts((cur) => [...cur, ...batch].slice(-4));
+      window.setTimeout(() => setToasts((cur) => cur.filter((x) => !batch.some((b) => b.id === x.id))), 3200);
+    }
+  }, [state, playerId]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
+      const key = e.key.toLowerCase();
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (key === "j") {
+        if (overlayOpen) return;
+        e.preventDefault();
+        setQuestOpen((v) => !v);
+        return;
+      }
+      if (key !== "i") return;
+      if (overlayOpen || busy) return;
+      e.preventDefault();
+      setInvOpen((v) => !v);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [overlayOpen, busy]);
   /** 开口前的距离校验提示（说完一句或换方式就清掉） */
   const [speakErr, setSpeakErr] = useState<string | null>(null);
   /** 推理板是否展开 */
@@ -804,6 +919,80 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
             {v2Check.reason}
           </div>
         )}
+        <div className="px-quickbar" aria-label="背包与在场的人">
+          <button type="button" className="px-quick-btn" onClick={() => setInvOpen(true)} disabled={!state || busy} title="打开背包（I）">
+            <img src="/items/notebook.png" alt="" /> 背包 <span className="px-quick-key">I</span>
+          </button>
+          {npcs.length === 0 ? (
+            <span className="px-quick-empty">只有你</span>
+          ) : (
+            npcs.map((n) => (
+              <button key={n.id} type="button" className="px-quick-npc" onClick={() => setNpcOpenId(n.id)} title={`好感度 ${n.affinity}/100`}>
+                {n.name}
+                <img src={n.hearts > 0 ? "/ui/heart_full.png" : "/ui/heart_empty.png"} alt="" />
+                {n.hearts}
+              </button>
+            ))
+          )}
+        </div>
+        <div className="px-verb-wrap">
+          <div className="px-verb-bar" aria-label="快捷动作">
+            <button type="button" className="px-verb" onClick={() => say("看看周围")} disabled={busy}>观察</button>
+            {npcs.length > 0 && (
+              <button type="button" className="px-verb" onClick={() => setNpcOpenId(npcs[0]!.id)} disabled={busy}>交谈</button>
+            )}
+            <button type="button" className="px-verb" onClick={() => setQuestOpen(true)} disabled={busy}>日志</button>
+            <button
+              type="button"
+              className={`px-verb px-verb-more${moreOpen ? " open" : ""}`}
+              onClick={() => setMoreOpen((v) => !v)}
+              aria-expanded={moreOpen}
+              aria-haspopup="menu"
+            >
+              更多 {moreOpen ? "▴" : "▾"}
+            </button>
+          </div>
+          {moreOpen && (
+            <>
+              <div className="px-more-backdrop" onClick={() => setMoreOpen(false)} />
+              <div className="px-more-panel" role="menu" aria-label="更多动作">
+                <button type="button" className="px-more-item" onClick={() => { setBoardOpen(true); setMoreOpen(false); }} disabled={busy}>推理板</button>
+                {(sceneLocId === "loc_canteen" || sceneLocId === "loc_library") && (
+                  <button type="button" className="px-more-item" onClick={() => { say("看看小店"); setMoreOpen(false); }} disabled={busy}>买东西</button>
+                )}
+                {(sceneLocId === "loc_canteen" || sceneLocId === "loc_library" || sceneLocId === "loc_union") && (
+                  <button type="button" className="px-more-item" onClick={() => { say(sceneLocId === "loc_library" ? "整理书架" : "帮忙跑腿"); setMoreOpen(false); }} disabled={busy}>兼职</button>
+                )}
+                {(sceneLocId === "loc_library" || sceneLocId.startsWith("loc_teaching") || sceneLocId === "loc_lab_25") && (
+                  <button type="button" className="px-more-item" onClick={() => { say("自习"); setMoreOpen(false); }} disabled={busy}>自习</button>
+                )}
+                {(sceneLocId === "loc_teaching_1" || sceneLocId === "loc_library" || sceneLocId.startsWith("loc_lab")) && (
+                  <button type="button" className="px-more-item" onClick={() => { say("课堂小测"); setMoreOpen(false); }} disabled={busy}>答题</button>
+                )}
+                {(sceneLocId === "loc_teaching_1" || sceneLocId === "loc_library" || sceneLocId.startsWith("loc_lab")) && (
+                  <button type="button" className="px-more-item" onClick={() => { say("拼线索"); setMoreOpen(false); }} disabled={busy}>拼线索</button>
+                )}
+                <button type="button" className="px-more-item" onClick={() => { say("回宿舍休息"); setMoreOpen(false); }} disabled={busy}>回宿舍</button>
+                {sceneLocId === "loc_dorm3" && (state?.clock.phase === "evening" || state?.clock.phase === "night") && (
+                  <button type="button" className="px-more-item" onClick={() => { void sleepNow(); setMoreOpen(false); }} disabled={busy}>睡觉</button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+        {(() => {
+          const a = state?.entities[playerId]?.attrs ?? {};
+          return (typeof a["quiz_q"] === "string" && a["quiz_q"] !== "") || (typeof a["puzzle_q"] === "string" && a["puzzle_q"] !== "");
+        })() && (
+          <div className="px-verb-bar" aria-label="答题选项">
+            <span className="px-quick-empty">选答案：</span>
+            {["A", "B", "C", "D"].map((letter) => (
+              <button key={letter} type="button" className="px-verb" onClick={() => say(`选${letter}`)} disabled={busy}>
+                {letter}
+              </button>
+            ))}
+          </div>
+        )}
         <form
           className="composer"
           onSubmit={(e) => {
@@ -892,6 +1081,42 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
           </aside>
         )}
       </div>
-    </div>
+      {state && questOpen && <QuestPanel state={state} onClose={() => setQuestOpen(false)} />}
+      {toasts.length > 0 && (
+        <div className="px-toast-stack" aria-live="polite">
+          {toasts.map((x) => (
+            <div key={x.id} className="px-toast">{x.text}</div>
+          ))}
+        </div>
+      )}
+      {state && invOpen && (
+        <InventoryPanel
+          state={state}
+          actorId={playerId}
+          npcs={npcs}
+          busy={busy}
+          onClose={() => setInvOpen(false)}
+          onGift={(item, npc) => {
+            setInvOpen(false);
+            void socialAction("gift", { npcId: npc.id, itemId: item.entityIds[0] });
+          }}
+        />
+      )}
+      {npcOpen && (
+        <NpcDialogueBox
+          npc={npcOpen}
+          lines={lines}
+          busy={busy}
+          onTalk={(npc) => {
+            setNpcOpenId(null);
+            void socialAction("talk", { npcId: npc.id });
+          }}
+          onGift={() => {
+            setNpcOpenId(null);
+            setInvOpen(true);
+          }}
+          onClose={() => setNpcOpenId(null)}
+        />
+      )}    </div>
   );
 }

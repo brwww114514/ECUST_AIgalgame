@@ -63,6 +63,9 @@ import { LlmSettings, loadPersistedLlmSettings } from "./settings.ts";
 import { appearanceById, loadScenarios } from "./scenarios.ts";
 import { createDebugGate } from "./debug.ts";
 import { DeductionService } from "./deduction.service.ts";
+import { SocialService } from "./social.service.ts";
+import { RestService } from "./rest.service.ts";
+import { WhispersService } from "./whispers.service.ts";
 import { guardLlm, loadProtectedKeys, protectedKeysProvider } from "./proposal-guard.ts";
 import { installDeductionAudit } from "./deduction.audit.ts";
 import type { AppDeps } from "./routes.ts";
@@ -481,7 +484,10 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     policy: gossipPolicy, conversation: conversationPolicy, now,
     audit, auditPolicy, memory,
   });
-  // ---------------------------------------------------------------- dev/v2 群聊会话宿主（issue #89/#90）
+  // NPC 主动消息（P1）：时段推进后经 gossip 投递到玩家微信（不走模块 dryRun）
+const whispers = new WhispersService({ store, gossip });
+
+// ---------------------------------------------------------------- dev/v2 群聊会话宿主（issue #89/#90）
   // 场景文案来自 content/ 的地图数据 + 最近台词，不为氛围再开一次 LLM 调用；
   // 真正的说话/心理由 NpcAgent 各自调 LLM。#90：会话从 data/rooms/<roomId>/conversation-sessions.json
   // 恢复（独立文件、不进 EventLog）；坏档/缺档降级为新会话（旧会话 closed），不拖垮启动。
@@ -565,6 +571,8 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
 
   // 推理板动作（3.9.0）：直接调 deduction 模块工具，不进回合
   const deduction = new DeductionService({ store, arbiter, registry, modules, llm, dataDir: dataRoot });
+// 社交动作（3.12.0）：送礼/聊天，按钮触发，不进回合
+const social = new SocialService({ store, arbiter, registry, modules, llm });
 
   const map = new MapService({
     store,
@@ -581,7 +589,10 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     appearance: appearanceById(scenarios),
   });
 
-  const debugGate = createDebugGate(cfg.debugPassphrase ?? "");
+  // 睡觉（3.13.0）：tick 推进到次日 + rest 模块恢复状态；依赖 map，必须建在 map 之后
+const rest = new RestService({ store, arbiter, modules, registry, map });
+
+const debugGate = createDebugGate(cfg.debugPassphrase ?? "");
 
   return {
     store,
@@ -621,6 +632,9 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     /** dev/v2 群聊回合宿主（HTTP 接线见 routes.ts；#90 快照保存需要 dataDir 定位房间文件） */
     conversation: { host: conversation, modes: conversationModes, dataDir: dataRoot },
     deduction,
+    social,
+    rest,
+    whispers,
     turn,
     map,
     settings,

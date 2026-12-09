@@ -798,3 +798,11 @@
 - **P1 失败指控被恢复成已结案**：审计 `accepted=true` 只代表判定通过，不再作为恢复依据；新增 `type:"commit"` 提交标记（Arbiter apply 成功后才写，append 走进程内串行队列），`rebuildFromAudit` 只认 commit 标记；补"只有 accepted 不恢复"回归用例。
 - **P2 冲突重试提交旧看板**：E_SEQ_GAP 时不再用旧快照生成的提案重试，改为重读快照、重算投影与提案后再提交一次（仅一次）；指控频控按最终结果计次。测试同步改为"冲突后重算提案（模块跑两次）"。
 - 说明：本分支缺 #157 的 Windows fsync 修复，路由级测试需临时叠加该修复后运行；#157 合并后本修复随 #166 rebase 带入。
+
+## 未发布 — 星露谷式玩法线（#166 压平到 #165 `dee3280`）
+
+> 本分支已 rebase 到最新 #165 head，去掉了临时引擎提交 `815e206`（#157 的 fsync 修复，待 #157 合并后由 base 提供）。
+
+- **物品与社交**：`content/items/catalog.json`、`social` 模块（送礼/每日首聊/礼物偏好图鉴）、`POST /social/:action`（契约 3.12.0）、背包 `InventoryPanel`、NPC 立绘对话 `NpcDialogueBox`。
+- **可玩性 P0–P2**：主线日志/动作条/Toast、校园兼职 `jobs`、睡觉 `rest` + `/rest/sleep`（契约 3.13.0，含 `rest_pending` 续跑）、NPC 主动消息 `whispers` + 微信未读角标、命痕/结局档案、课堂答题 `study.quiz`、线索拼图 `clues`、鼠标点击移动、快捷动作收纳。
+- **复审修复**：送礼整句解析、背包 tombstone、并发好感、姓名遮罩、玩法按钮走 v1、未读水位、恢复标记与冲突重算等（详见 PR #166 评论）。

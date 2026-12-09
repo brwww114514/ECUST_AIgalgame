@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import type { MapNpc } from "./api.ts";
 import type { InteriorMap } from "./interior.ts";
 import { stepExitDwell } from "./map-autoenter.ts";
+import { clickToWorld, stepMove, type Point } from "./map-click-move.ts";
 
 const SCALE = 0.85;
 const SPEED = 380;
@@ -57,6 +58,9 @@ export default function InteriorMap({
   const viewportRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
   const heroRef = useRef<HTMLDivElement>(null);
+  /** 鼠标点击移动：只改 ref/DOM，不触发 React 渲染 */
+  const walkTargetRef = useRef<Point | null>(null);
+  const walkMarkerRef = useRef<HTMLDivElement | null>(null);
   const posRef = useRef<{ x: number; y: number } | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
   const camRef = useRef({ x: 0, y: 0 });
@@ -102,6 +106,20 @@ export default function InteriorMap({
     setReady(true);
   }, [interior]);
 
+
+  /** 设置/清除点击移动目标；标记点只改 DOM */
+  const setWalkTarget = (target: Point | null) => {
+    walkTargetRef.current = target;
+    const marker = walkMarkerRef.current;
+    if (!marker) return;
+    if (target) {
+      marker.style.left = `${Math.round(target.x * SCALE)}px`;
+      marker.style.top = `${Math.round(target.y * SCALE)}px`;
+      marker.classList.add("on");
+    } else {
+      marker.classList.remove("on");
+    }
+  };
   // 键盘只绑一次
   useEffect(() => {
     const keys = keysRef.current;
@@ -137,17 +155,26 @@ export default function InteriorMap({
       const vp = viewportRef.current;
       if (p && vp) {
         const keys = keysRef.current;
-        let vx = 0;
-        let vy = 0;
-        if (keys.has("a") || keys.has("arrowleft")) vx -= 1;
-        if (keys.has("d") || keys.has("arrowright")) vx += 1;
-        if (keys.has("w") || keys.has("arrowup")) vy -= 1;
-        if (keys.has("s") || keys.has("arrowdown")) vy += 1;
-        if (vx !== 0 || vy !== 0) {
-          const len = Math.hypot(vx, vy);
-          p.x = clamp(p.x + (vx / len) * SPEED * dt, 60, W - 60);
-          p.y = clamp(p.y + (vy / len) * SPEED * dt, 60, H - 60);
-        }
+        let dirX = 0;
+        let dirY = 0;
+        if (keys.has("a") || keys.has("arrowleft")) dirX -= 1;
+        if (keys.has("d") || keys.has("arrowright")) dirX += 1;
+        if (keys.has("w") || keys.has("arrowup")) dirY -= 1;
+        if (keys.has("s") || keys.has("arrowdown")) dirY += 1;
+        if (dirX !== 0 || dirY !== 0) setWalkTarget(null);
+        const step = stepMove({
+          pos: p,
+          target: dirX !== 0 || dirY !== 0 ? null : walkTargetRef.current,
+          dir: { x: dirX, y: dirY },
+          speed: SPEED,
+          dt,
+          bounds: { width: W, height: H, padding: 60 },
+        });
+        p.x = step.pos.x;
+        p.y = step.pos.y;
+        if (step.arrived) setWalkTarget(null);
+        const vx = step.dir.x;
+        const vy = step.dir.y;
         const viewW = vp.clientWidth / SCALE;
         const viewH = vp.clientHeight / SCALE;
         const cam = camRef.current;
@@ -260,9 +287,15 @@ export default function InteriorMap({
     <div
       className="campus interior"
       ref={viewportRef}
-      onClick={() => {
+      onClick={(e) => {
         const el = document.activeElement;
         if (el instanceof HTMLElement && el !== document.body) el.blur();
+        if ((e.target as HTMLElement).closest("button, a, input, select, textarea")) return;
+        const vp = viewportRef.current;
+        if (!vp) return;
+        setWalkTarget(
+          clickToWorld(e.clientX, e.clientY, vp.getBoundingClientRect(), camRef.current, SCALE, { width: W, height: H, padding: 60 }),
+        );
       }}
     >
       <div className="campus-world" ref={worldRef} style={{ width: W * SCALE, height: H * SCALE }}>
@@ -287,6 +320,8 @@ export default function InteriorMap({
               onClick={() => {
                 // 室内同样是"走到身边才能开口"，阈值与头顶气泡同一个 TALK_DIST
                 if (!isNear) {
+                  // 点远处的 NPC 先自动走过去，靠近后再点即可说话
+                  setWalkTarget({ x: n.x, y: n.y });
                   if (nudgeTimerRef.current !== null) window.clearTimeout(nudgeTimerRef.current);
                   setNudge(n.id);
                   nudgeTimerRef.current = window.setTimeout(() => setNudge(null), 2200);
@@ -334,6 +369,7 @@ export default function InteriorMap({
           <span className="exit-label">离开</span>
         </button>
 
+        <div className="campus-walk-target" ref={walkMarkerRef} aria-hidden="true" />
         <div className="campus-hero" ref={heroRef}>
           <img
             ref={heroImgRef}

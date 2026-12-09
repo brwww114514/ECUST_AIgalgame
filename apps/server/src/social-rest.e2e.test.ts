@@ -70,6 +70,7 @@ describe("真实链路：rest 睡觉", () => {
     const before = await getState();
     if (before.clock.phase !== "evening" && before.clock.phase !== "night") return; // 环境异常时不做假断言
     const focusBefore = Number(before.entities[actorId]?.attrs["focus"] ?? 0);
+    const hungerBefore = Number(before.entities[actorId]?.attrs["hunger"] ?? 0);
     const sleep = await post(`/api/v1/rooms/${roomId}/rest/sleep`, {});
     expect(sleep.statusCode).toBe(200);
     const body = sleep.json() as { ok: boolean; day: number; phase: string };
@@ -78,9 +79,10 @@ describe("真实链路：rest 睡觉", () => {
     expect(body.day).toBe(before.clock.day + 1);
     const after = await getState();
     const focusAfter = Number(after.entities[actorId]?.attrs["focus"] ?? 0);
-    const delta = focusAfter - focusBefore;
-    expect(delta).toBeGreaterThan(0);
-    expect(delta).toBeLessThanOrEqual(25); // 引擎 maxDeltaPerTurn=25，模块不得声明超过它
+    const hungerAfter = Number(after.entities[actorId]?.attrs["hunger"] ?? 0);
+    // 引擎 maxDeltaPerTurn=25：模块声明必须与实际恢复量一致（#166 复审 P3）
+    expect(focusAfter - focusBefore).toBe(25);
+    expect(hungerAfter - hungerBefore).toBe(20);
     expect(after.entities[actorId]?.attrs["rest_pending"]).toBe("");
   });
 });

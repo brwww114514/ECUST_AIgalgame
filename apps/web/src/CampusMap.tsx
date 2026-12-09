@@ -18,7 +18,7 @@ import { fetchGallery, muttersByNpcId } from "./api-gallery.ts";
 import type { GalleryNpc } from "./api-gallery.ts";
 import { interiorFor } from "./interior.ts";
 import { decideTravel, nextPending, stepEntryDwell } from "./map-autoenter.ts";
-import { clickToWorld, stepMove } from "./map-click-move.ts";
+import { clickToWorld, shouldAbandonTarget, stepMove } from "./map-click-move.ts";
 
 const W = 6000;
 const H = 4500;
@@ -417,7 +417,7 @@ export default function CampusMap({
         if (step.arrived) setWalkTarget(null);
         if (step.stalled) {
           walkStuckRef.current += 1;
-          if (walkStuckRef.current > 20) {
+          if (shouldAbandonTarget(walkStuckRef.current)) {
             walkStuckRef.current = 0;
             setWalkTarget(null);
           }

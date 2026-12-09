@@ -6,11 +6,11 @@ import { RestService } from "./rest.service.ts";
 const PLAYER = "plr_self";
 const PENDING = "rest_pending";
 
-function setup(opts: { phase: Phase; day?: number; pending?: string; failRecoveryOnce?: boolean }) {
+function setup(opts: { phase: Phase; day?: number; pending?: string; failRecoveryOnce?: boolean; locId?: string }) {
   const state: WorldState = makeRoom();
   state.clock.phase = opts.phase;
   state.clock.day = opts.day ?? 1;
-  state.room.scene.locId = "loc_dorm3";
+  state.room.scene.locId = opts.locId ?? "loc_dorm3";
   if (opts.pending !== undefined) state.entities[PLAYER]!.attrs[PENDING] = opts.pending;
 
   const calls = { tick: 0, apply: 0, tool: 0 };
@@ -90,6 +90,15 @@ describe("睡觉的跨天与恢复续跑（#166 第二轮复审）", () => {
     expect(calls.tick).toBe(ticksBefore); // 不再推进时间
     expect(state.entities[PLAYER]!.attrs[PENDING]).toBe("");
     expect(state.entities[PLAYER]!.attrs["stamina"]).toBe(60); // 只恢复一次
+  });
+
+  it("早晨有 pending 时离开宿舍也能补恢复（#166 复审 P3）", async () => {
+    const { service, state, calls } = setup({ phase: "morning", pending: "2", locId: "loc_canteen" });
+    const res = await service.sleep("room_x", PLAYER);
+    expect(res.ok).toBe(true);
+    expect(calls.tick).toBe(0); // 不重复推进时间
+    expect(state.entities[PLAYER]!.attrs[PENDING]).toBe("");
+    expect(state.entities[PLAYER]!.attrs["stamina"]).toBe(60);
   });
 
   it("早晨且没有 pending → 409 前置拒绝", async () => {

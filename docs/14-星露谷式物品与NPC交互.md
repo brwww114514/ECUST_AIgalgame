@@ -1,7 +1,7 @@
 # 星露谷式物品栏与 NPC 互动（融合方案）
 
 > 目标：把《星露谷物语》的两块体验融进校园 AI 文字游戏——**物品栏/物品流转**与**和 NPC 的日常互动（送礼、好感、每日问候）**；用生图模型产出一套**原创像素素材**（不提取任何星露谷原素材，避免版权问题）。
-> 状态：P0 素材与数据已落地；P1 服务端模块、P2 前端 UI 已实现（见 §7 P2 行）（见 §7）。
+> 状态：P0 素材与数据已落地；P1 服务端模块、P2 前端 UI 已实现（见 §7）。
 
 ## 1. 范围
 
@@ -22,7 +22,7 @@
 |---|---|
 | 物品图标 8 个 | `apps/web/public/items/{coffee,water,bread,print,notebook,pen,flower,gift}.png` |
 | UI 图标 6 个 | `apps/web/public/ui/{heart_full,heart_empty,coin,bow,bubble,star}.png` |
-| 设计参考（整屏 mockup） | `docs/assets/valley/inventory-mockup.png`（仅参考，不直接当背景拉伸） |
+| 设计参考（整屏 mockup） | `docs/assets/valley/inventory-mockup.jpg`（仅参考，不直接当背景拉伸） |
 
 设计参考：![inventory mockup](../assets/valley/inventory-mockup.jpg)
 
@@ -89,7 +89,7 @@
 | 组件 | 位置 | 职责 |
 |---|---|---|
 | `InventoryPanel.tsx` | `apps/web/src/` | 5×4 物品格、分类页签、金币、悬浮 tooltip、右侧物品详情、`赠送` 按钮 |
-| `NpcInteractPanel.tsx` | 同上 | 点击在场 NPC 出现：头像占位 + 名字 + 10 心好感 + `聊天` / `送礼物` / `查看` |
+| `NpcDialogueBox.tsx` | 同上 | 点击在场 NPC 出现：头像占位 + 名字 + 10 心好感 + `聊天` / `送礼物` / `查看` |
 | `inventory.ts` | 同上 | 纯函数：`state → InventoryItem[]`（`holds` links + `tags good:<id>` + catalog 合并、按 id 堆叠计数、分类过滤），单测覆盖 |
 | CSS | `pixel-game.css` 追加 `.px-inv-*` | 像素边框/槽位/心形，不使用生成图做拉伸背景 |
 
@@ -97,7 +97,7 @@
 
 - 顶栏/快捷键 `I` 或 `Tab` 打开物品栏；`Esc` 关闭；
 - 物品格点击选中 → 详情面板；`赠送` → NPC 选择（仅在场）→ 通过现有发送链路提交「把{物品}送给{名字}」（`/turns`，模块 intent 命中，同 ChatPanel 发送逻辑）；
-- NPC 互动：`SceneStage` 的在场 NPC 增加点击 → 打开 `NpcInteractPanel`；`聊天` 复用现有 target 对话（`onSend({id,name})`），`送礼物` 打开物品栏的礼物模式；
+- NPC 互动：`SceneStage` 的在场 NPC 增加点击 → 打开 `NpcDialogueBox`；`聊天` 复用现有 target 对话（`onSend({id,name})`），`送礼物` 打开物品栏的礼物模式；
 - 金币显示读 `money` 属性（`/registry` 声明 + `/state` 值），心形按 `affinity` 取整（10 心）。
 
 ## 6. 与现有系统的关系
@@ -113,7 +113,7 @@
 |---|---|---|
 | **P0** | 生图素材（8 物品 + 6 UI 图标）、`content/items/catalog.json`、商店补货、`affinity/gifted_day/talked_day` 属性、本方案文档 | ✅ 已完成 |
 | **P1** | `content/modules/social`（manifest/module/gift-preferences/测试）+ `trade` 商店与 catalog 一致性检查 | ✅ 已完成（social 9 例 + 一致性 2 例） |
-| **P2** | `InventoryPanel` + `NpcInteractPanel` + `inventory.ts` 纯函数与单测 + CSS + 快捷键 + `POST /rooms/:id/social/:action`（3.12.0） | ✅ 已完成 |
+| **P2** | `InventoryPanel` + `NpcDialogueBox` + `inventory.ts` 纯函数与单测 + CSS + 快捷键 + `POST /rooms/:id/social/:action`（3.12.0） | ✅ 已完成 |
 | **P3** | 打磨：物品堆叠/拖拽/热键栏、NPC 头像、礼物反馈动画、图鉴联动 | 后续 |
 
 ## 8. 验收

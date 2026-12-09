@@ -69,15 +69,17 @@ export class RestService {
 
   private async sleepInner(roomId: string, viewer: string): Promise<RestResult> {
     const before = await this.deps.store.snapshot(roomId);
-    if (before.room.scene.locId !== "loc_dorm3") {
-      return { ok: false, facts: [], applied: 0, code: "E_PRECONDITION", message: "只有回到宿舍才能睡觉" };
-    }
     const pending = pendingOf(before, viewer);
     const phase = before.clock.phase;
-    // 早晨 + 有 pending = 上次恢复没写完：只补恢复，不再推进时间
+    // 早晨 + 有 pending = 上次恢复没写完：只补恢复，不再推进时间（#166 P1-2：不要求还在宿舍）
     const recoverOnly = phase === "morning" && pending.length > 0;
-    if (!recoverOnly && phase !== "evening" && phase !== "night") {
-      return { ok: false, facts: [], applied: 0, code: "E_PRECONDITION", message: "还不到睡觉的时候" };
+    if (!recoverOnly) {
+      if (before.room.scene.locId !== "loc_dorm3") {
+        return { ok: false, facts: [], applied: 0, code: "E_PRECONDITION", message: "只有回到宿舍才能睡觉" };
+      }
+      if (phase !== "evening" && phase !== "night") {
+        return { ok: false, facts: [], applied: 0, code: "E_PRECONDITION", message: "还不到睡觉的时候" };
+      }
     }
 
     if (!recoverOnly) {

@@ -61,6 +61,7 @@ export default function InteriorMap({
   /** 鼠标点击移动：只改 ref/DOM，不触发 React 渲染 */
   const walkTargetRef = useRef<Point | null>(null);
   const walkMarkerRef = useRef<HTMLDivElement | null>(null);
+  const walkStuckRef = useRef(0);
   const posRef = useRef<{ x: number; y: number } | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
   const camRef = useRef({ x: 0, y: 0 });
@@ -120,6 +121,11 @@ export default function InteriorMap({
       marker.classList.remove("on");
     }
   };
+
+  // 卸载时清掉 nudge 定时器，避免 setState-after-unmount
+  useEffect(() => () => {
+    if (nudgeTimerRef.current !== null) window.clearTimeout(nudgeTimerRef.current);
+  }, []);
   // 键盘只绑一次
   useEffect(() => {
     const keys = keysRef.current;
@@ -173,6 +179,15 @@ export default function InteriorMap({
         p.x = step.pos.x;
         p.y = step.pos.y;
         if (step.arrived) setWalkTarget(null);
+        if (step.stalled) {
+          walkStuckRef.current += 1;
+          if (walkStuckRef.current > 20) {
+            walkStuckRef.current = 0;
+            setWalkTarget(null);
+          }
+        } else {
+          walkStuckRef.current = 0;
+        }
         const vx = step.dir.x;
         const vy = step.dir.y;
         const viewW = vp.clientWidth / SCALE;

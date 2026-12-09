@@ -133,6 +133,8 @@ export default function CampusMap({
   /** 鼠标点击移动：目标只在 rAF 里消费，不触发 React 渲染 */
   const walkTargetRef = useRef<Point | null>(null);
   const walkMarkerRef = useRef<HTMLDivElement | null>(null);
+  /** 不可达点：连续 stalled 帧数达到阈值就放弃目标，避免目标环永久挂着 */
+  const walkStuckRef = useRef(0);
   const [ready, setReady] = useState(false);
   const [nearScene, setNearScene] = useState<MapScene | null>(null);
   const [nearNpc, setNearNpc] = useState<{ id: string; name: string } | null>(null);
@@ -350,6 +352,11 @@ export default function CampusMap({
       marker.classList.remove("on");
     }
   };
+
+  // 卸载时清掉 nudge 定时器，避免 setState-after-unmount
+  useEffect(() => () => {
+    if (nudgeTimerRef.current !== null) window.clearTimeout(nudgeTimerRef.current);
+  }, []);
   // 键盘只绑一次：不随任何 React 状态重建
   useEffect(() => {
     const keys = keysRef.current;
@@ -408,6 +415,15 @@ export default function CampusMap({
         p.x = step.pos.x;
         p.y = step.pos.y;
         if (step.arrived) setWalkTarget(null);
+        if (step.stalled) {
+          walkStuckRef.current += 1;
+          if (walkStuckRef.current > 20) {
+            walkStuckRef.current = 0;
+            setWalkTarget(null);
+          }
+        } else {
+          walkStuckRef.current = 0;
+        }
         const vx = step.dir.x;
         const vy = step.dir.y;
         const viewW = vp.clientWidth / SCALE;

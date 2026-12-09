@@ -806,3 +806,12 @@
 - **物品与社交**：`content/items/catalog.json`、`social` 模块（送礼/每日首聊/礼物偏好图鉴）、`POST /social/:action`（契约 3.12.0）、背包 `InventoryPanel`、NPC 立绘对话 `NpcDialogueBox`。
 - **可玩性 P0–P2**：主线日志/动作条/Toast、校园兼职 `jobs`、睡觉 `rest` + `/rest/sleep`（契约 3.13.0，含 `rest_pending` 续跑）、NPC 主动消息 `whispers` + 微信未读角标、命痕/结局档案、课堂答题 `study.quiz`、线索拼图 `clues`、鼠标点击移动、快捷动作收纳。
 - **复审修复**：送礼整句解析、背包 tombstone、并发好感、姓名遮罩、玩法按钮走 v1、未读水位、恢复标记与冲突重算等（详见 PR #166 评论）。
+
+## 未发布 — 处理 #166 owner 第三轮审阅（P0 基线 + P1/P2）
+
+- **P0**：本分支重建为「#165 `dee3280` + 单一 #166 提交」，去掉临时引擎提交 `815e206`；diff 只含 #166 自身文件。
+- **P1-1**：rest 恢复量改为体力+25/专注+25/饥饿+20（引擎 `maxDeltaPerTurn=25` 上限），docs/03 写明实际恢复量。
+- **P1-2**：`recoverOnly` 路径不再要求宿舍（离开宿舍/换房也能补恢复），docs/03 同步。
+- **P1-3**：§10.32/§10.33 注明错误码 37→40 为引擎发射码补登记，非本批新增业务拒绝码。
+- **P2**：rest 路由 `E_SEQ_GAP`→503 `retryable`、匿名房玩家角色兜底；social cause 改用 `social` 类型；social 测试改用 canon 名「林静/周明远」；新增 social/rest 真实 `app.inject`+FileStore 探针；点击移动不可达点 20 帧后放弃；toast/nudge 定时器卸载清理；局内面板打开时数字键不再穿透候选快选；deduction 大文件拆分（service/limiter、judge/model、module/case-state/plots、测试拆分）。
+- 文档：docs/14 状态同步；CHANGELOG 记录本轮。

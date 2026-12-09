@@ -1375,7 +1375,9 @@ app.post("/api/v1/rooms/:roomId/rest/sleep", async (req, reply) => {
   if (!access) return reply;
   if (actionsPaused(reply)) return reply;
   if (!deps.rest) return reply.code(404).send({ ok: false, code: "E_TOOL_UNKNOWN", message: "休息服务未装配" });
-  const viewer = access.userId ? playerOf(access.state, access.userId) : undefined;
+  // 与 social 一致：匿名部署下守卫放行的单人房回退到房间玩家角色
+  const restFallback = access.state.room.members.find((m) => m.role === "player")?.actorId;
+  const viewer = access.userId ? playerOf(access.state, access.userId) : restFallback;
   if (!viewer) return reply.code(400).send({ ok: false, code: "E_SCHEMA_INVALID", message: "无法解析玩家角色" });
   let result: Awaited<ReturnType<typeof deps.rest.sleep>>;
   try {
@@ -1386,8 +1388,19 @@ app.post("/api/v1/rooms/:roomId/rest/sleep", async (req, reply) => {
   }
   if (!result.ok) {
     const code = result.code ?? "E_PRECONDITION";
-    const status = code === "E_SCHEMA_INVALID" ? 400 : code === "E_STORE_FAULT" ? 503 : 409;
-    return reply.code(status).send({ ok: false, code, message: result.message ?? "" });
+    // 与 social/deduction 对齐：序号冲突/存储故障 503 可重试，业务前置 409
+    const status =
+      code === "E_SCHEMA_INVALID"
+        ? 400
+        : code === "E_PRECONDITION"
+          ? 409
+          : code === "E_REF_NOT_FOUND" || code === "E_TOOL_NOT_FOUND" || code === "E_TOOL_UNKNOWN"
+            ? 404
+            : code === "E_SEQ_GAP" || code === "E_STORE_FAULT"
+              ? 503
+              : 500;
+    const retryable = result.retryable === true || code === "E_SEQ_GAP" || code === "E_STORE_FAULT";
+    return reply.code(status).send({ ok: false, code, message: result.message ?? "", ...(retryable ? { retryable: true } : {}) });
   }
   if (deps.whispers) await deps.whispers.deliver(roomId, viewer);
   return { ok: true, facts: result.facts, applied: result.applied, day: result.day, phase: result.phase };

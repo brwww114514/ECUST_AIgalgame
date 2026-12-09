@@ -143,12 +143,19 @@ export default function ChatPanel({
   /** "更多"动作面板：把场景类按钮收起来，保持底栏清爽 */
   const [moreOpen, setMoreOpen] = useState(false);
   const [toasts, setToasts] = useState<{ id: number; text: string }[]>([]);
+  /** toast 淡出定时器：卸载时统一清理，避免 setState-after-unmount */
+  const toastTimersRef = useRef<number[]>([]);
   const prevStateRef = useRef<WorldState | null>(null);
   const prevRoomRef = useRef<string>("");
 
   const playerId = state?.room.members.find((m) => m.role === "player")?.actorId ?? "";
   const npcs: NearbyNpc[] = state && playerId ? nearbyNpcs(state, playerId) : [];
   const npcOpen = npcOpenId ? (npcs.find((n) => n.id === npcOpenId) ?? null) : null;
+
+  useEffect(() => () => {
+    for (const id of toastTimersRef.current) window.clearTimeout(id);
+    toastTimersRef.current = [];
+  }, []);
 
   const say = (text: string, target?: { id: string; name: string } | null) => {
     onQuickSend?.(text, target ?? null);
@@ -164,7 +171,7 @@ export default function ChatPanel({
       if (res.facts?.length) {
         const batch = res.facts.slice(0, 3).map((text, i) => ({ id: Date.now() + i, text }));
         setToasts((cur) => [...cur, ...batch].slice(-4));
-        window.setTimeout(() => setToasts((cur) => cur.filter((x) => !batch.some((b) => b.id === x.id))), 3600);
+        toastTimersRef.current.push(window.setTimeout(() => setToasts((cur) => cur.filter((x) => !batch.some((b) => b.id === x.id))), 3600));
       }
     } catch (e) {
       setSpeakErr(e instanceof Error ? e.message : "社交操作失败");
@@ -218,7 +225,7 @@ export default function ChatPanel({
     if (out.length > 0) {
       const batch = out.slice(0, 4).map((text, i) => ({ id: Date.now() + i, text }));
       setToasts((cur) => [...cur, ...batch].slice(-4));
-      window.setTimeout(() => setToasts((cur) => cur.filter((x) => !batch.some((b) => b.id === x.id))), 3200);
+      toastTimersRef.current.push(window.setTimeout(() => setToasts((cur) => cur.filter((x) => !batch.some((b) => b.id === x.id))), 3200));
     }
   }, [state, playerId]);
 
@@ -595,7 +602,8 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
       const index = candidateKeyIndex(
         { key: e.key, repeat: e.repeat, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey },
         {
-          overlayOpen,
+          // 局内面板（背包/NPC/日志/更多）打开时数字键不能穿透成候选快选（#166 P2-7）
+          overlayOpen: overlayOpen || invOpen || npcOpenId !== null || questOpen || moreOpen,
           busy: busyRef.current,
           ready: Boolean(state),
           count: candidates.length,
@@ -623,7 +631,7 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [candidates, state, overlayOpen, talking, talkingName, onPick]);
+  }, [candidates, state, overlayOpen, invOpen, npcOpenId, questOpen, moreOpen, talking, talkingName, onPick]);
 
   return (
     <div className="world-page">
@@ -960,7 +968,7 @@ const stats = (Object.values(panels ?? {})[0] ?? []).slice(0, 4);
                 {(sceneLocId === "loc_canteen" || sceneLocId === "loc_library") && (
                   <button type="button" className="px-more-item" onClick={() => { say("看看小店"); setMoreOpen(false); }} disabled={busy}>买东西</button>
                 )}
-                {(sceneLocId === "loc_canteen" || sceneLocId === "loc_library" || sceneLocId === "loc_union") && (
+                {(sceneLocId === "loc_canteen" || sceneLocId === "loc_library") && (
                   <button type="button" className="px-more-item" onClick={() => { say(sceneLocId === "loc_library" ? "整理书架" : "帮忙跑腿"); setMoreOpen(false); }} disabled={busy}>兼职</button>
                 )}
                 {(sceneLocId === "loc_library" || sceneLocId.startsWith("loc_teaching") || sceneLocId === "loc_lab_25") && (

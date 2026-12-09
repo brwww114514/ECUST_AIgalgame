@@ -53,6 +53,14 @@ describe("stepMove（步进）", () => {
     expect(r.pos.y).toBeGreaterThan(100);
   });
 
+  it("不可达点：两轴都被挡时返回 stalled（组件可放弃目标）", () => {
+    const blocked = () => true;
+    const r = stepMove({ pos: { x: 100, y: 100 }, target: { x: 300, y: 300 }, dir: { x: 0, y: 0 }, speed: 300, dt: 0.05, bounds, blocked });
+    expect(r.moving).toBe(false);
+    expect(r.arrived).toBe(false);
+    expect(r.stalled).toBe(true);
+  });
+
   it("边界夹取", () => {
     const r = stepMove({ pos: { x: 45, y: 45 }, target: null, dir: { x: -1, y: -1 }, speed: 300, dt: 0.05, bounds });
     expect(r.pos.x).toBe(40);

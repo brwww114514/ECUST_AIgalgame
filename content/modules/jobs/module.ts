@@ -21,7 +21,6 @@ interface Job {
 const JOBS: Job[] = [
   { id: "deliver", locId: "loc_canteen", keywords: /跑腿|搬货|帮忙/, name: "帮金老板搬货", money: 15, stamina: -15, focus: -5 },
   { id: "shelve", locId: "loc_library", keywords: /整理|书架|勤工|打工/, name: "帮图书馆整理书架", money: 12, stamina: -10, focus: -8 },
-  { id: "union", locId: "loc_union", keywords: /跑腿|兼职|打工/, name: "帮学生会跑腿", money: 10, stamina: -8, focus: -4 },
 ];
 
 function jobHere(ctx: ModuleContext): Job[] {

@@ -139,7 +139,8 @@ export class SocialService {
       seq: 0,
       ts: Date.now(),
       actorId: "system",
-      type: "tick",
+      // 按钮动作不是地图 tick：用端点自身的 cause 类型，避免污染事件来源语义
+      type: "social",
       payload: {},
     };
   }

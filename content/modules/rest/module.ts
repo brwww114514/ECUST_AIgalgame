@@ -7,7 +7,9 @@
 import type { Module, ModuleOutcome, Proposal } from "../../../packages/shared/src/contract/types.ts";
 
 const BY = "mod.rest";
-const RECOVER = { stamina: 60, focus: 40, hunger: 20 } as const;
+// 单属性单回合上限是 25（packages/engine/src/arbiter.ts maxDeltaPerTurn）；超过会被引擎静默 clamp，
+// 所以这里直接按上限给，并在 docs/03 §5.2.15 写明实际恢复量。
+const RECOVER = { stamina: 25, focus: 25, hunger: 20 } as const;
 
 const restModule: Module = {
   init() {},

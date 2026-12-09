@@ -51,6 +51,8 @@ export interface StepResult {
   moving: boolean;
   /** 本次移动后是否到达点击目标（键盘移动恒为 false） */
   arrived: boolean;
+  /** 有目标但两轴都被挡住、没能位移（组件可连续计数后放弃目标） */
+  stalled: boolean;
   /** 归一化后的实际移动方向；(0,0) 表示没动 */
   dir: Point;
 }
@@ -71,13 +73,13 @@ export function stepMove(opts: StepOptions): StepResult {
     const dy = opts.target.y - opts.pos.y;
     const dist = Math.hypot(dx, dy);
     if (dist <= (opts.stopDistance ?? 8)) {
-      return { pos: opts.pos, moving: false, arrived: true, dir: { x: 0, y: 0 } };
+      return { pos: opts.pos, moving: false, arrived: true, stalled: false, dir: { x: 0, y: 0 } };
     }
     unit = { x: dx / dist, y: dy / dist };
   }
 
   if (unit.x === 0 && unit.y === 0) {
-    return { pos: opts.pos, moving: false, arrived: false, dir: { x: 0, y: 0 } };
+    return { pos: opts.pos, moving: false, arrived: false, stalled: false, dir: { x: 0, y: 0 } };
   }
 
   const step = opts.speed * Math.max(0, Math.min(opts.dt, 0.05));
@@ -93,6 +95,7 @@ export function stepMove(opts: StepOptions): StepResult {
     pos: { x: nx, y: ny },
     moving: moved,
     arrived: false,
+    stalled: !moved && Boolean(opts.target),
     dir: moved ? unit : { x: 0, y: 0 },
   };
 }

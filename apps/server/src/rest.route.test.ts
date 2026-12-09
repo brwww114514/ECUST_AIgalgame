@@ -46,6 +46,14 @@ describe("睡觉端点（3.13.0）", () => {
     expect(res.json()).toMatchObject({ ok: true, facts: ["你睡了一觉"], applied: 3, day: 2, phase: "morning" });
   });
 
+  it("E_SEQ_GAP → 503 且 retryable（与 social 对齐）", async () => {
+    const { deps, sleep } = await setup();
+    deps.rest!.sleep = async () => ({ ok: false, facts: [], applied: 0, code: "E_SEQ_GAP", message: "seq gap" });
+    const res = await sleep();
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toMatchObject({ ok: false, code: "E_SEQ_GAP", retryable: true });
+  });
+
   it("不在宿舍/时段不对 → 409 E_PRECONDITION（真实 RestService 校验）", async () => {
     const { sleep } = await setup();
     const res = await sleep();

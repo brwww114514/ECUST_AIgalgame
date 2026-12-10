@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyDetail,
   applyHint,
   beatCode,
   beatDetail,
@@ -7,6 +8,7 @@ import {
   gateCheckLabel,
   gateDisabledText,
   gateReasonText,
+  isApplySuccess,
   shortHash,
 } from "./story-format.ts";
 import { storyGateApplyPath, storyGatePath, storyPath } from "./story-api.ts";
@@ -18,6 +20,20 @@ describe("剧情调试提示（固定格式）", () => {
   it("b4_rumor → 进入 b4 成功 / 进入 b4 失败", () => {
     expect(applyHint("b4_rumor", true)).toBe("进入 b4 成功");
     expect(applyHint("b4_rumor", false)).toBe("进入 b4 失败");
+  });
+
+  it("applied=true 与 already 都算成功，其他 reason 仍是失败", () => {
+    expect(isApplySuccess({ applied: true })).toBe(true);
+    expect(isApplySuccess({ applied: false, reason: "already" })).toBe(true);
+    expect(isApplySuccess({ applied: false, reason: "hold" })).toBe(false);
+    expect(isApplySuccess({ applied: false })).toBe(false);
+    expect(isApplySuccess({ applied: false, reason: "schema" })).toBe(false);
+  });
+
+  it("already 的小字是“已写入，无需重复”；真写入不补小字", () => {
+    expect(applyDetail({ applied: false, reason: "already" })).toBe("已写入，无需重复");
+    expect(applyDetail({ applied: true })).toBeUndefined();
+    expect(applyDetail({ applied: false, reason: "schema" })).toContain("格式异常");
   });
 
   it("beatCode 只取节点前缀；空值有兜底", () => {

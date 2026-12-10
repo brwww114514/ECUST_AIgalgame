@@ -18,6 +18,21 @@ export function applyHint(gateId: string | null | undefined, applied: boolean): 
   return `进入 ${beatCode(gateId)} ${applied ? "成功" : "失败"}`;
 }
 
+/**
+ * apply 是否算成功：真正写入，或门已经开过（already）。
+ * already 是幂等的成功结果，不能当失败展示。
+ */
+export function isApplySuccess(res: Pick<StoryGateResult, "applied" | "reason">): boolean {
+  return res.applied === true || res.reason === "already";
+}
+
+/** apply 结果的补充小字：成功写入不补；already 说明幂等；其余给失败原因 */
+export function applyDetail(res: Pick<StoryGateResult, "applied" | "reason">): string | undefined {
+  if (res.applied === true) return undefined;
+  if (res.reason === "already") return "已写入，无需重复";
+  return gateReasonText(res.reason);
+}
+
 export function gateCheckLabel(res: StoryGateResult): string {
   if (!res.ok) return "检查失败（判定服务异常）";
   if (!res.eligible) return "当前不满足推进条件";

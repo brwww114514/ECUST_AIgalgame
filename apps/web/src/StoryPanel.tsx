@@ -16,12 +16,14 @@ import {
   type StoryView,
 } from "./story-api.ts";
 import {
+  applyDetail,
   applyHint,
   beatDetail,
   blockerText,
   gateCheckLabel,
   gateDisabledText,
   gateReasonText,
+  isApplySuccess,
   shortHash,
 } from "./story-format.ts";
 
@@ -112,11 +114,11 @@ export default function StoryPanel({ roomId, onClose }: Props) {
     try {
       const res = await applyStoryGate(roomId);
       if (seq !== seqRef.current) return;
-      const applied = res.applied === true;
+      const success = isApplySuccess(res);
       setHint({
-        text: applyHint(gateId, applied),
-        ok: applied,
-        ...(applied ? {} : { reason: gateReasonText(res.reason) }),
+        text: applyHint(gateId, success),
+        ok: success,
+        reason: applyDetail(res),
       });
       // 成功时 story_gate_b4 已落库；刷新一次让状态行同步（失败也刷新，避免展示过期状态）。
       const next = await fetchStoryView(roomId).catch(() => null);

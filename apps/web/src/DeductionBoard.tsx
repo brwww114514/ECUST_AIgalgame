@@ -128,12 +128,12 @@ export default function DeductionBoard({ snapshot, busy, lastFacts, onAction, on
               推导线索
             </button>
             <button type="button" className="btn ghost" disabled={busy} onClick={() => onAction({ action: "board" })}>
-              刷新
+              刷新 / 查阅此处
             </button>
           </section>
 
           <section>
-            <h4>提交指控</h4>
+            <h4>案卷问题</h4>
             {snapshot.questions.map((q) => (
               <div key={q.id} className="deduction-question-block">
                 <p className="deduction-question">{q.text}</p>
@@ -145,7 +145,7 @@ export default function DeductionBoard({ snapshot, busy, lastFacts, onAction, on
                       className="candidate-chip"
                       disabled={busy || solved.includes(q.id)}
                       onClick={() => onAction({ action: "accuse", question: q.id, answer: c.id })}
-                      title={`指控：${c.label}`}
+                      title={`提交：${c.label}`}
                     >
                       {c.label}
                     </button>

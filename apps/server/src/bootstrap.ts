@@ -74,6 +74,8 @@ import { guardLlm, loadProtectedKeys, protectedKeysProvider } from "./proposal-g
 import { installDeductionAudit } from "./deduction.audit.ts";
 import type { AppDeps } from "./routes.ts";
 import { StoryGateService } from "./story-gate.ts";
+import { episode } from "../../../content/modules/story/episode-data.ts";
+import { episodeWorldInfo, startEpisode } from "../../../content/modules/story/episode.ts";
 import { isStoreFault } from "./store-fault.ts";
 import { prepareDurableDirectory } from "../../../packages/engine/src/store-write.ts";
 import { scanRoomJobs } from "./room-jobs.ts";
@@ -544,7 +546,7 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     modes: conversationModes,
     policy: conversationPolicy,
     scene: new SceneManager(conversationScene, now),
-    npc: new NpcAgent({ llm: guardedLlm, modes: conversationModes, policy: conversationPolicy, ...(worldInfoFor ? { worldInfo: worldInfoFor } : {}) }),
+    npc: new NpcAgent({ llm: guardedLlm, modes: conversationModes, policy: conversationPolicy, worldInfo: (state, npcId, input) => episodeWorldInfo(state, npcId) ?? worldInfoFor?.(state, npcId, input) ?? { entries: [] } }),
     audit: conversationAudit,
     budget: talkBudget,
     // #153 复审 P1：行动点必须在默认路径（v2 会话）上也生效
@@ -790,7 +792,7 @@ publicOrigin: cfg.publicOrigin,
     },
     canonizeJudge: hasCanonize(cfg) ? "llm" : "deny_all",
     version: CONTRACT_VERSION,
-    async createRoom(_mode, userId) {
+    async createRoom(mode, userId, scenarioId) {
       const roomId = `room_${now().toString(36)}${Math.floor(Math.random() * 1e3).toString(36)}`;
       // actorId 是服务端签发的房间内角色 id：客户端不得猜，建房返回值 + 存档以它为准。
       // 旧房间里的 plr_self 保持不动（兼容已有存档），新房间一律 plr_<8hex>。
@@ -877,6 +879,7 @@ publicOrigin: cfg.publicOrigin,
         ...canon.npcs.filter((n) => (n.locId ?? startLoc) === startLoc).map((n) => n.id),
       ];
       ops.push({ op: "scene.set", args: { locId: startLoc, presentIds: startPresent }, reason: "开场" });
+      if (mode === "solo" && scenarioId === episode.scenarioId) ops.push(...startEpisode(actorId));
 
       // 「陌生人」的第一手记忆：每个 NPC 都不认识这个新来的玩家。
       // 提示词（S7/S8）只吃 NPC 记忆，这是在不改引擎的前提下让模型知道

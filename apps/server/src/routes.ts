@@ -55,7 +55,7 @@ export interface AppDeps {
   learnNpcNames?(roomId: string, npcIds: string[]): Promise<void>;
   /** 读取账号维度的私忆档案（GET /api/v1/me）；记忆是日志投影，这里只读 */
   memory: Memory & { all(roomId: string): MemoryRecord[]; get?(memoryId: string): MemoryRecord | undefined };
-  createRoom(mode: "solo" | "coop", userId?: string): Promise<{ roomId: string; actorId: string }>;
+  createRoom(mode: "solo" | "coop", userId?: string, scenarioId?: string): Promise<{ roomId: string; actorId: string }>;
   /** 开发期账号：没有登录态时用 GALGAME_DEV_USER 兜底（上线接登录中间件后删掉） */
   devUser?: string;
   /** 审核器种类：llm = 真模型审核；deny_all = 未配置（fail-closed，永不发布世界层） */
@@ -465,7 +465,8 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     if (deps.auth?.required && !userId) {
       return reply.code(401).send({ ok: false, code: "E_UNAUTHORIZED", message: "请先登录" });
     }
-    const room = await deps.createRoom(body.mode === "coop" ? "coop" : "solo", userId);
+    const scenarioId = typeof body.scenarioId === "string" && body.scenarioId.trim() ? body.scenarioId.trim().slice(0, 64) : "default";
+    const room = await deps.createRoom(body.mode === "coop" ? "coop" : "solo", userId, scenarioId);
     // 新房间已经落盘，丢掉存在性缓存（issue #78）：紧接着的 /state /turns 必须能看到它，
     // 否则缓存会把刚建的房间当不存在而回 404。
     roomExists.invalidate();
@@ -473,7 +474,6 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     // 登记失败不回滚房间——房间本体是权威的，索引只是"我玩过哪些"的投影。
     if (userId && deps.saves) {
       const ts = Date.now();
-      const scenarioId = typeof body.scenarioId === "string" && body.scenarioId.trim() ? body.scenarioId.trim().slice(0, 64) : "default";
       // Store 契约没有 seq()（FileStore 的快捷方式是内部实现）：用事件尾序号登记游标
       const seeded = await deps.store.events(room.roomId, 0, 500).catch(() => []);
       try {

@@ -1,3 +1,4 @@
+import { episodeAction, hasEpisode } from "../../../content/modules/story/episode.ts";
 /**
  * 推理板服务端动作（3.9.0）：board / link / accuse。
  *
@@ -206,8 +207,10 @@ export class DeductionService {
     const state = await this.deps.store.snapshot(roomId);
     const playerId = viewer ?? playerIdOf(state);
     const ctx = this.context(roomId, playerId, state);
+    const player = state.entities[playerId];
+    const shortEpisode = player !== undefined && hasEpisode(player);
     // A5：已结案/已推结论从运行时投影读，通过工具参数交给模块（模块不直接读文件）
-    const projection = this.projection ? await this.projection.load(roomId, playerId) : undefined;
+    const projection = this.projection && !shortEpisode ? await this.projection.load(roomId, playerId) : undefined;
     const callArgs = {
       ...(args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : {}),
       viaEndpoint: true,
@@ -217,7 +220,9 @@ export class DeductionService {
       migrateLegacy: true,
     };
 
-    const out = await this.deps.modules.callTool(`deduction.${action}`, callArgs, ctx);
+    const out = shortEpisode
+      ? episodeAction(state, player, action, args)
+      : await this.deps.modules.callTool(`deduction.${action}`, callArgs, ctx);
     if (!out.ok) {
       return {
         ok: false,
@@ -265,7 +270,7 @@ export class DeductionService {
     const warning = await this.persistProjection(roomId, playerId, projection, out.data);
     // #166 review P1：只有真正 apply 成功后才写"已提交"标记；恢复时只认这个标记，
     // 避免判定通过但写入失败的指控在下次打开看板时被错误恢复成已结案。
-    if (action === "accuse") await this.markCommitted(roomId, playerId, out.data);
+    if (action === "accuse" && !shortEpisode) await this.markCommitted(roomId, playerId, out.data);
 
     const after = await this.deps.store.snapshot(roomId);
     const board = after.entities[playerId]?.attrs["deduction_board"];

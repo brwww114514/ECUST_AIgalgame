@@ -159,7 +159,7 @@ export const MemoryWriteArgsSchema = z
       .enum(["short", "long", "permanent"])
       .optional()
       .describe("分档；turn 只允许 short/long，permanent 只由 canonize 产生"),
-    sourceRefs: z.array(IdSchema).max(8).optional().describe("永久层来源（已提交 evt_* / canon id）"),
+    sourceRefs: z.array(IdSchema).max(8).optional().describe("来源引用：私忆可选（evt_/canon_/fact_/lore_/mem_/msg_）；永久层必填（已提交 evt_* 等，不含 msg_）"),
     contentHash: z.string().max(64).optional().describe("永久层幂等键"),
     status: z
       .enum(["current", "historical", "tombstoned"])

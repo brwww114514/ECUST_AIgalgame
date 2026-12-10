@@ -215,6 +215,44 @@ describe("Arbiter · 时钟与记忆", () => {
     const proxy = await arbiter.apply(ROOM, [{ op: "memory.write", args: { ownerId: NPC, content: "他好像知道我昨晚在图书馆", tags: ["密谋"] } }], director);
     expect(proxy.events[0]?.type).toBe("memory.written");
   });
+
+  it("私忆 memory.written 保留合法 sourceRefs", async () => {
+    const { arbiter } = setup();
+    const director = { ...cause("evt_dlg_src", "system"), type: "dialogue.step" as const };
+    const res = await arbiter.apply(ROOM, [{
+      op: "memory.write",
+      args: {
+        ownerId: NPC,
+        content: "那晚在图书馆看见的事",
+        sourceRefs: ["evt_seed_1", "mem_abc123"],
+      },
+    }], director);
+    expect(res.ok).toBe(true);
+    expect(res.events[0]?.type).toBe("memory.written");
+    expect(res.events[0]?.payload).toMatchObject({ sourceRefs: ["evt_seed_1", "mem_abc123"] });
+  });
+
+  it("私忆允许 gossip 的 msg_ 来源", async () => {
+    const { arbiter } = setup();
+    const director = { ...cause("evt_dlg_src2", "system"), type: "dialogue.step" as const };
+    const res = await arbiter.apply(ROOM, [{
+      op: "memory.write",
+      args: { ownerId: NPC, content: "收到白晓通的消息：复印件的事先别声张", tags: ["八卦"], sourceRefs: ["msg_abc123"] },
+    }], director);
+    expect(res.ok).toBe(true);
+    expect(res.events[0]?.payload).toMatchObject({ sourceRefs: ["msg_abc123"] });
+  });
+
+  it("私忆 sourceRefs 非法时整条拒绝（E_MEMORY_TAINT）", async () => {
+    const { arbiter } = setup();
+    const director = { ...cause("evt_dlg_bad", "system"), type: "dialogue.step" as const };
+    const res = await arbiter.apply(ROOM, [{
+      op: "memory.write",
+      args: { ownerId: NPC, content: "来源不明的记忆", sourceRefs: ["bad_ref"] },
+    }], director);
+    expect(res.ok).toBe(false);
+    expect(res.rejected[0]?.code).toBe("E_MEMORY_TAINT");
+  });
 });
 
 describe("Arbiter · 原子性与幂等", () => {

@@ -327,6 +327,8 @@ export function validateOp(
         }
         if (!contentHash) return { fail: fail("E_SCHEMA_INVALID", "permanent 必须带 contentHash（幂等键）") };
         if (sourceRefs.length === 0) return { fail: fail("E_MEMORY_TAINT", "世界记忆必须带 sourceRefs（来源可追溯）") };
+        // permanent 只认已提交事件/内容 id；私忆还允许 msg_（gossip 的 source.id 是消息 id），
+        // 两条通道的来源集合不同，不能共用一个白名单。
         const badRef = sourceRefs.find((r) => !/^(evt_|canon_|fact_|lore_|mem_)/.test(r));
         if (badRef) return { fail: fail("E_MEMORY_TAINT", `来源 ${badRef} 不是已提交的事件/内容 id`) };
         const memoryId = `mem_${contentHash.slice(0, 12)}`;
@@ -375,6 +377,10 @@ export function validateOp(
         if (old.status === "tombstoned") return { fail: fail("E_MEMORY_IMMUTABLE", `记忆 ${target} 已撤回`) };
         return { event: { type: "memory.tombstoned", payload: { memoryId: target, supersedes: target, userId, reason: content, at } } };
       }
+      // 私忆可带来源引用（gossip 的 msg_*、事件/内容 id），但同样必须可追溯：
+      // 不合法就整批拒绝，不能把一条"看起来有来源"的记忆静默落库。
+      const badPrivateRef = sourceRefs.find((r) => !/^(evt_|canon_|fact_|lore_|mem_|msg_)/.test(r));
+      if (badPrivateRef) return { fail: fail("E_MEMORY_TAINT", `来源 ${badPrivateRef} 不是已提交的事件/内容/消息 id`) };
       return {
         event: {
           type: "memory.written",
@@ -384,6 +390,7 @@ export function validateOp(
             ...(userId ? { userId } : {}),
             ...(isStr(a.worldId) ? { worldId: a.worldId } : {}),
             ...(aboutUserIds.length > 0 ? { aboutUserIds } : {}),
+            ...(sourceRefs.length > 0 ? { sourceRefs } : {}),
           },
         },
       };

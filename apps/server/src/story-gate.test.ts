@@ -10,6 +10,7 @@ import { buildStoryGateContext } from "./story-gate.context.ts";
 import { contextHashOf, hardGateOf } from "./story-gate.policy.ts";
 import {
   DEFAULT_JEV_MODEL,
+  JevCallError,
   evaluateGatePolicy,
   JEV_ENDPOINT,
   OpenRouterDecisionsClient,
@@ -168,6 +169,33 @@ describe("story gate · 服务层（shadow）", () => {
 
     const bad = parseGateAnswers(answerSet({ bad_faith: { type: "noul", noul: 0.8 } }));
     expect(evaluateGatePolicy(bad, [BAI]).blockers).toContain("bad_faith");
+  });
+
+  it("score 兼容 1.14 连续期望值，仍拒绝越界/非有限值", () => {
+    const continuous = parseGateAnswers(
+      answerSet({
+        rapport_bai: { type: "score", score: 0.53, confidence: 0.2, probabilities: { "0": 0.54, "1": 0.39, "2": 0.07 } },
+        rapport_ma: { type: "score", score: 0.19, confidence: 0.2, probabilities: { "0": 0.81, "1": 0.18, "2": 0.01 } },
+      }),
+    );
+    expect(continuous.rapportBai.score).toBe(0.53);
+    expect(continuous.rapportMa.score).toBe(0.19);
+
+    // 1.13 的整数档继续可用
+    const legacy = parseGateAnswers(
+      answerSet({ rapport_bai: { type: "score", score: 2, confidence: 0.8, probabilities: { "0": 0.05, "1": 0.2, "2": 0.75 } } }),
+    );
+    expect(legacy.rapportBai.score).toBe(2);
+
+    for (const score of [2.1, -0.1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        parseGateAnswers(
+          answerSet({
+            rapport_bai: { type: "score", score, confidence: 0.5, probabilities: { "0": 0.2, "1": 0.3, "2": 0.5 } },
+          }),
+        ),
+      ).toThrow(JevCallError);
+    }
   });
 
   it("timeout / schema 失败：ok=false、decision=hold，不抛异常", async () => {

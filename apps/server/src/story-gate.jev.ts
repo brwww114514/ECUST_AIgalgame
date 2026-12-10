@@ -160,8 +160,9 @@ export function parseGateAnswers(raw: unknown): GateAnswers {
     ["rapport_bai", rapportBai],
     ["rapport_ma", rapportMa],
   ] as const) {
-    if (!Number.isInteger(answer.score) || answer.score < 0 || answer.score > 2) {
-      throw new JevCallError("schema", `${name} 分数必须是 0..2 的整数`);
+    // 1.13 是 0/1/2 整数档；1.14 返回 0..2 的期望值（连续小数），两种都接受。
+    if (!Number.isFinite(answer.score) || answer.score < 0 || answer.score > 2) {
+      throw new JevCallError("schema", `${name} 分数必须是 0..2 的有限数`);
     }
   }
 
@@ -187,6 +188,7 @@ export function evaluateGatePolicy(answers: GateAnswers, presentTargets: readonl
   const blockers: string[] = [];
   if (signals.choice !== "advance") blockers.push("model_hold");
   if (signals.confidence < 0.7) blockers.push("confidence_below_minimum");
+  // 1.13 的 rapport 是整数档，1.14 是 0..2 期望值；沿用 >=1 作为 band 边界（1 = 至少进入"有理由交流"档）。
   const positive =
     (presentTargets.includes("npc_bai") && (signals.gaveRealLead >= 0.55 || signals.rapportBai >= 1)) ||
     (presentTargets.includes("npc_ma") && (signals.helpedMa >= 0.55 || signals.rapportMa >= 1));

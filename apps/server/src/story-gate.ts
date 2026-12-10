@@ -17,12 +17,11 @@ import type {
 import type { ErrorCode } from "../../../packages/shared/src/contract/errors.ts";
 import {
   buildStoryGateContext,
-  contextHashOf,
-  hardGateOf,
   type GateContextBundle,
   type MemorySource,
   type StoryGateStore,
 } from "./story-gate.context.ts";
+import { contextHashOf, hardGateOf } from "./story-gate.policy.ts";
 import {
   DEFAULT_JEV_MODEL,
   GATE_QUESTIONS,
@@ -154,10 +153,11 @@ export class StoryGateService implements StoryGate {
     const entity = playerId ? fresh.entities[playerId] : undefined;
     if (playerId && entity?.attrs.story_gate_b4 === true) return { ...base, applied: false, reason: "already" };
     const step = typeof entity?.attrs.story_step === "string" ? entity.attrs.story_step : "";
+    const locOk = !bundle.b4Where || fresh.room.scene.locId === bundle.b4Where;
     const targetOk = bundle.targetIds.some(
       (id) => fresh.room.scene.presentIds.includes(id) && fresh.entities[id]?.attrs.knows_name === true,
     );
-    if (!playerId || !entity || step !== bundle.b4Id || !targetOk) {
+    if (!playerId || !entity || step !== bundle.b4Id || !locOk || !targetOk) {
       return { ...base, ok: false, applied: false, reason: "stale", latencyMs: latency() };
     }
     const seq = this.store.load ? await this.store.load(roomId) : (this.store.seq?.(roomId) ?? 0);

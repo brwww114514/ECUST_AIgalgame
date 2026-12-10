@@ -3,7 +3,6 @@
  * 读快照 / 最近事件（按 seq 切片，不读全量）/ 记忆投影 / content，
  * 组装一份脱敏上下文。**只读**：不调用 Arbiter、不写状态。
  */
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -115,6 +114,8 @@ export interface GateContextBundle {
   context: GateContext;
   step: string;
   b4Id: string;
+  /** b4 的 where（arc 里可能为空）：非空时 apply 必须在该地点。 */
+  b4Where?: string;
   targetIds: string[];
   /** 在场且 knows_name=true 的目标（至少一个才过硬门槛）。 */
   presentTargets: string[];
@@ -167,7 +168,7 @@ function pickBeat(content: GateContent) {
     .slice(0, b4Index)
     .filter((beat) => (beat.brief ?? "").length > 0)
     .map((beat) => ({ id: beat.id, brief: beat.brief! }));
-  return { b4, previous, targetIds: targetsOf(b4) };
+  return { b4, b4Where: b4.where, previous, targetIds: targetsOf(b4) };
 }
 
 function sceneOf(state: WorldState, content: GateContent) {
@@ -258,7 +259,7 @@ export async function buildStoryGateContext(
 ): Promise<GateContextBundle> {
   const content = await loadGateContent(deps.contentDir ?? path.join(process.cwd(), DEFAULT_CONTENT_DIR));
   const state = await deps.store.snapshot(roomId);
-  const { b4, previous, targetIds } = pickBeat(content);
+  const { b4, b4Where, previous, targetIds } = pickBeat(content);
   const player = findPlayer(state);
   const scene = sceneOf(state, content);
   const step = stringAttr(player, "story_step");
@@ -285,16 +286,5 @@ export async function buildStoryGateContext(
   const presentTargets = targetIds.filter(
     (id) => scene.presentIds.includes(id) && state.entities[id]?.attrs.knows_name === true,
   );
-  return { context, step, b4Id: b4.id, targetIds, presentTargets };
-}
-
-/** 硬门槛：不看模型，先确认「当前就是 b4」且「至少一个目标在场且已认识」。 */
-export function hardGateOf(bundle: GateContextBundle): string | undefined {
-  if (bundle.step !== bundle.b4Id) return "story_step";
-  if (bundle.presentTargets.length === 0) return "eligible_npc";
-  return undefined;
-}
-
-export function contextHashOf(context: GateContext): string {
-  return createHash("sha256").update(JSON.stringify(context)).digest("hex");
+  return { context, step, b4Id: b4.id, b4Where, targetIds, presentTargets };
 }

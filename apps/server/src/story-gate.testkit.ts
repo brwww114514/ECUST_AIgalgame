@@ -35,6 +35,7 @@ export interface FixtureOptions {
   marks?: string;
   identity?: string;
   gateApplied?: boolean;
+  locId?: string;
 }
 
 export function fixture(overrides: FixtureOptions = {}) {
@@ -55,7 +56,7 @@ export function fixture(overrides: FixtureOptions = {}) {
     }),
     env(3, "entity.created", { entity: entity(BAI, "npc", "白晓通", { knows_name: baiKnown, guard: GUARD_MARKER, trust: 60 }) }),
     env(4, "entity.created", { entity: entity(MA, "npc", "马骁", { knows_name: maKnown, guard: GUARD_MARKER, trust: 50 }) }),
-    env(5, "scene.changed", { locId: "loc_library", presentIds: [PLR, BAI, MA] }),
+    env(5, "scene.changed", { locId: overrides.locId ?? "loc_library", presentIds: [PLR, BAI, MA] }),
     env(6, "turn.committed", { turnId: "turn_7", actorId: PLR, committedSeq: 6 }),
     memEvent(7, "mem_gate_1", BAI, "白晓通记得：玩家给了一条真线索", { tags: ["线索"], about: [PLR], salience: 4 }),
     memEvent(8, "mem_gate_secret", BAI, "SECRET_MEMORY_TEXT", { tags: ["秘密"], about: [PLR], salience: 5, visibility: "secret" }),

@@ -39,6 +39,7 @@ import type { TurnCommitEvidence } from "@galgame/engine";
 import { registerDebugRoutes } from "./debug.routes.ts";
 import type { DebugGate } from "./debug.ts";
 import type { GateArbiter, StoryGate } from "./story-gate.ts";
+import { buildStoryView, loadStoryArc } from "./story-view.ts";
 
 export interface AppDeps {
   store: Store;
@@ -108,6 +109,8 @@ export interface AppDeps {
   storyGate?: StoryGate;
   /** b4 影子门 apply 开关（GALGAME_STORY_GATE_APPLY=1 且影子门开启） */
   storyGateApply?: boolean;
+  /** 内容目录（剧情面板运行时读 content/story/arc.json 用）；缺省按进程 cwd 的 content */
+  contentDir?: string;
   /** 管理操作日志 */
   adminLog?: AdminLog;
   /** Cookie 写请求 CSRF 允许的 Origin（authRequired=1 时用） */
@@ -1015,6 +1018,27 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     // 只是口号——新建房间就能从 /state 看光所有 NPC（审阅 P0-1）。
     // plot 的 GM 字段（forbidReveal/leakPoints/goal…）不能随 /state 下发（PR #147 审阅 P0）
     return maskNamesDeep(projectStateForPlayer(access.state), unknownPlaceholders(access.state, deps.appearance));
+  });
+
+  /**
+   * 剧情面板的只读视图：当前节点说明来自 content/story/arc.json（运行时读取），
+   * 状态来自世界快照；不写状态、不调模型。gate 开关只影响前端按钮可用性。
+   */
+  app.get("/api/v1/rooms/:roomId/story", async (req, reply) => {
+    const { roomId } = req.params as { roomId: string };
+    if (!(await roomGate(roomId, reply))) return reply;
+    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+    if (!access) return reply;
+    deps.roomActivity?.touch(roomId);
+    const arc = await loadStoryArc(deps.contentDir);
+    const view = buildStoryView({
+      roomId,
+      arc,
+      state: access.state,
+      flags: { gate: deps.storyGate !== undefined, apply: deps.storyGateApply === true },
+    });
+    // 剧情说明是玩家可见文案，和 /state、/history 同一套认识口径：未认识的 NPC 只给占位名。
+    return maskNamesDeep(view, unknownPlaceholders(access.state, deps.appearance));
   });
 
   /**

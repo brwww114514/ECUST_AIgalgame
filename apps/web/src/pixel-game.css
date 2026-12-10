@@ -768,3 +768,40 @@
 /* 推理板：按问题分组的指控区 */
 .deduction-question-block { margin-bottom: 8px; }
 .deduction-question { margin: 2px 0 4px; color: var(--px-ink); line-height: 1.5; }
+
+/* ---------------------------------------------------------------- 剧情（悬浮面板，复用推理板外框） */
+.story-board { width: min(400px, 38vw); }
+.story-meta {
+  margin: 2px 0 6px; font-size: 13px; font-weight: 700; color: #9a4a12;
+}
+.story-status {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 3px;
+  line-height: 1.5; color: var(--px-ink);
+}
+.story-status li { word-break: break-word; }
+.story-status code { font-size: 12px; color: var(--px-ink-soft); }
+.story-brief {
+  margin: 2px 0 4px; padding: 6px 8px; line-height: 1.6;
+  background: #fffdf6; border: 1px solid var(--px-line-soft); border-radius: 2px;
+}
+.story-next { margin: 0; }
+.story-warn {
+  margin: 8px 0 0; padding: 6px 8px; line-height: 1.5;
+  background: #fff2cd; border: 1px dashed #c9974a; border-radius: 2px;
+  color: #7a4a12;
+}
+.story-good { color: #2f6f3f; font-weight: 700; }
+.story-bad { color: #a33a2a; font-weight: 700; }
+.story-hint {
+  margin-top: 10px; padding: 7px 9px;
+  display: flex; flex-direction: column; gap: 3px;
+  border: 2px solid var(--px-line); border-radius: 2px;
+  background: #fffdf6;
+}
+.story-hint strong { font-size: 14px; letter-spacing: 1px; }
+.story-hint.good { border-color: #2f6f3f; background: #eef7ec; }
+.story-hint.good strong { color: #2f6f3f; }
+.story-hint.bad { border-color: #a33a2a; background: #fdeeea; }
+.story-hint.bad strong { color: #a33a2a; }
+.story-hint .muted { line-height: 1.5; }

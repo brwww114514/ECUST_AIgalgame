@@ -758,6 +758,7 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     roomActivity,
     settings,
     registry,
+    contentDir,
     scenarios,
     appearance: appearanceById(scenarios),
     trustUserHeader: cfg.trustUserHeader,

@@ -228,6 +228,14 @@
       "display": { "label": "逆命表", "hidden": true }
     },
     {
+      "key": "story_gate_b4",
+      "type": "boolean",
+      "scope": ["plr"],
+      "default": false,
+      "visibility": "secret",
+      "display": { "label": "b4 软门", "hidden": true }
+    },
+    {
       "key": "access_backdoor",
       "type": "boolean",
       "scope": ["plr"],

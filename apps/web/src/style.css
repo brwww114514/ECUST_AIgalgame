@@ -534,7 +534,8 @@ dl { margin:0; } .row { display:flex; justify-content:space-between; font-size:1
 .log { cursor:pointer; }
 
 /* ---------------------------------------------------------------- 2D 世界（对话页主视图） */
-.world-page { flex:1; display:flex; flex-direction:column; min-height:0; min-width:0; }
+/* 左边地图占满剩余宽度与整列高度，右边是固定宽度的对话栏 */
+.world-page { flex:1; display:flex; flex-direction:row; min-height:0; min-width:0; }
 .world-shell { position:relative; flex:1; min-height:0; display:flex; align-items:center; justify-content:center; background:radial-gradient(ellipse at 50% 0%, #0d1220, #05070b 72%); overflow:hidden; }
 .world2d { position:relative; width:100%; height:100%; overflow:hidden; }
 .world2d-stage { position:absolute; left:50%; top:50%; transform-origin:center center; }
@@ -683,10 +684,11 @@ dl { margin:0; } .row { display:flex; justify-content:space-between; font-size:1
   border:1px solid #232838; border-radius:999px; padding:5px 14px; z-index:40;
 }
 
-/* 底部对话框 */
+/* 右侧对话栏：固定宽度、整列高度；只有消息列表内部滚动，输入区钉在栏底 */
 .dialog-dock {
-  flex:none; height:29vh; min-height:186px; display:flex; flex-direction:column;
-  background:#0a0d14f2; border-top:1px solid var(--line);
+  flex:none; width:clamp(380px, 32vw, 440px); height:100%; min-height:0;
+  display:flex; flex-direction:column;
+  background:#0a0d14f2; border-left:1px solid var(--line);
   backdrop-filter:blur(10px); z-index:60;
 }
 .dock-bar { display:flex; align-items:center; gap:10px; padding:7px 18px; border-bottom:1px solid #1b2030; }
@@ -695,9 +697,10 @@ dl { margin:0; } .row { display:flex; justify-content:space-between; font-size:1
 .dock-face img { width:100%; height:100%; object-fit:cover; display:block; }
 .card-face { width:26px; height:26px; border-radius:50%; object-fit:cover; vertical-align:-7px; margin-right:7px; border:1px solid #ffffff26; }
 .dock-bar .dock-fold { margin-left:auto; padding:2px 9px; }
-.dialog-dock .log { flex:1; overflow:auto; padding:8px 18px; }
+.dialog-dock .log { flex:1; min-height:0; overflow:auto; padding:8px 18px; }
 .dialog-dock .candidate-panel { padding:8px 18px 0; }
-.dialog-dock .composer { padding:6px 16px 8px; }
+.dialog-dock .composer { flex:none; padding:6px 16px 8px; }
+.dialog-dock .composer input { min-width:0; }
 .dialog-dock.talking .composer input { border-color:#3a4a6a; }
 
 /* ---------------------------------------------------------------- 校园大地图 */

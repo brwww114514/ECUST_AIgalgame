@@ -10,6 +10,7 @@ import { hudStats } from "./hud-stats.ts";
 import type { ViewPatch, WorldState } from "../../../packages/shared/src/contract/types.ts";
 import CampusMap from "./CampusMap.tsx";
 import CandidatePanel from "./CandidatePanel.tsx";
+import BubbleLine from "./BubbleLine.tsx";
 import InteriorMap from "./InteriorMap.tsx";
 import { speakLine, stopSpeaking, ttsOn, setTtsOn } from "./tts.ts";
 import DeductionBoard, { parseBoard } from "./DeductionBoard.tsx";
@@ -462,12 +463,12 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
     [roomId, boardBusy],
   );
 
-  // ---- 对话框与旁白分流 ----
-  // 正在逐字打的台词优先（v1/v2 共用 typing 通道）；否则取最后一条已提交的 NPC 台词。
+  // ---- 立绘的「正在说话」判定 ----
+  // 台词本身已经全部按气泡渲染进日志；liveSpeech/lastSpeech 只用来决定立绘什么时候出现。
   const liveSpeech = typing && typing.kind === "npc" ? typing : null;
   const lastSpeech = useMemo(() => {
-    // 只认「正在对话的这个人」说的话：台词前缀是「名字：」，对不上就不放进对话框，
-    // 免得和林静聊天时把白晓通的上一句塞进来。
+    // 只认「正在对话的这个人」说的话：台词前缀是「名字：」，对不上就不让立绘亮起来，
+    // 免得和林静聊天时把白晓通的上一句当成她在说话。
     for (let i = lines.length - 1; i >= 0; i -= 1) {
       const l = lines[i];
       if (!l || l.kind !== "npc") continue;
@@ -476,38 +477,29 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
     }
     return null;
   }, [lines, talkingName]);
-  /** 只有「正在和某人说话」时才把台词放进对话框；否则台词留在旁白流里 */
-  const speech = talking ? (liveSpeech ?? lastSpeech) : null;
   /**
-   * 对话框只在「正在说话」时出现：
+   * 立绘只在「正在说话」时出现：
    * - 打字中（liveSpeech）常显；
    * - 说完后停留 2.6 秒就收起，不常驻。
    */
-  const [boxVisible, setBoxVisible] = useState(false);
+  const [standeeVisible, setStandeeVisible] = useState(false);
   useEffect(() => {
     if (!talking) {
-      setBoxVisible(false);
+      setStandeeVisible(false);
       return;
     }
     if (liveSpeech) {
-      setBoxVisible(true);
+      setStandeeVisible(true);
       return;
     }
     if (!lastSpeech) {
-      setBoxVisible(false);
+      setStandeeVisible(false);
       return;
     }
-    setBoxVisible(true);
-    const timer = window.setTimeout(() => setBoxVisible(false), 2600);
+    setStandeeVisible(true);
+    const timer = window.setTimeout(() => setStandeeVisible(false), 2600);
     return () => window.clearTimeout(timer);
   }, [talking, Boolean(liveSpeech), lastSpeech?.id]);
-
-  /** 对话框里已经展示了这一行，就从日志里移除，避免同一句出现两次 */
-  const shownInBox = boxVisible && speech && speech === lastSpeech ? lastSpeech.id : null;
-  const logLines = useMemo(
-    () => (shownInBox === null ? lines : lines.filter((l) => l.id !== shownInBox)),
-    [lines, shownInBox],
-  );
 
   // 数字键 1–6 快选：只在对话页标签激活时挂载（切走 tab 即卸载，故「切页面」不靠这里判断）。
   // 已知两个全屏遮罩（地图 MapOverlay、局内调试面板 DebugPanel）不会卸载本组件，
@@ -616,11 +608,11 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
         </div>
 
         {lines.length === 0 && !typing && (
-          <div className="world-hint">WASD 走动 · 走近 NPC 点他说话 · 底部也能直接输入行动</div>
+          <div className="world-hint">WASD 走动 · 走近 NPC 点他说话 · 右侧也能直接输入行动</div>
         )}
 
         {/* 视觉小说式立绘：说话时从左侧滑入，站在对话框边上 */}
-        {talking && boxVisible && (
+        {talking && standeeVisible && (
           <div className="standee" key={talking.id}>
             <img
               src={`/portraits/${talking.id}.jpg`}
@@ -643,95 +635,89 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
         />
       )}
       {storyOpen && <StoryPanel roomId={roomId} onClose={() => setStoryOpen(false)} />}
-      <div className={`dialog-dock${talking ? " talking" : ""}${candidates.length > 0 ? " has-rail" : ""}`}>
+      <div className={`dialog-dock${talking ? " talking" : ""}`}>
         <div className="dock-main">
-        {talking && boxVisible && (
-          <div className="dialogue-box" role="group" aria-label={`与${talkingName || talking.name}的对话`}>
-            <div className="dialogue-name">{talkingName || talking.name}</div>
-            <p className="dialogue-text">
-              {speech?.text ?? "……"}
-              {liveSpeech && <span className="dialogue-caret" />}
-            </p>
-          </div>
-        )}
-
         <div className="dock-bar">
-          {talking ? (
-            <>
-              <span className="dock-face">
-                <img
-                  src={`/portraits/${talking.id}.jpg`}
-                  alt=""
-                  onError={(e) => {
-                    e.currentTarget.style.display = "none";
-                  }}
-                />
-              </span>
-              <strong>{talkingName || talking.name}</strong>
-              <span className="muted">正在对话</span>
-              <button type="button" className="btn ghost" onClick={() => setTalking(null)}>
-                结束对话
-              </button>
-            </>
-          ) : (
-            <span className="muted">自由行动</span>
-          )}
-          <button
-            type="button"
-            className="btn ghost dock-fold"
-            onClick={() => {
-              // 打开时自动拉一次最新快照：别的 tab/回合改了线索也能看到（目前没有推送通道，见 docs/13）
-              if (!boardOpen) void deductionAction({ action: "board" });
-              setBoardOpen((v) => !v);
-              setStoryOpen(false);
-            }}
-            aria-pressed={boardOpen}
-            title="打开推理板：看线索、推导、提交指控"
-          >
-            推理板
-          </button>
-          <button
-            type="button"
-            className="btn ghost dock-fold"
-            onClick={() => {
-              setBoardOpen(false);
-              setStoryOpen((v) => !v);
-            }}
-            aria-pressed={storyOpen}
-            title="打开剧情：看当前节点与说明、检查推进条件、手动推进（调试）"
-          >
-            剧情
-          </button>
-          <button
-            type="button"
-            className={`btn ghost dock-fold${tts ? " on" : ""}`}
-            onClick={() => {
-              const next = !tts;
-              setTts(next);
-              setTtsOn(next);
-              if (!next) stopSpeaking();
-            }}
-            title={tts ? "NPC 朗读：开（点一下静音）" : "NPC 朗读：关（点一下开启）"}
-            aria-pressed={tts}
-          >
-            {tts ? "朗读" : "静音"}
-          </button>
-          <button
-            type="button"
-            className="btn ghost dock-fold"
-            onClick={() => {
-              // 一键跳过：停止朗读队列 + 跳过打字动画 + 定位到最新剧情
-              stopSpeaking();
-              onSkipLog();
-            }}
-            title="跳过：停止朗读、跳过打字、跳到最新"
-            aria-label="跳过朗读与打字动画"
-          >
-            <svg width="15" height="12" viewBox="0 0 15 12" aria-hidden="true">
-              <path d="M1 1 L6.5 6 L1 11 Z" fill="currentColor" />
-              <path d="M8 1 L13.5 6 L8 11 Z" fill="currentColor" />
-            </svg>
-          </button>
+          <div className="dock-who">
+            {talking ? (
+              <>
+                <span className="dock-face">
+                  <img
+                    src={`/portraits/${talking.id}.jpg`}
+                    alt=""
+                    onError={(e) => {
+                      e.currentTarget.style.display = "none";
+                    }}
+                  />
+                </span>
+                <strong>{talkingName || talking.name}</strong>
+                <span className="muted">正在对话</span>
+                <button type="button" className="btn ghost" onClick={() => setTalking(null)}>
+                  结束对话
+                </button>
+              </>
+            ) : (
+              <span className="muted">自由行动</span>
+            )}
+          </div>
+          <div className="dock-tools">
+            <button
+              type="button"
+              className="btn ghost dock-fold"
+              onClick={() => {
+                // 打开时自动拉一次最新快照：别的 tab/回合改了线索也能看到（目前没有推送通道，见 docs/13）
+                if (!boardOpen) void deductionAction({ action: "board" });
+                setBoardOpen((v) => !v);
+                setStoryOpen(false);
+              }}
+              aria-pressed={boardOpen}
+              title="打开推理板：看线索、推导、提交指控"
+            >
+              推理板
+            </button>
+            <button
+              type="button"
+              className="btn ghost dock-fold"
+              onClick={() => {
+                setBoardOpen(false);
+                setStoryOpen((v) => !v);
+              }}
+              aria-pressed={storyOpen}
+              title="打开剧情：看当前节点与说明、检查推进条件、手动推进（调试）"
+            >
+              剧情
+            </button>
+            <button
+              type="button"
+              className={`btn ghost dock-fold${tts ? " on" : ""}`}
+              onClick={() => {
+                const next = !tts;
+                setTts(next);
+                setTtsOn(next);
+                if (!next) stopSpeaking();
+              }}
+              title={tts ? "NPC 朗读：开（点一下静音）" : "NPC 朗读：关（点一下开启）"}
+              aria-pressed={tts}
+            >
+              {tts ? "朗读" : "静音"}
+            </button>
+            <button
+              type="button"
+              className="btn ghost dock-fold"
+              onClick={() => {
+                // 一键跳过：停止朗读队列 + 跳过打字动画 + 定位到最新剧情
+                stopSpeaking();
+                onSkipLog();
+              }}
+              title="跳过：停止朗读、跳过打字、跳到最新"
+              aria-label="跳过朗读与打字动画"
+            >
+              <svg width="15" height="12" viewBox="0 0 15 12" aria-hidden="true">
+                <path d="M1 1 L6.5 6 L1 11 Z" fill="currentColor" />
+                <path d="M8 1 L13.5 6 L8 11 Z" fill="currentColor" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         <div
@@ -763,27 +749,27 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
               {loadingEarlier ? "正在加载更早…" : "加载更早"}
             </button>
           )}
-          {logLines.map((l) => (
-            <p key={l.id} className={`line ${l.kind}`}>
-              {l.text}
-            </p>
+          {lines.map((l) => (
+            <BubbleLine key={l.id} kind={l.kind} text={l.text} />
           ))}
           {pendingLines?.map((l, i) => (
-            <p key={`pending-${i}`} className={`line ${l.kind} pending`}>
-              {l.text}
-            </p>
+            <BubbleLine key={`pending-${i}`} kind={l.kind} text={l.text} pending />
           ))}
-          {typing && speech !== liveSpeech && (
-            <p className={`line ${typing.kind} typing`}>
-              {typing.text}
-              <span className="caret" />
-            </p>
-          )}
-          {busy && !typing && <p className="line system">…</p>}
-          {waitingForInterjection && (
-            <p className="line system interjection-wait">对方说完了，等你插话…</p>
-          )}
+          {typing && <BubbleLine key="typing" kind={typing.kind} text={typing.text} caret />}
+          {busy && !typing && <BubbleLine kind="system" text="…" />}
+          {waitingForInterjection && <BubbleLine kind="system" text="对方说完了，等你插话…" />}
         </div>
+
+        {candidates.length > 0 && (
+          <aside className="dock-rail" aria-label="备选行动">
+            <CandidatePanel
+              candidates={candidates}
+              disabled={busy}
+              ready={Boolean(state)}
+              onActivate={activateCandidate}
+            />
+          </aside>
+        )}
 
         {blocked && (
           <div className={`scene-notice${blocked.kind === "unlocatable" ? " unlocatable" : ""}`}>
@@ -825,7 +811,6 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             一加就会让「让他们继续聊」在默认模式下整块消失（PR #148 审阅 P1-a）。说话类型下拉在 form 里，这里不重复。 */}
         {v2Active && v2Modes && (
           <div className="v2-composer-opts">
-
             {currentMode?.requiresAction && (
               <input
                 className="v2-action"
@@ -837,6 +822,17 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                 placeholder="伴随动作（必填，自然语言）"
                 disabled={busy || !state}
               />
+            )}
+            {onAutoRound && (
+              <button
+                type="button"
+                className="btn ghost v2-auto-round"
+                onClick={onAutoRound}
+                disabled={busy || !state}
+                title="让身边的 NPC 自己接着聊一轮（服务端按轮次限流）"
+              >
+                让他们继续聊
+              </button>
             )}
           </div>
         )}
@@ -926,17 +922,6 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
           </button>
         </form>
         </div>
-
-        {candidates.length > 0 && (
-          <aside className="dock-rail" aria-label="备选行动">
-            <CandidatePanel
-              candidates={candidates}
-              disabled={busy}
-              ready={Boolean(state)}
-              onActivate={activateCandidate}
-            />
-          </aside>
-        )}
       </div>
     </div>
   );

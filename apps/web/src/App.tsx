@@ -251,6 +251,9 @@ const [earlier, setEarlier] = useState<EarlierState>(NO_EARLIER);
       nameOf: (id) => stateRef.current?.entities[id]?.name ?? id,
     });
     const prev = convLinesRef.current;
+    // 同一批 SSE 事件可能在一次渲染前连续到达：ref 必须跟着 next 同步推进，
+    // 否则后一条事件会以为自己是“首次追加”，把已入队的行再喂一次打字机（气泡重复）。
+    convLinesRef.current = next;
     // 前缀比对按文本：换房/恢复历史时整批替换 → 不打字直接铺满
     const isAppend = prev.length <= next.length && prev.every((l, i) => next[i]?.text === l.text);
     if (!isAppend) {

@@ -200,25 +200,92 @@
 }
 
 /* ---------------------------------------------------------------- 对话区 */
-/* 和顶栏、输入区同一张米白纸：上边一道深棕分隔线，和地图分成上下两块 */
+/* 右栏是同一张米白纸；左边地图用右栏的竖边分隔，不再占对话区的高度 */
 .world-page .log {
   background: var(--px-panel);
-  border-top: 3px solid var(--px-line);
+  border-top: 0;
   color: var(--px-ink);
+  padding: 10px 12px;
 }
-.world-page .log .line {
+
+/* ---------------------------------------------------------------- 气泡 */
+/* 玩家靠右、NPC/旁白靠左；台词用实心纸片，旁白/系统弱化成无边框文字 */
+.bubble-row {
+  display: flex;
+  margin: 0 0 10px;
+  animation: line-in .22s ease both;
+}
+.bubble-row.left { justify-content: flex-start; }
+.bubble-row.right { justify-content: flex-end; }
+.bubble {
+  max-width: 86%;
+  padding: 6px 9px;
+  background: #fffdf6;
+  border: 2px solid var(--px-line-soft);
+  border-radius: 2px;
+  box-shadow: 2px 2px 0 var(--px-shadow);
   color: var(--px-ink);
+  font-size: 13px;
+  line-height: 1.6;
 }
-.world-page .log .line.player {
-  color: #b4611f;
-  font-weight: 600;
+.bubble-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
-.world-page .log .line.system {
+.bubble-speaker {
+  display: block;
+  margin-bottom: 1px;
+  color: #9a4a12;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+.bubble-row.right .bubble {
+  background: #ffe8b8;
+  border-color: var(--px-line);
+}
+.bubble-row.right .bubble-speaker {
+  text-align: right;
+}
+/* 旁白：比台词轻，虚线边、无投影 */
+.bubble-row.tone-narrative .bubble {
+  background: #fff7e2;
+  border-style: dashed;
+  box-shadow: none;
+}
+/* 动作：不加气泡，只留斜体括号句 */
+.bubble-row.tone-action .bubble {
+  max-width: 100%;
+  padding: 0 2px 0 10px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
   color: var(--px-ink-soft);
+  font-style: italic;
 }
-.world-page .log .line.npc {
-  color: var(--px-ink);
+.bubble-row.tone-action .bubble-text::before { content: "（"; }
+.bubble-row.tone-action .bubble-text::after { content: "）"; }
+/* 系统提示/事实：最弱的一档，居中或小字，不抢剧情 */
+.bubble-row.tone-system {
+  justify-content: center;
 }
+.bubble-row.tone-system .bubble {
+  max-width: 100%;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: var(--px-ink-soft);
+  font-size: 12px;
+  text-align: center;
+}
+.bubble-row.tone-fact .bubble {
+  background: var(--px-panel-2);
+  border-color: var(--px-line-soft);
+  box-shadow: none;
+  font-size: 12px;
+}
+.bubble-row.pending { opacity: 0.55; }
 /* 对话里的名字/说话人标签 */
 .world-page .log strong,
 .world-page .log b {
@@ -240,17 +307,43 @@
 /* ---------------------------------------------------------------- 对话停靠面板 */
 /* 这一整块（自由行动栏 + 对话 + 建议 + 输入）是同一张米白纸 */
 .dialog-dock {
-  /* 减重：半透明纸底 + 细边，让地图视觉上更大 */
+  /* 减重：半透明纸底 + 细边，让地图视觉上更大；竖边把地图和右栏分开 */
   background: rgba(255, 250, 238, 0.92) !important;
-  border-top: 2px solid var(--px-line-soft) !important;
+  border-top: 0 !important;
+  border-left: 3px solid var(--px-line) !important;
   backdrop-filter: blur(3px) !important;
   color: var(--px-ink);
 }
 .dialog-dock .dock-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   background: transparent;
   border-bottom: 1px solid var(--px-line-soft);
-  padding: 3px 14px;
+  padding: 4px 8px;
   color: var(--px-ink);
+}
+.dialog-dock .dock-who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 150px;
+  min-width: 0;
+}
+.dialog-dock .dock-who strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dialog-dock .dock-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.dialog-dock .dock-tools .dock-fold {
+  margin-left: 0;
 }
 .dialog-dock .dock-bar strong {
   color: #9a4a12;
@@ -479,24 +572,23 @@
   color: #3f3113;
 }
 
-/* ---------------------------------------------------------------- 对话区右侧：备选行动竖列 */
-/* 候选从「正文下方一行」挪到右侧独立一列：正文因此拿回完整的宽度和高度 */
-.dialog-dock.has-rail {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 268px;
-}
+/* ---------------------------------------------------------------- 右栏内的备选行动 */
+/* 候选贴在消息列表下方、输入区上方；限高并内部滚动，保证消息区不被挤没 */
 .dialog-dock .dock-main {
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
 }
 .dialog-dock .dock-rail {
+  flex: none;
+  max-height: 26%;
   min-height: 0;
   overflow-y: auto;
-  border-left: 3px solid var(--px-line);
+  border-top: 2px solid var(--px-line-soft);
   background: var(--px-panel-2);
-  padding: 10px 10px 12px;
+  padding: 8px 10px;
 }
 .dialog-dock .dock-rail .candidate-panel {
   flex-direction: column;
@@ -640,40 +732,6 @@
 }
 @keyframes opening-caret { 50% { opacity: 0; } }
 
-/* ---------------------------------------------------------------- 对话框（只在与 NPC 交互时出现） */
-/* 只在说话时短暂出现的轻量气泡：半透明、细边、无阴影，存在感尽量低 */
-.dialogue-box {
-  flex: none;
-  margin: 8px 18px 0;
-  padding: 6px 10px;
-  max-width: min(680px, 78%);
-  background: rgba(255, 250, 238, 0.82);
-  border: 1px solid var(--px-line-soft);
-  border-radius: 2px;
-  animation: dialogue-in 0.14s ease-out both;
-}
-.dialogue-name {
-  font-size: 11px; letter-spacing: 1.5px; color: #9a4a12;
-  opacity: .85;
-  margin-bottom: 2px;
-}
-.dialogue-text {
-  margin: 0;
-  color: var(--px-ink); font-size: 14px; line-height: 1.65;
-}
-@keyframes dialogue-in {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: none; }
-}
-
-/* 动作：单独一行、斜体、自动加括号，和台词/旁白分开 */
-.world-page .log .line.action {
-  color: var(--px-ink-soft);
-  font-style: italic;
-}
-.world-page .log .line.action::before { content: "（"; }
-.world-page .log .line.action::after { content: "）"; }
-
 /* 离得太远时点 NPC：虚线脉冲圈 + 标题后缀，指引"走近一点" */
 .campus-npc.nudge::after {
   content: "";
@@ -690,18 +748,6 @@
 @keyframes nudge-pulse {
   0%, 100% { opacity: .35; }
   50% { opacity: 1; }
-}
-
-/* 对话框里的光标：木色、1.8s 慢闪（米白纸底上不刺眼） */
-.dialogue-caret {
-  display: inline-block; width: 0.45em; height: 1em;
-  margin-left: 3px; vertical-align: -0.15em;
-  background: #9a4a12;
-  animation: dialogue-caret 1.8s steps(1, end) infinite;
-}
-@keyframes dialogue-caret {
-  0%, 55% { opacity: 1; }
-  56%, 100% { opacity: 0; }
 }
 
 /* 旁白流里的光标在像素主题下也放慢、换成木色（原来是蓝色 accent，和纸底不搭） */
@@ -723,9 +769,6 @@
 .v2-composer-opts {
   padding: 4px 16px 0 !important;
   gap: 8px !important;
-}
-.dialog-dock .log .line {
-  margin-bottom: 10px;
 }
 /* ---------------------------------------------------------------- 推理板（悬浮面板） */
 .deduction-board {

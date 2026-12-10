@@ -46,9 +46,9 @@
       "act": 1,
       "where": "loc_library",
       "must": {
-        "any": [
-          { "attr": { "who": "npc_bai", "key": "trust", "gte": 20 } },
-          { "attr": { "who": "npc_ma", "key": "trust", "gte": 20 } }
+        "all": [
+          { "at": "loc_library" },
+          { "attr": { "who": "plr", "key": "story_gate_b4", "eq": true } }
         ]
       },
       "brief": "有人主动凑过来：「有料？说说看。」",

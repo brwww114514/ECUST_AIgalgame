@@ -38,6 +38,7 @@ import { parseCommitEvidence } from "@galgame/engine";
 import type { TurnCommitEvidence } from "@galgame/engine";
 import { registerDebugRoutes } from "./debug.routes.ts";
 import type { DebugGate } from "./debug.ts";
+import type { StoryGate } from "./story-gate.ts";
 
 export interface AppDeps {
   store: Store;
@@ -101,6 +102,8 @@ export interface AppDeps {
   conversation?: { host: ConversationHostV2; modes?: Map<string, UtteranceModeDef>; dataDir?: string };
   /** 推理板动作（3.9.0）：board / link / accuse，不进回合 */
   deduction?: DeductionService;
+  /** 主线 b4 影子门（GALGAME_STORY_GATE=1 时注入；只读，不落库） */
+  storyGate?: StoryGate;
   /** 管理操作日志 */
   adminLog?: AdminLog;
   /** Cookie 写请求 CSRF 允许的 Origin（authRequired=1 时用） */
@@ -1008,6 +1011,22 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     // 只是口号——新建房间就能从 /state 看光所有 NPC（审阅 P0-1）。
     // plot 的 GM 字段（forbidReveal/leakPoints/goal…）不能随 /state 下发（PR #147 审阅 P0）
     return maskNamesDeep(projectStateForPlayer(access.state), unknownPlaceholders(access.state, deps.appearance));
+  });
+
+  /**
+   * 主线 b4 影子门（GALGAME_STORY_GATE=1）：只读判断，不写 story_gate_b4、不产事件。
+   * 关闭时不注册另一套行为，直接 404（沿用既有 E_FORBIDDEN，不新增错误码）。
+   */
+  app.post("/api/v1/rooms/:roomId/story/gate", async (req, reply) => {
+    const gate = deps.storyGate;
+    if (!gate) {
+      return reply.code(404).send({ ok: false, code: "E_FORBIDDEN", message: "story gate 未启用（GALGAME_STORY_GATE=1）" });
+    }
+    const { roomId } = req.params as { roomId: string };
+    if (!(await roomGate(roomId, reply))) return reply;
+    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+    if (!access) return reply;
+    return gate.evaluate(roomId);
   });
 
   app.get("/api/v1/rooms/:roomId/events", async (req, reply) => {

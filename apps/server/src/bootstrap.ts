@@ -73,6 +73,7 @@ import { DeductionService } from "./deduction.service.ts";
 import { guardLlm, loadProtectedKeys, protectedKeysProvider } from "./proposal-guard.ts";
 import { installDeductionAudit } from "./deduction.audit.ts";
 import type { AppDeps } from "./routes.ts";
+import { StoryGateService } from "./story-gate.ts";
 import { isStoreFault } from "./store-fault.ts";
 import { prepareDurableDirectory } from "../../../packages/engine/src/store-write.ts";
 import { scanRoomJobs } from "./room-jobs.ts";
@@ -695,11 +696,25 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
 
   const debugGate = createDebugGate(cfg.debugPassphrase ?? "");
 
+  const storyGate = cfg.storyGate?.enabled
+    ? new StoryGateService({
+        store,
+        memory,
+        contentDir: path.resolve(cfg.contentDir),
+        config: {
+          model: cfg.storyGate.model,
+          timeoutMs: cfg.storyGate.timeoutMs,
+          keyFile: cfg.storyGate.keyFile,
+        },
+      })
+    : undefined;
+
   return {
     store,
     arbiter,
     memory,
     debugGate,
+    ...(storyGate ? { storyGate } : {}),
     canonize,
     impressions,
     worldRoom,

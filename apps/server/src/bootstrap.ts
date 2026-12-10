@@ -700,11 +700,13 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     ? new StoryGateService({
         store,
         memory,
+        arbiter,
         contentDir: path.resolve(cfg.contentDir),
         config: {
           model: cfg.storyGate.model,
           timeoutMs: cfg.storyGate.timeoutMs,
           keyFile: cfg.storyGate.keyFile,
+          applyCooldownMs: cfg.storyGate.applyCooldownMs,
         },
       })
     : undefined;
@@ -714,7 +716,7 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     arbiter,
     memory,
     debugGate,
-    ...(storyGate ? { storyGate } : {}),
+    ...(storyGate ? { storyGate, storyGateApply: cfg.storyGate?.applyEnabled === true } : {}),
     canonize,
     impressions,
     worldRoom,

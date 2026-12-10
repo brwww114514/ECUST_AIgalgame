@@ -38,7 +38,7 @@ import { parseCommitEvidence } from "@galgame/engine";
 import type { TurnCommitEvidence } from "@galgame/engine";
 import { registerDebugRoutes } from "./debug.routes.ts";
 import type { DebugGate } from "./debug.ts";
-import type { StoryGate } from "./story-gate.ts";
+import type { GateArbiter, StoryGate } from "./story-gate.ts";
 
 export interface AppDeps {
   store: Store;
@@ -102,8 +102,12 @@ export interface AppDeps {
   conversation?: { host: ConversationHostV2; modes?: Map<string, UtteranceModeDef>; dataDir?: string };
   /** 推理板动作（3.9.0）：board / link / accuse，不进回合 */
   deduction?: DeductionService;
+  /** 引擎裁决器（可选；story gate apply 由 bootstrap 注入服务时使用） */
+  arbiter?: GateArbiter;
   /** 主线 b4 影子门（GALGAME_STORY_GATE=1 时注入；只读，不落库） */
   storyGate?: StoryGate;
+  /** b4 影子门 apply 开关（GALGAME_STORY_GATE_APPLY=1 且影子门开启） */
+  storyGateApply?: boolean;
   /** 管理操作日志 */
   adminLog?: AdminLog;
   /** Cookie 写请求 CSRF 允许的 Origin（authRequired=1 时用） */
@@ -1027,6 +1031,26 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     const access = await guardRoom(req, reply, deps, roomId, userIdOf);
     if (!access) return reply;
     return gate.evaluate(roomId);
+  });
+
+  /**
+   * b4 影子门 apply（Phase 4a）：需要 GATE + GATE_APPLY 两个开关。
+   * decision=advance 并重新校验后才经 Arbiter 写 story_gate_b4；无 body，值由服务端决定。
+   */
+  app.post("/api/v1/rooms/:roomId/story/gate/apply", async (req, reply) => {
+    const gate = deps.storyGate;
+    if (!gate || !deps.storyGateApply) {
+      return reply.code(404).send({
+        ok: false,
+        code: "E_FORBIDDEN",
+        message: "story gate apply 未启用（GALGAME_STORY_GATE=1 且 GALGAME_STORY_GATE_APPLY=1）",
+      });
+    }
+    const { roomId } = req.params as { roomId: string };
+    if (!(await roomGate(roomId, reply))) return reply;
+    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+    if (!access) return reply;
+    return gate.apply(roomId);
   });
 
   app.get("/api/v1/rooms/:roomId/events", async (req, reply) => {

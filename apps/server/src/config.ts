@@ -32,7 +32,16 @@ export interface ServerConfig {
    * 主线 b4 影子门（GALGAME_STORY_GATE=1）。默认关闭；开启后只读判断、不落库。
    * API key 不进配置对象，只在调用时从 OPENROUTER_API_KEY / keyFile 读取。
    */
-  storyGate?: { enabled: boolean; model: string; timeoutMs: number; keyFile?: string };
+  storyGate?: {
+    enabled: boolean;
+    /** apply 路径开关（GALGAME_STORY_GATE_APPLY=1）；默认只读 shadow。 */
+    applyEnabled: boolean;
+    model: string;
+    timeoutMs: number;
+    /** apply 的内存冷却（毫秒，按 room）；0 = 不冷却。 */
+    applyCooldownMs: number;
+    keyFile?: string;
+  };
   /** 世界印象的 TTL（天）；过期未投递直接丢弃 */
   impressionTtlDays?: number;
   /** true = 除公开端点外都要求登录（部署置 1；本地测试默认 0，保留 header 兼容） */
@@ -128,8 +137,10 @@ export function loadConfig(): ServerConfig {
     },
     storyGate: {
       enabled: env("GALGAME_STORY_GATE", "0") === "1",
+      applyEnabled: env("GALGAME_STORY_GATE_APPLY", "0") === "1",
       model: env("GALGAME_STORY_GATE_MODEL", "typesafe/jev-1.14"),
       timeoutMs: Math.max(1000, Number(env("GALGAME_STORY_GATE_TIMEOUT_MS", "20000")) || 20000),
+      applyCooldownMs: Math.max(0, Number(env("GALGAME_STORY_GATE_APPLY_COOLDOWN_MS", "5000")) || 0),
       keyFile: env("GALGAME_STORY_GATE_KEY_FILE", "") || undefined,
     },
     impressionTtlDays: Number(env("GALGAME_IMPRESSION_TTL_DAYS", "30")),

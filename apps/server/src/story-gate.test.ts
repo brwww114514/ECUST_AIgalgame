@@ -6,10 +6,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { EventSourcedMemory } from "../../../packages/engine/src/memory.ts";
-import { EventSourcedStore } from "../../../packages/engine/src/store.ts";
-import type { Entity, Envelope } from "../../../packages/shared/src/contract/types.ts";
-import { buildStoryGateContext, contextHashOf, hardGateOf } from "./story-gate.context.ts";
+import { buildStoryGateContext, contextHashOf, hardGateOf, type StoryGateStore } from "./story-gate.context.ts";
 import {
   DEFAULT_JEV_MODEL,
   evaluateGatePolicy,
@@ -18,95 +15,9 @@ import {
   parseGateAnswers,
   type GateAnswers,
   type JevClient,
-  type JevUsage,
 } from "./story-gate.jev.ts";
-import { StoryGateService } from "./story-gate.ts";
-
-const ROOM = "room_gate";
-const PLR = "plr_gate";
-const BAI = "npc_bai";
-const MA = "npc_ma";
-const GUARD_MARKER = 9731;
-
-function env(seq: number, type: string, payload: unknown, actorId = "system"): Envelope {
-  return { v: 1, id: `evt_gate_${seq}`, roomId: ROOM, seq, ts: seq * 10, actorId, type, payload };
-}
-
-function entity(id: string, kind: Entity["kind"], name: string, attrs: Entity["attrs"] = {}): Entity {
-  return { id, kind, name, attrs, tags: [], origin: "seed", canon: true, status: "active", createdAt: 0, updatedAt: 0 };
-}
-
-function memEvent(seq: number, memoryId: string, ownerId: string, content: string, extra: Record<string, unknown> = {}): Envelope {
-  return env(seq, "memory.written", {
-    memoryId, ownerId, content, tags: [], salience: 3, visibility: "private", tier: "long", turn: 6, ...extra,
-  });
-}
-
-interface FixtureOptions {
-  step?: string;
-  baiKnown?: boolean;
-  maKnown?: boolean;
-  marks?: string;
-  identity?: string;
-}
-
-function fixture(overrides: FixtureOptions = {}) {
-  const step = overrides.step ?? "b4_rumor";
-  const baiKnown = overrides.baiKnown ?? true;
-  const maKnown = overrides.maKnown ?? false;
-  const events: Envelope[] = [
-    env(1, "entity.created", { entity: entity("loc_library", "loc", "图书馆") }),
-    env(2, "entity.created", {
-      entity: entity(PLR, "plr", "你", {
-        story_step: step,
-        story_marks: overrides.marks ?? "m1_register,m2_choice",
-        guard: GUARD_MARKER,
-        story_fate: 0.42,
-        ...(overrides.identity ? { identity: overrides.identity } : {}),
-      }),
-    }),
-    env(3, "entity.created", { entity: entity(BAI, "npc", "白晓通", { knows_name: baiKnown, guard: GUARD_MARKER, trust: 60 }) }),
-    env(4, "entity.created", { entity: entity(MA, "npc", "马骁", { knows_name: maKnown, guard: GUARD_MARKER, trust: 50 }) }),
-    env(5, "scene.changed", { locId: "loc_library", presentIds: [PLR, BAI, MA] }),
-    env(6, "turn.committed", { turnId: "turn_7", actorId: PLR, committedSeq: 6 }),
-    memEvent(7, "mem_gate_1", BAI, "白晓通记得：玩家给了一条真线索", { tags: ["线索"], about: [PLR], salience: 4 }),
-    memEvent(8, "mem_gate_secret", BAI, "SECRET_MEMORY_TEXT", { tags: ["秘密"], about: [PLR], salience: 5, visibility: "secret" }),
-    memEvent(9, "mem_npc_only", MA, "NPC_ONLY_PRIVATE_MEMORY", { tags: ["私事"] }),
-    memEvent(10, "mem_player_own", PLR, "你记得自己给过一条线索", { tags: ["行动"] }),
-  ];
-  const store = new EventSourcedStore();
-  store.append(ROOM, events);
-  const memory = new EventSourcedMemory();
-  memory.rebuild(ROOM, events);
-  return { store, memory, events };
-}
-
-function answerSet(overrides: Record<string, unknown> = {}) {
-  return {
-    approach: { type: "choice", choice: "advance", confidence: 0.9, probabilities: { advance: 0.9, hold: 0.1 } },
-    gave_real_lead: { type: "noul", noul: 0.9 },
-    helped_ma: { type: "noul", noul: 0.1 },
-    bad_faith: { type: "noul", noul: 0.05 },
-    rapport_bai: { type: "score", score: 2, confidence: 0.8, probabilities: { "0": 0.05, "1": 0.2, "2": 0.75 } },
-    rapport_ma: { type: "score", score: 0, confidence: 0.8, probabilities: { "0": 0.9, "1": 0.05, "2": 0.05 } },
-    ...overrides,
-  };
-}
-
-interface FakeJev extends JevClient {
-  calls: number;
-}
-
-function fakeJev(answers: Record<string, unknown>, usage?: JevUsage): FakeJev {
-  const client: FakeJev = {
-    calls: 0,
-    async decide() {
-      client.calls += 1;
-      return { answers, ...(usage ? { usage } : {}), model: "fake/jev" };
-    },
-  };
-  return client;
-}
+import { StoryGateService, type GateArbiter } from "./story-gate.ts";
+import { BAI, GUARD_MARKER, MA, PLR, ROOM, answerSet, fakeArbiter, fakeJev, fixture } from "./story-gate.testkit.ts";
 
 describe("story gate · 上下文", () => {
   it("b4 上下文只带已发生信息：b1–b3、marks、present、公开档案", async () => {
@@ -207,6 +118,96 @@ describe("story gate · Jev client", () => {
       if (saved !== undefined) process.env.OPENROUTER_API_KEY = saved;
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("story gate · apply（Phase 4a）", () => {
+  function applyService(jev: JevClient, arbiter: GateArbiter, data = fixture()) {
+    return new StoryGateService({
+      store: data.store,
+      memory: data.memory,
+      contentDir: "content",
+      jev,
+      arbiter,
+      config: { applyCooldownMs: 0 },
+    });
+  }
+
+  it("advance：只调用一次 attr.set(true)，cause=tick，带 expectedSeq", async () => {
+    const data = fixture();
+    const arbiter = fakeArbiter();
+    const result = await applyService(fakeJev(answerSet()), arbiter, data).apply(ROOM);
+    expect(result).toMatchObject({ ok: true, applied: true, decision: "advance" });
+    expect(arbiter.calls).toHaveLength(1);
+    const call = arbiter.calls[0]!;
+    expect(call.ops).toHaveLength(1);
+    expect(call.ops[0]).toMatchObject({
+      op: "attr.set",
+      by: "story.gate",
+      args: { entityId: PLR, key: "story_gate_b4", value: true },
+    });
+    expect(call.cause.type).toBe("tick");
+    expect(call.opts?.expectedSeq).toBe(data.store.seq(ROOM));
+  });
+
+  it("hold：不写", async () => {
+    const arbiter = fakeArbiter();
+    const jev = fakeJev(
+      answerSet({ approach: { type: "choice", choice: "hold", confidence: 0.9, probabilities: { advance: 0.1, hold: 0.9 } } }),
+    );
+    const result = await applyService(jev, arbiter).apply(ROOM);
+    expect(result).toMatchObject({ ok: true, applied: false, decision: "hold" });
+    expect(arbiter.calls).toHaveLength(0);
+  });
+
+  it("already true：不写", async () => {
+    const arbiter = fakeArbiter();
+    const result = await applyService(fakeJev(answerSet()), arbiter, fixture({ gateApplied: true })).apply(ROOM);
+    expect(result).toMatchObject({ ok: true, applied: false, reason: "already" });
+    expect(arbiter.calls).toHaveLength(0);
+  });
+
+  it("stale story_step：不写", async () => {
+    const base = fixture();
+    let snapshots = 0;
+    const store: StoryGateStore = {
+      async snapshot(roomId) {
+        snapshots += 1;
+        const state = await base.store.snapshot(roomId);
+        if (snapshots < 2) return state;
+        const player = state.entities[PLR]!;
+        return {
+          ...state,
+          entities: { ...state.entities, [PLR]: { ...player, attrs: { ...player.attrs, story_step: "b5_ledger" } } },
+        };
+      },
+      events: (roomId, fromSeq, limit) => base.store.events(roomId, fromSeq, limit),
+      load: (roomId) => base.store.load(roomId),
+      seq: (roomId) => base.store.seq(roomId),
+    };
+    const arbiter = fakeArbiter();
+    const service = new StoryGateService({
+      store,
+      memory: base.memory,
+      contentDir: "content",
+      jev: fakeJev(answerSet()),
+      arbiter,
+      config: { applyCooldownMs: 0 },
+    });
+    const result = await service.apply(ROOM);
+    expect(result).toMatchObject({ ok: false, applied: false, reason: "stale" });
+    expect(arbiter.calls).toHaveLength(0);
+  });
+
+  it("arbiter 拒绝：ok:false、applied:false", async () => {
+    const arbiter = fakeArbiter({
+      ok: false,
+      applied: [],
+      error: { code: "E_FORBIDDEN", message: "denied" },
+    });
+    const result = await applyService(fakeJev(answerSet()), arbiter).apply(ROOM);
+    expect(result).toMatchObject({ ok: false, applied: false, reason: "arbiter_rejected", code: "E_FORBIDDEN" });
+    expect(arbiter.calls).toHaveLength(1);
   });
 });
 

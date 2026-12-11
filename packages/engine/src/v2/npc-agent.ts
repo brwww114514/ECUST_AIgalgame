@@ -215,7 +215,13 @@ function storyPromptLines(story: NpcStoryView): string[] {
   block("你知道的", story.known);
   block("你只怀疑的", story.suspects);
   block("你不知道的", story.unknown);
-  block("你知道但不能主动说", story.withheld);
+  if (story.withheld.length > 0) {
+    lines.push(
+      "【剧情·你知道但不能主动说】",
+      "这些内容只影响你的反应；被问到时也不要确认或转述。若档案已经公开，只谈玩家能核验的那份档案。",
+      ...story.withheld.map((row) => `- ${row}`),
+    );
+  }
   block("你亲眼见证的", story.witnessed);
   return lines;
 }

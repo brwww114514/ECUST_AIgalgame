@@ -114,11 +114,15 @@ describe("v2 NPC agent（每个 NPC 独立一次 LLM）", () => {
     for (const title of ["基础", "你的人物背景", "你知道的", "你只怀疑的", "你不知道的", "你知道但不能主动说"]) {
       expect(prompt).toContain(`【剧情·${title}】`);
     }
+    expect(prompt).toContain("被问到时也不要确认或转述");
     expect(prompt.indexOf("【剧情·基础】")).toBeGreaterThan(prompt.indexOf("- 世界条目"));
     expect(prompt.indexOf("只输出 JSON")).toBeLessThan(prompt.indexOf("【剧情·基础】"));
     const worldBlock = prompt.slice(prompt.indexOf("【世界设定·关键词触发】"), prompt.indexOf("【剧情·基础】"));
     expect(worldBlock).not.toContain("副本被撕");
     expect(buildNpcPrompt({ ...base }, modes, policy)).not.toContain("【剧情·基础】");
+    const withoutWithheld = buildNpcPrompt({ ...base, story: { ...story, withheld: [] } }, modes, policy);
+    expect(withoutWithheld).not.toContain("【剧情·你知道但不能主动说】");
+    expect(withoutWithheld).not.toContain("被问到时也不要确认或转述");
 
     const llm = new MockLlm({ responses: [JSON.stringify({ kind: "silent", reason: "先观察" })] });
     let captured = "";

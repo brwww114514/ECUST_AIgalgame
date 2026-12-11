@@ -154,6 +154,7 @@ describe("空白页短篇的真实 HTTP 链路", () => {
       for (const title of ["基础", "你的人物背景", "你知道的", "你只怀疑的", "你不知道的", "你知道但不能主动说"]) {
         expect(prompt).toContain(`【剧情·${title}】`);
       }
+      expect(prompt).toContain("被问到时也不要确认或转述");
       expect(prompt.indexOf("【剧情·基础】")).toBeGreaterThan(prompt.indexOf("- 全局设定 A"));
       const worldBlock = prompt.slice(prompt.indexOf("【世界设定·关键词触发】"), prompt.indexOf("【剧情·基础】"));
       expect(worldBlock).not.toContain(episode.primer[0]);

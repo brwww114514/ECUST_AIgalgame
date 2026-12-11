@@ -74,8 +74,9 @@ import { guardLlm, loadProtectedKeys, protectedKeysProvider } from "./proposal-g
 import { installDeductionAudit } from "./deduction.audit.ts";
 import type { AppDeps } from "./routes.ts";
 import { StoryGateService } from "./story-gate.ts";
+import { episodeStoryView } from "./episode-story.ts";
 import { episode } from "../../../content/modules/story/episode-data.ts";
-import { episodeWorldInfo, startEpisode } from "../../../content/modules/story/episode.ts";
+import { startEpisode } from "../../../content/modules/story/episode.ts";
 import { isStoreFault } from "./store-fault.ts";
 import { prepareDurableDirectory } from "../../../packages/engine/src/store-write.ts";
 import { scanRoomJobs } from "./room-jobs.ts";
@@ -546,7 +547,14 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     modes: conversationModes,
     policy: conversationPolicy,
     scene: new SceneManager(conversationScene, now),
-    npc: new NpcAgent({ llm: guardedLlm, modes: conversationModes, policy: conversationPolicy, worldInfo: (state, npcId, input) => episodeWorldInfo(state, npcId) ?? worldInfoFor?.(state, npcId, input) ?? { entries: [] } }),
+    npc: new NpcAgent({
+      llm: guardedLlm,
+      modes: conversationModes,
+      policy: conversationPolicy,
+      // 全局 lorebook / 作者注继续走 worldInfo；短篇剧情走独立 story 视图，不再经 worldInfo 短路替换。
+      ...(worldInfoFor ? { worldInfo: worldInfoFor } : {}),
+      story: (state, npcId) => episodeStoryView(state, npcId),
+    }),
     audit: conversationAudit,
     budget: talkBudget,
     // #153 复审 P1：行动点必须在默认路径（v2 会话）上也生效

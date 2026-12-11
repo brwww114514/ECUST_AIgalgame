@@ -96,6 +96,50 @@ describe("v2 NPC agent（每个 NPC 独立一次 LLM）", () => {
     expect(plain).not.toContain("【世界设定·关键词触发】");
   });
 
+  it("剧情：独立动态段、不与世界设定混在一起；deps.story 按 NPC 取视图", async () => {
+    const story = {
+      premise: ["副本被撕"],
+      profile: "你的立场",
+      known: ["你知道 A"],
+      suspects: ["你怀疑 B"],
+      unknown: ["你不知道 C"],
+      withheld: ["不能主动说 D"],
+      witnessed: ["见证 E"],
+    };
+    const prompt = buildNpcPrompt(
+      { ...base, world: { authorNote: "作者注", entries: ["世界条目"] }, story },
+      modes,
+      policy,
+    );
+    for (const title of ["基础", "你的人物背景", "你知道的", "你只怀疑的", "你不知道的", "你知道但不能主动说"]) {
+      expect(prompt).toContain(`【剧情·${title}】`);
+    }
+    expect(prompt.indexOf("【剧情·基础】")).toBeGreaterThan(prompt.indexOf("- 世界条目"));
+    expect(prompt.indexOf("只输出 JSON")).toBeLessThan(prompt.indexOf("【剧情·基础】"));
+    const worldBlock = prompt.slice(prompt.indexOf("【世界设定·关键词触发】"), prompt.indexOf("【剧情·基础】"));
+    expect(worldBlock).not.toContain("副本被撕");
+    expect(buildNpcPrompt({ ...base }, modes, policy)).not.toContain("【剧情·基础】");
+
+    const llm = new MockLlm({ responses: [JSON.stringify({ kind: "silent", reason: "先观察" })] });
+    let captured = "";
+    const agent = new NpcAgent({
+      llm,
+      modes,
+      policy,
+      story: (_state, npcId, contextText) => {
+        expect(npcId).toBe("npc_lin");
+        expect(contextText).toContain("图书馆");
+        return story;
+      },
+      buildPrompt: (args) => {
+        captured = buildNpcPrompt(args, modes, policy);
+        return captured;
+      },
+    });
+    await agent.decide({ ...base, loc: { locName: "图书馆" } });
+    expect(captured).toContain("【剧情·基础】");
+  });
+
   it("非 JSON 输出降级 silent；提示词静态协议在动态段之前", async () => {
     const llm = new MockLlm({ responses: ["不是 JSON"] });
     const r = await new NpcAgent({ llm, modes, policy }).decide({ ...base });

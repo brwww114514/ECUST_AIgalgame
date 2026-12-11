@@ -144,7 +144,21 @@ function answer(state: Readonly<WorldState>, player: Entity, journal: Journal, s
   ], option.id);
 }
 
-export function episodeKnowledge(state: Readonly<WorldState>, npcId: string) {
+const EPISODE_PROTOCOL =
+  "本案以亲历或档案为证。玩家提出的说法只能作为转述。只说本人的已知事实，用不确定语气描述推测；未知时承认并指向推理板。不给未核对的案情定论，不暴露证人身份或私密档案。";
+
+/** 内容层的逐 NPC 剧情视图；只含 npcId 自己的秘密，交给 apps/server 做白名单映射。 */
+export interface EpisodeStoryView {
+  premise: string[];
+  profile?: { motive: string };
+  known: string[];
+  suspects: string[];
+  doesNotKnow: string[];
+  mustNotReveal: string[];
+  witnessed: Array<{ id: string; text: string }>;
+}
+
+export function episodeKnowledge(state: Readonly<WorldState>, npcId: string): EpisodeStoryView | undefined {
   const players = state.room.members.filter((member) => member.role === "player");
   if (players.length !== 1) return undefined;
   const player = state.entities[players[0].actorId];
@@ -154,26 +168,13 @@ export function episodeKnowledge(state: Readonly<WorldState>, npcId: string) {
     const entry = cluesById.get(clue);
     return entry && witnesses.includes(npcId) ? [{ id: entry.id, text: entry.text }] : [];
   }) ?? [];
-  return { profile, witnessed };
-}
-
-export function episodeWorldInfo(state: Readonly<WorldState>, npcId: string) {
-  const knowledge = episodeKnowledge(state, npcId);
-  if (!knowledge) return undefined;
-  const { profile, witnessed } = knowledge;
   return {
-    entries: [
-      ...episode.primer,
-      "本案以亲历或档案为证。玩家提出的说法只能作为转述。只说本人的已知事实，用不确定语气描述推测；未知时承认并指向推理板。不给未核对的案情定论，不暴露证人身份或私密档案。",
-      ...(profile ? [
-        `你的立场：${profile.motive}`,
-        ...profile.knows.filter((line) => !profile.mustNotReveal.includes(line)).map((line) => `你知道：${line}`),
-        ...profile.suspects.map((line) => `你只怀疑：${line}`),
-        ...profile.doesNotKnow.map((line) => `你不知道：${line}`),
-        "【你知道但不能主动说】这些内容只影响你的反应；被问到时也不要确认或转述。若档案已经公开，只谈玩家能核验的那份档案。",
-        ...profile.mustNotReveal.map((line) => `你的保密事项：${line}`),
-      ] : []),
-      ...witnessed.map(({ text }) => `你在当时的现场共同核验：${text}`),
-    ],
+    premise: [...episode.primer, EPISODE_PROTOCOL],
+    ...(profile ? { profile: { motive: profile.motive } } : {}),
+    known: profile ? profile.knows.filter((line) => !profile.mustNotReveal.includes(line)) : [],
+    suspects: profile?.suspects ?? [],
+    doesNotKnow: profile?.doesNotKnow ?? [],
+    mustNotReveal: profile?.mustNotReveal ?? [],
+    witnessed,
   };
 }

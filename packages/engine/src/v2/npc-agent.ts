@@ -40,6 +40,29 @@ export interface PresentActor {
   kind: string;
 }
 
+/**
+ * 结构化剧情视图（engine/v2 内部形状，不进 shared 契约）。
+ *
+ * 只描述"这个 NPC 自己知道什么"：共享前提 + 本人背景 + 可主动说/只怀疑/不知道/不能主动说/亲历见证。
+ * 不承载别的 NPC 的保密项；不要塞进 worldInfo（世界设定是全局 lorebook，剧情是逐 NPC 的）。
+ */
+export interface NpcStoryView {
+  /** 剧情基础：所有在场 NPC 共有的前提与叙事约束 */
+  premise: readonly string[];
+  /** 你的人物背景：立场/动机（只给本人） */
+  profile?: string;
+  /** 你知道且可以主动说的 */
+  known: readonly string[];
+  /** 你只怀疑、不能当事实说的 */
+  suspects: readonly string[];
+  /** 你明确不知道的 */
+  unknown: readonly string[];
+  /** 你知道但不能主动说、被问也不确认的 */
+  withheld: readonly string[];
+  /** 你亲历并共同核验过的档案 */
+  witnessed: readonly string[];
+}
+
 export interface NpcPromptArgs {
   /** 会话内单调轮次：utterance id 不用 Date.now，保证回放逐字节稳定 */
   turnKey?: number;
@@ -65,6 +88,8 @@ export interface NpcPromptArgs {
   loc?: { locId?: string; locName?: string };
   /** 内容层世界观（作者注 + 关键词条目）；由服务端从 content/lorebook.json 选，缺省不注入 */
   world?: { authorNote?: string; entries: readonly string[] };
+  /** 当前 NPC 的结构化剧情视图；缺省不注入剧情段 */
+  story?: NpcStoryView;
 }
 
 export interface NpcAgentDeps {
@@ -74,6 +99,8 @@ export interface NpcAgentDeps {
   buildPrompt?: (args: NpcPromptArgs) => string;
   /** 与 v1 `DefaultTurn` 的 worldInfo 钩子同源；返回空对象表示不注入 */
   worldInfo?: (state: Readonly<WorldState>, npcId: ActorId, contextText: string) => { authorNote?: string; entries: readonly string[] };
+  /** 逐 NPC 的剧情视图；返回 undefined 表示这个房间没有短篇剧情上下文 */
+  story?: (state: Readonly<WorldState>, npcId: ActorId, contextText: string) => NpcStoryView | undefined;
 }
 
 export interface NpcDecisionResult {
@@ -176,6 +203,23 @@ function worldContextText(args: NpcPromptArgs): string {
   ].filter((x) => x !== "").join("\n");
 }
 
+/** 剧情段：独立成块，固定顺序；缺失的分组直接省略。 */
+function storyPromptLines(story: NpcStoryView): string[] {
+  const lines: string[] = [];
+  const block = (title: string, rows: readonly string[]) => {
+    if (rows.length === 0) return;
+    lines.push(`【剧情·${title}】`, ...rows.map((row) => `- ${row}`));
+  };
+  block("基础", story.premise);
+  if (story.profile) lines.push("【剧情·你的人物背景】", story.profile);
+  block("你知道的", story.known);
+  block("你只怀疑的", story.suspects);
+  block("你不知道的", story.unknown);
+  block("你知道但不能主动说", story.withheld);
+  block("你亲眼见证的", story.witnessed);
+  return lines;
+}
+
 /** 静态协议放最前面（KV 缓存前缀），动态段在后 */
 export function buildNpcPrompt(args: NpcPromptArgs, modes: Map<string, UtteranceModeDef>, policy: ConversationPolicy): string {
   const modeList = [...modes.values()].map((m) => {
@@ -212,6 +256,7 @@ export function buildNpcPrompt(args: NpcPromptArgs, modes: Map<string, Utterance
     : "- （本轮没有收到任何新消息）";
 
   const dynamic: string[] = [
+    ...(args.story ? storyPromptLines(args.story) : []),
     `【你】${args.npcId}（${args.npcName}）`,
     `【在场者】\n${presentLine}`,
     args.sceneText || "（暂无场景信息）",
@@ -251,8 +296,14 @@ export class NpcAgent {
   constructor(private readonly deps: NpcAgentDeps) {}
 
   async decide(args: NpcPromptArgs): Promise<NpcDecisionResult> {
-    const world = this.deps.worldInfo?.(args.state, args.npcId, worldContextText(args));
-    const promptArgs = world && (world.authorNote || world.entries.length) ? { ...args, world } : args;
+    const contextText = worldContextText(args);
+    const world = this.deps.worldInfo?.(args.state, args.npcId, contextText);
+    const story = this.deps.story?.(args.state, args.npcId, contextText);
+    const promptArgs = {
+      ...args,
+      ...(world && (world.authorNote || world.entries.length) ? { world } : {}),
+      ...(story ? { story } : {}),
+    };
     const prompt = this.deps.buildPrompt?.(promptArgs) ?? buildNpcPrompt(promptArgs, this.deps.modes, this.deps.policy);
     // 只能思考时用更小的输出上限；说话时用正常上限
     const thinkOnly = args.listening || args.hardCapReached;

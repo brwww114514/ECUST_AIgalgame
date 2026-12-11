@@ -5,11 +5,15 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { episode, episodeCase } from "../../../content/modules/story/episode-data.ts";
-import { episodeWorldInfo } from "../../../content/modules/story/episode.ts";
+import { buildNpcPrompt } from "../../../packages/engine/src/v2/npc-agent.ts";
+import { loadConversationPolicy, loadModes } from "../../../packages/engine/src/v2/delivery.ts";
 import { createApp } from "./bootstrap.ts";
+import { episodeStoryView } from "./episode-story.ts";
 import { registerRoutes } from "./routes.ts";
 
 const origin = { origin: "https://galgame.test" };
+const modes = await loadModes("content/v2/utterance-modes.json");
+const policy = await loadConversationPolicy("content/v2/conversation-policy.json");
 const config = (dataDir: string) => ({
   port: 0, host: "127.0.0.1", dataDir, contentDir: "content", adminToken: "test", trustUserHeader: true,
   llm: { baseUrl: "", model: "mock", apiKey: "", timeoutMs: 1000 },
@@ -71,24 +75,32 @@ describe("空白页短篇的真实 HTTP 链路", () => {
 
       const before = await deps.store.snapshot(room.roomId);
       expect(before.room.scene.presentIds).toContain(bai);
-      expect(episodeWorldInfo(before, bai)?.entries).not.toContain(`你在当时的现场共同核验：${clue.text}`);
+      const beforeView = episodeStoryView(before, bai);
+      expect(beforeView).toBeDefined();
+      expect(beforeView!.premise.slice(0, episode.primer.length)).toEqual(episode.primer);
+      expect(beforeView!.profile).toBe(role.motive);
+      expect(beforeView!.withheld).toEqual(role.mustNotReveal);
+      expect(beforeView!.known).not.toContain(restrictedKnown[0]);
+      expect(beforeView!.witnessed).toEqual([]);
+
       await getBoard(room.request, "board");
       const after = await deps.store.snapshot(room.roomId);
       for (const [npcId, profile] of Object.entries(episode.knowledge)) {
-        const entries = episodeWorldInfo(after, npcId)?.entries ?? [];
-        expect(entries.slice(0, episode.primer.length)).toEqual(episode.primer);
-        expect(entries).toEqual(expect.arrayContaining(profile.knows
-          .filter((item) => !profile.mustNotReveal.includes(item)).map((item) => `你知道：${item}`)));
-        for (const item of profile.mustNotReveal) {
-          expect(entries).toContain(`你的保密事项：${item}`);
-          expect(entries).not.toContain(`你知道：${item}`);
+        const view = episodeStoryView(after, npcId);
+        expect(view).toBeDefined();
+        expect(view!.premise.slice(0, episode.primer.length)).toEqual(episode.primer);
+        expect(view!.profile).toBe(profile.motive);
+        expect(view!.known).toEqual(profile.knows.filter((item) => !profile.mustNotReveal.includes(item)));
+        expect(view!.suspects).toEqual(profile.suspects);
+        expect(view!.unknown).toEqual(profile.doesNotKnow);
+        expect(view!.withheld).toEqual(profile.mustNotReveal);
+        for (const item of profile.mustNotReveal) expect(view!.known).not.toContain(item);
+        // 别的 NPC 的保密项不能出现在这个 NPC 的 known 里
+        for (const [otherId, other] of Object.entries(episode.knowledge)) {
+          if (otherId === npcId) continue;
+          for (const secret of other.mustNotReveal) expect(view!.known).not.toContain(secret);
         }
-        expect(entries.filter((entry) => entry.startsWith("你的保密事项：")))
-          .toEqual(profile.mustNotReveal.map((item) => `你的保密事项：${item}`));
-        if (npcId !== bai) {
-          expect(entries.every((entry) => !entry.includes(restrictedKnown[0]))).toBe(true);
-        }
-        expect(entries.includes(`你在当时的现场共同核验：${clue.text}`))
+        expect(view!.witnessed.includes(clue.text))
           .toBe(clue.witnesses.includes(npcId) && after.room.scene.presentIds.includes(npcId));
       }
     } finally {
@@ -105,7 +117,52 @@ describe("空白页短篇的真实 HTTP 链路", () => {
       expect(res.statusCode).toBe(200);
       const { roomId } = roomSchema.parse(res.json());
       const state = await deps.store.snapshot(roomId);
-      for (const id of Object.keys(episode.knowledge)) expect(episodeWorldInfo(state, id)).toBeUndefined();
+      for (const id of Object.keys(episode.knowledge)) expect(episodeStoryView(state, id)).toBeUndefined();
+    } finally {
+      await close();
+    }
+  });
+
+  it("剧情是独立动态段：不与世界设定混在一起", async () => {
+    const { app, deps, close } = await setup();
+    try {
+      const room = await start(app);
+      const state = await deps.store.snapshot(room.roomId);
+      const story = episodeStoryView(state, "npc_bai");
+      expect(story).toBeDefined();
+      const prompt = buildNpcPrompt(
+        {
+          npcId: "npc_bai",
+          npcName: "白晓通",
+          state,
+          deliveries: [],
+          sceneText: "",
+          memoryText: "",
+          streak: 0,
+          playerPresent: true,
+          hardCapReached: false,
+          listening: false,
+          world: { authorNote: "保持克制", entries: ["全局设定 A"] },
+          story: story!,
+        },
+        modes,
+        policy,
+      );
+      expect(prompt).toContain("【作者注】保持克制");
+      expect(prompt).toContain("【世界设定·关键词触发】");
+      expect(prompt).toContain("- 全局设定 A");
+      for (const title of ["基础", "你的人物背景", "你知道的", "你只怀疑的", "你不知道的", "你知道但不能主动说"]) {
+        expect(prompt).toContain(`【剧情·${title}】`);
+      }
+      expect(prompt.indexOf("【剧情·基础】")).toBeGreaterThan(prompt.indexOf("- 全局设定 A"));
+      const worldBlock = prompt.slice(prompt.indexOf("【世界设定·关键词触发】"), prompt.indexOf("【剧情·基础】"));
+      expect(worldBlock).not.toContain(episode.primer[0]);
+      // 当前 NPC 的保密项出现在自己的剧情段；其他 NPC 的保密项不出现
+      expect(prompt).toContain(episode.knowledge["npc_bai"].mustNotReveal[0]);
+      for (const [npcId, profile] of Object.entries(episode.knowledge)) {
+        if (npcId === "npc_bai") continue;
+        for (const secret of profile.mustNotReveal) expect(prompt).not.toContain(secret);
+      }
     } finally {
       await close();
     }

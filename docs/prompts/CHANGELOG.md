@@ -17,3 +17,9 @@
 
 ## 2026-11-24.1
 - 群聊 NPC 提示词：玩家没接话的 auto 回合允许主动开口，并要求 broadcast；随 PR #153 试玩反馈一起改。
+
+## 2026-12-11.1（NpcAgent 结构化剧情段）
+
+- `packages/engine/src/v2/npc-agent.ts`：新增 engine/v2 内部 `NpcStoryView`（不进 shared 契约）；`NpcPromptArgs.story` / `NpcAgentDeps.story`；`buildNpcPrompt` 在静态协议之后追加独立【剧情】段（基础 / 人物背景 / 知道的 / 只怀疑的 / 不知道的 / 不能主动说 / 亲历见证），不再把剧情塞进 `worldInfo.entries`。
+- 短篇《空白页》的 `episodeKnowledge` 改为返回内容层 `EpisodeStoryView`；`apps/server/src/episode-story.ts` 用显式白名单映射。全局 lorebook/authorNote 仍走 `worldInfoFor`，不再被 `episodeWorldInfo(...) ?? worldInfoFor(...)` 短路替换。
+- 提示词结构变化，`CONVERSATION_PROMPT_VERSION` `2026-11-24.1` → `2026-12-11.1`。

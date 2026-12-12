@@ -26,7 +26,10 @@ import { interiorFor, interiorNpcSpot } from "./interior.ts";
 import { planNpcTalk } from "./npc-presence.ts";
 import { validateUtteranceDraft } from "./conversation-api.ts";
 import type { UtteranceDraft, UtteranceModeInfo } from "./conversation-api.ts";
-import { phaseLabel } from "./ui.ts";
+import InvestigationHud from "./InvestigationHud.tsx";
+import { useInvestigation } from "./useInvestigation.ts";
+import { CLOSED_STACKS_SCENARIO } from "./story-api.ts";
+import { npcArtId, phaseLabel } from "./ui.ts";
 import type { Line, LineKind } from "./ui.ts";
 
 /** 点了一个不在场的 NPC：只给说明与「前往」，不建立对话 */
@@ -185,6 +188,9 @@ export default function ChatPanel({
   const [action, setAction] = useState("");
   // 进房后用户尚未选择说话类型/输入内容时，不提前弹校验提示（避免一进房就报"请填写说话内容或动作"）
   const [v2Touched, setV2Touched] = useState(false);
+  const isInvestigation = heroId === CLOSED_STACKS_SCENARIO;
+  const investigation = useInvestigation(roomId, isInvestigation);
+  const dockBusy = busy || investigation.pending;
   const logRef = useRef<HTMLDivElement | null>(null);
   // 是否"跟着最新一条走"：玩家往上翻历史时不打扰，回到底部附近后自动恢复跟随
   const stickRef = useRef(true);
@@ -214,7 +220,7 @@ export default function ChatPanel({
 
   useEffect(() => {
     if (stickRef.current) scrollToBottom();
-  }, [lines, typing?.text]);
+  }, [lines, typing?.text, investigation.facts]);
 
   // 朗读新出现的 NPC 台词：只读 kind=npc 的行，旁白/系统提示/玩家自己的话都不读。
   // 用「已读到第几行」推进而不是按 id 比较：切房间/加载更早历史会整体换掉 lines。
@@ -387,7 +393,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
   }, [map, inside]);
 
   // v2 demo：当前说话类型与本地校验（规则对齐引擎 delivery.ts，避免用户第一次点就吃 E_SCHEMA_INVALID）
-  const v2Active = Boolean(v2Modes && v2Modes.length > 0 && onSendUtterance);
+  const v2Active = !isInvestigation && Boolean(v2Modes && v2Modes.length > 0 && onSendUtterance);
   const panelRows = Object.values(panels ?? {})[0] ?? [];
   const stats = hudStats(panelRows); // v2 也扣行动点（#153 复审 P1），必须显示
   const currentMode = v2Modes?.find((m) => m.id === mode);
@@ -431,10 +437,12 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
     ...(action ? { action } : {}),
   };
   const v2Check = v2Active && v2Modes ? validateUtteranceDraft(draft, v2Modes) : { ok: true };
-  const submitDisabled = busy || !state || !v2Check.ok;
+  const submitDisabled = dockBusy || !state || (isInvestigation
+    ? !input.trim() || !investigation.view?.current
+    : !v2Check.ok);
 
   // 候选行动：只依赖 suggestions，kind 由来源给出；去重/编号在纯函数里做（见 candidates.ts）
-  const candidates = useMemo(() => buildCandidates(suggestions), [suggestions]);
+  const candidates = useMemo(() => isInvestigation ? [] : buildCandidates(suggestions), [isInvestigation, suggestions]);
 
   // 推理板快照：模块写在玩家身上的 public 属性，前端只读
   const boardSnapshot = useMemo(() => {
@@ -542,15 +550,17 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
       <div className="world-shell">
         {insideInterior ? (
           <InteriorMap
-            key={insideInterior.image}
+            key={inside ?? insideInterior.image}
             interior={insideInterior}
             npcs={interiorNpcs}
             heroSrc={`/heroes/hero-${heroId}-down.png`}
             talkingTo={talking?.id ?? ""}
-            busy={busy}
+            busy={dockBusy}
             onTalk={talkTo}
             onExit={() => setInside(null)}
             onNearbyChange={setNearby}
+            props={investigation.view?.current?.props.filter((prop) => prop.locId === inside)}
+            onInspect={(propId) => void investigation.submit({ propId })}
           />
         ) : (
           <CampusMap
@@ -559,7 +569,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             version={version}
             heroSrc={`/heroes/hero-${heroId}-down.png`}
             talkingTo={talking?.id ?? ""}
-            busy={busy}
+            busy={dockBusy}
             onTalk={talkTo}
             onEnter={onEnterScene}
             onEnterInterior={setEnteringInterior}
@@ -581,13 +591,13 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             )}
             <div>
               <strong>{pos?.name ?? "—"}</strong>
-              <span>{state ? `第 ${state.clock.day} 天 · ${phaseLabel(state.clock.phase)}` : "—"}</span>
+              {!isInvestigation && <span>{state ? `第 ${state.clock.day} 天 · ${phaseLabel(state.clock.phase)}` : "—"}</span>}
             </div>
           </div>
         </div>
 
         <div className="world-hud-right">
-          {state && (
+          {state && !isInvestigation && (
             <div className="hud-clock" data-phase={state.clock.phase}>
               <i aria-hidden="true">{PHASE_META[state.clock.phase]?.icon ?? "☀"}</i>
               <div>
@@ -615,7 +625,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
         {talking && standeeVisible && (
           <div className="standee" key={talking.id}>
             <img
-              src={`/portraits/${talking.id}.jpg`}
+              src={`/portraits/${npcArtId(talking.id)}.jpg`}
               alt=""
               onError={(e) => {
                 e.currentTarget.style.display = "none";
@@ -643,7 +653,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
               <>
                 <span className="dock-face">
                   <img
-                    src={`/portraits/${talking.id}.jpg`}
+                    src={`/portraits/${npcArtId(talking.id)}.jpg`}
                     alt=""
                     onError={(e) => {
                       e.currentTarget.style.display = "none";
@@ -661,7 +671,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             )}
           </div>
           <div className="dock-tools">
-            <button
+            {!isInvestigation && <button
               type="button"
               className="btn ghost dock-fold"
               onClick={() => {
@@ -674,8 +684,8 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
               title="打开推理板：看线索、推导、提交指控"
             >
               推理板
-            </button>
-            <button
+            </button>}
+            {!isInvestigation && <button
               type="button"
               className="btn ghost dock-fold"
               onClick={() => {
@@ -686,7 +696,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
               title="打开剧情：看当前节点与说明、检查推进条件、手动推进（调试）"
             >
               剧情
-            </button>
+            </button>}
             <button
               type="button"
               className={`btn ghost dock-fold${tts ? " on" : ""}`}
@@ -755,10 +765,19 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
           {pendingLines?.map((l, i) => (
             <BubbleLine key={`pending-${i}`} kind={l.kind} text={l.text} pending />
           ))}
+          {investigation.facts.map((text, index) => <BubbleLine key={`investigation-${index}`} kind="fact" text={text} />)}
           {typing && <BubbleLine key="typing" kind={typing.kind} text={typing.text} caret />}
           {busy && !typing && <BubbleLine kind="system" text="…" />}
           {waitingForInterjection && <BubbleLine kind="system" text="对方说完了，等你插话…" />}
         </div>
+
+        {investigation.view && <InvestigationHud view={investigation.view} />}
+        {investigation.error && (
+          <div className="err" role="alert">
+            <span>{investigation.error}</span>
+            <button type="button" className="btn retry" onClick={investigation.reload}>刷新</button>
+          </div>
+        )}
 
         {candidates.length > 0 && (
           <aside className="dock-rail" aria-label="备选行动">
@@ -859,6 +878,14 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
           className="composer"
           onSubmit={(e) => {
             e.preventDefault();
+            if (isInvestigation) {
+              if (submitDisabled) return;
+              const target = talking?.id ?? investigation.view?.current?.target;
+              void investigation.submit({ text: input, ...(target ? { target } : {}) }).then((ok) => {
+                if (ok) onInput("");
+              });
+              return;
+            }
             if (v2Active && onSendUtterance) {
               if (!v2Check.ok) return;
               const block = speakBlocked(talking ? { id: talking.id, name: talkingName } : null);
@@ -906,7 +933,9 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                 setV2Touched(true);
               }}
               placeholder={
-                v2Active
+                isInvestigation
+                  ? "输入你要调查或告诉对方的事实…"
+                  : v2Active
                   ? talking
                     ? `对${talkingName}说…（自然语言）`
                     : "公开说什么？（自然语言，点 NPC 可改为私下说）"
@@ -914,7 +943,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                     ? `对${talkingName}说…`
                     : "你要做什么？（也可以直接用 WASD 走动）"
               }
-              disabled={busy || !state}
+              disabled={dockBusy || !state || (isInvestigation && !investigation.view?.current)}
             />
           )}
           <button type="submit" disabled={submitDisabled}>

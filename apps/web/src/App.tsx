@@ -22,6 +22,7 @@ import OpeningScene from "./OpeningScene.tsx";
 import { markOpeningSeen, shouldPlayOpening } from "./opening.ts";
 import { fetchScenarios } from "./scenarios.ts";
 import type { Scenario } from "./scenarios.ts";
+import { CLOSED_STACKS_SCENARIO } from "./story-api.ts";
 import { candidatePosition, positionFromState, turnSuggestions } from "./suggestions.ts";
 import { isActionPointRow } from "./hud-stats.ts";
 import { installClickSound, setSoundOn, soundOn } from "./sfx.ts";
@@ -449,13 +450,13 @@ const [earlier, setEarlier] = useState<EarlierState>(NO_EARLIER);
             try {
               const stored = localStorage.getItem(scenarioKey(id)) ?? "";
               const wanted = opts.scenarioId ?? stored;
-              sc = scenarios.find((s) => s.id === wanted) ?? fallback;
+              sc = wanted ? scenarios.find((s) => s.id === wanted) ?? null : opts.resumed ? null : fallback;
               if (sc) localStorage.setItem(scenarioKey(id), sc.id);
               if (roomKey) localStorage.setItem(roomKey, id);
               setSavedRoomId(id);
             } catch {
               // 隐私模式读不了/写不了本地记录：用调用方给的或默认开局，不影响本局
-              sc = opts.scenarioId ? scenarios.find((s) => s.id === opts.scenarioId) ?? fallback : fallback;
+              sc = opts.scenarioId ? scenarios.find((s) => s.id === opts.scenarioId) ?? null : opts.resumed ? null : fallback;
             }
             // 同房间重进房才保留草稿/convMode；换房/新开局清空。规则抽在
             // room-local-state.ts 的纯函数里，删掉保留逻辑测试会红（三轮必做 2）。
@@ -1263,7 +1264,7 @@ await runTurn(
 
   return (
     <div className="app screen-in">
-      {screen === "game" && opening && (
+      {screen === "game" && opening && scenario?.id !== CLOSED_STACKS_SCENARIO && (
         <OpeningScene
           onDone={() => {
             markOpeningSeen();
@@ -1316,9 +1317,9 @@ await runTurn(
         >
           {sfx ? "♪" : "静音"}
         </button>
-        <div className="muted clock">
-          {state ? `第 ${state.clock.day} 天 · ${phaseLabel(state.clock.phase)}` : ""}
-        </div>
+        {state && scenario?.id !== CLOSED_STACKS_SCENARIO && (
+          <div className="muted clock">第 {state.clock.day} 天 · {phaseLabel(state.clock.phase)}</div>
+        )}
       </header>
 
       <div className="app-body">
@@ -1356,7 +1357,7 @@ await runTurn(
             roomId={roomId}
             version={stateRev}
             onOpenMap={() => setMapOpen(true)}
-            heroId={scenario?.id ?? ""}
+            heroId={scenario?.id ?? "freshman"}
             onEnterScene={enterScene}
             onSkipLog={() => getTw().skip()}
             hasEarlier={earlier.hasEarlier}

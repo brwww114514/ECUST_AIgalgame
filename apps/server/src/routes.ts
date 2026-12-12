@@ -39,6 +39,7 @@ import type { TurnCommitEvidence } from "@galgame/engine";
 import { registerDebugRoutes } from "./debug.routes.ts";
 import type { DebugGate } from "./debug.ts";
 import type { GateArbiter, StoryGate } from "./story-gate.ts";
+import { closedInvestigation, hasClosedStacks, investigateClosedStacks, InvestigationBody } from "../../../content/modules/story/closed-stacks.ts";
 import { buildStoryView, loadStoryArc } from "./story-view.ts";
 
 export interface AppDeps {
@@ -1039,6 +1040,53 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     });
     // 剧情说明是玩家可见文案，和 /state、/history 同一套认识口径：未认识的 NPC 只给占位名。
     return maskNamesDeep(view, unknownPlaceholders(access.state, deps.appearance));
+  });
+
+  app.post("/api/v1/rooms/:roomId/story", async (req, reply) => {
+    const { roomId } = req.params as { roomId: string };
+    if (!(await roomGate(roomId, reply))) return reply;
+    const parsed = InvestigationBody.safeParse(req.body);
+    if (!parsed.success) return schemaError(zodMessage(parsed.error));
+    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+    if (!access || actionsPaused(reply)) return reply;
+    const arbiter = deps.arbiter;
+    if (!arbiter) return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "剧情服务暂不可用。" });
+    return safe(reply, async () => {
+      const leave = deps.roomActivity ? deps.roomActivity.tryAcquire(roomId) : () => {};
+      if (!leave) return reply.code(409).send({ ok: false, code: "E_TURN_BUSY", message: "房间正在处理另一个行动。" });
+      try {
+        const store = deps.store as Store & { load?: (roomId: string) => Promise<number> };
+        const expectedSeq = await store.load?.(roomId);
+        const state = await store.snapshot(roomId);
+        const player = state.entities[playerOf(state, access.userId) ?? ""];
+        if (!hasClosedStacks(player)) {
+          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
+        }
+        const out = investigateClosedStacks(state, player, parsed.data);
+        if (!out.ok) {
+          return reply.code(409).send({ ok: false, code: out.error?.code, message: out.error?.message });
+        }
+        if (out.proposals.length) {
+          const seq = expectedSeq ?? 0;
+          const result = await arbiter.apply(roomId, out.proposals, {
+            v: 1, id: `evt_story_${roomId}_${seq + 1}`, roomId, seq: seq + 1,
+            ts: Date.now(), actorId: player.id, type: "tick", payload: {},
+          }, expectedSeq === undefined ? {} : { expectedSeq });
+          if (!result.ok) {
+            const code = result.error?.code ?? "E_PRECONDITION";
+            return reply.code(code === "E_STORE_FAULT" ? 503 : 409).send({
+              ok: false, code, message: "调查进度写入失败，请刷新后重试。",
+            });
+          }
+        }
+        const after = out.proposals.length ? await store.snapshot(roomId) : state;
+        return maskNamesDeep({
+          ok: true, investigation: closedInvestigation(after.entities[player.id]!), facts: out.facts ?? [],
+        }, unknownPlaceholders(after, deps.appearance));
+      } finally {
+        leave();
+      }
+    });
   });
 
   /**

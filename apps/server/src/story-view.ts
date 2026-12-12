@@ -8,6 +8,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import type { WorldState } from "../../../packages/shared/src/contract/types.ts";
+import { closedStacks } from "../../../content/modules/story/closed-stacks-data.ts";
+import { closedInvestigation, hasClosedStacks } from "../../../content/modules/story/closed-stacks.ts";
 import { episode } from "../../../content/modules/story/episode-data.ts";
 import { episodeBeat, hasEpisode } from "../../../content/modules/story/episode.ts";
 
@@ -70,6 +72,7 @@ export interface StoryView {
   gate: StoryGateBeatView | null;
   /** 两个后端开关，前端据此禁用按钮并给可读提示 */
   flags: { gate: boolean; apply: boolean };
+  investigation?: ReturnType<typeof closedInvestigation>;
 }
 
 const arcCache = new Map<string, Promise<StoryArcFile>>();
@@ -138,7 +141,8 @@ export function buildStoryView(opts: {
   const step = stringAttr(player, "story_step");
   const route = stringAttr(player, "story_route");
   const shortEpisode = player !== undefined && hasEpisode(player);
-  const gateBeat = !shortEpisode && arc.beats.find((beat) => beat.id.startsWith(GATE_BEAT_PREFIX));
+  const investigation = hasClosedStacks(player) ? closedInvestigation(player) : undefined;
+  const gateBeat = !investigation && !shortEpisode && arc.beats.find((beat) => beat.id.startsWith(GATE_BEAT_PREFIX));
   // 空 step / 结算占位 / 已收束的 end_* 都不指向剧本节点，直接不给说明，避免前端猜错。
   const current =
     step === "" || step === "end" || step.startsWith("end_")
@@ -147,8 +151,8 @@ export function buildStoryView(opts: {
   return {
     ok: true,
     roomId,
-    arcId: shortEpisode ? episode.arcId : arc.arcId,
-    title: shortEpisode ? episode.title : arc.title ?? arc.arcId,
+    arcId: investigation ? closedStacks.scenarioId : shortEpisode ? episode.arcId : arc.arcId,
+    title: investigation ? closedStacks.title : shortEpisode ? episode.title : arc.title ?? arc.arcId,
     step,
     route,
     gateApplied: player?.attrs["story_gate_b4"] === true,
@@ -158,10 +162,11 @@ export function buildStoryView(opts: {
       fate: numberAttr(player, "story_fate"),
       momentum: numberAttr(player, "story_momentum"),
     },
-    beat: shortEpisode ? episodeBeat(player) : current ? publicBeat(current) : null,
+    beat: investigation ? null : shortEpisode ? episodeBeat(player) : current ? publicBeat(current) : null,
     gate: gateBeat
       ? { id: gateBeat.id, act: gateBeat.act, ...(gateBeat.where ? { where: gateBeat.where } : {}) }
       : null,
-    flags: shortEpisode ? { gate: false, apply: false } : flags,
+    flags: investigation || shortEpisode ? { gate: false, apply: false } : flags,
+    ...(investigation ? { investigation } : {}),
   };
 }

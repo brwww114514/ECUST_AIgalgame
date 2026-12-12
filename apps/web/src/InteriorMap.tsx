@@ -1,3 +1,4 @@
+import { npcArtId } from "./ui.ts";
 /**
  * 图书馆室内地图。
  *
@@ -10,6 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import type { MapNpc } from "./api.ts";
 import type { InteriorMap } from "./interior.ts";
 import { stepExitDwell } from "./map-autoenter.ts";
+import type { StoryProp } from "./story-api.ts";
 
 const SCALE = 0.85;
 const SPEED = 380;
@@ -41,6 +43,8 @@ export interface InteriorMapProps {
   onExit: () => void;
   /** 周围可说话的 NPC（室内坐标系，距离 ≤ TALK_DIST） */
   onNearbyChange?: (ids: string[]) => void;
+  props?: StoryProp[];
+  onInspect?: (propId: string) => void;
 }
 
 export default function InteriorMap({
@@ -52,6 +56,8 @@ export default function InteriorMap({
   onTalk,
   onExit,
   onNearbyChange,
+  props,
+  onInspect,
 }: InteriorMapProps) {
   const { width: W, height: H } = interior;
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -62,6 +68,7 @@ export default function InteriorMap({
   const camRef = useRef({ x: 0, y: 0 });
   const [ready, setReady] = useState(false);
   const [nearNpc, setNearNpc] = useState<{ id: string; name: string } | null>(null);
+  const [propNudge, setPropNudge] = useState<string | null>(null);
   const [nearExit, setNearExit] = useState(false);
   /** 点了够不着的 NPC：2.2 秒的虚线脉冲圈 + 「走近一点」 */
   const [nudge, setNudge] = useState<string | null>(null);
@@ -275,6 +282,27 @@ export default function InteriorMap({
           </div>
         ))}
 
+        {props?.map((prop) => (
+          <button
+            key={prop.id}
+            type="button"
+            className="btn interior-story-prop"
+            style={{ left: Math.round(prop.x * SCALE), top: Math.round(prop.y * SCALE) }}
+            disabled={busy}
+            onClick={() => {
+              const pos = posRef.current;
+              if (!pos || Math.hypot(pos.x - prop.x, pos.y - prop.y) > TALK_DIST) {
+                setPropNudge(prop.id);
+                return;
+              }
+              setPropNudge(null);
+              onInspect?.(prop.id);
+            }}
+          >
+            {propNudge === prop.id ? `走近${prop.name}` : prop.action}
+          </button>
+        ))}
+
         {npcs.map((n) => {
           const isNear = nearNpc?.id === n.id;
           const isTalking = talkingTo === n.id;
@@ -300,7 +328,7 @@ export default function InteriorMap({
               aria-disabled={!isNear}
             >
               <img
-                src={`/portraits/npc-${n.id.replace(/^npc_/, "")}.png`}
+                src={`/portraits/npc-${npcArtId(n.id).replace(/^npc_/, "")}.png`}
                 alt=""
                 onError={(e) => (e.currentTarget.style.display = "none")}
               />

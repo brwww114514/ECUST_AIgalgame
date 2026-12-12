@@ -6,6 +6,7 @@
  * - 写：只有两种写入 —— travel 的懒安装 / tick 的模块提案，全部经 Arbiter.apply；
  * - 草案：委托 DraftEngine（状态机 + AI 生成 + published.json 落盘）。
  */
+import { hasClosedStacks } from "../../../content/modules/story/closed-stacks.ts";
 import { DEFAULT_LIMITS } from "../../../packages/engine/src/index.ts";
 import { bfs, buildAdjacencyOf } from "../../../content/modules/map/path.ts";
 import { LEASE as SIM_LEASE, PHASES, clockIndex, parseLease } from "../../../content/modules/map/lease.ts";
@@ -610,7 +611,7 @@ export class MapService {
     // 夜间密谋第二批（issue #96/#128）："进入夜间"严格按 nextPhase 的真实枚举判定。
     // 第一批（time.advance + 模块提案）保持原子不变；密谋失败只 warn，不回滚已经推进的时间。
     const enteredNight = opts.advance === true && state.clock.phase !== "night" && phase === "night";
-    if (enteredNight) {
+    if (enteredNight && !hasClosedStacks(state.entities[actorId])) {
       try {
         const plotEvents = await this.runNightPlot(roomId, after, state, actorId);
         events.push(...plotEvents);

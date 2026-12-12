@@ -1,3 +1,4 @@
+import { npcArtId } from "./ui.ts";
 /**
  * 图鉴页：这一局里你"认识"的人，以及你对他们的读数。
  *
@@ -62,7 +63,7 @@ function NpcCard({ npc }: { npc: GalleryNpc }) {
           {npc.met && (
             <img
               className="card-face"
-              src={`/portraits/${npc.id}.jpg`}
+              src={`/portraits/${npcArtId(npc.id)}.jpg`}
               alt=""
               onError={(e) => {
                 e.currentTarget.style.display = "none";

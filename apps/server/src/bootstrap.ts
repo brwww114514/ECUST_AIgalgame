@@ -75,8 +75,8 @@ import { installDeductionAudit } from "./deduction.audit.ts";
 import type { AppDeps } from "./routes.ts";
 import { StoryGateService } from "./story-gate.ts";
 import { episodeStoryView } from "./episode-story.ts";
-import { episode } from "../../../content/modules/story/episode-data.ts";
-import { startEpisode } from "../../../content/modules/story/episode.ts";
+import { closedProfiles, closedStacks } from "../../../content/modules/story/closed-stacks-data.ts";
+import { startClosedStacks } from "../../../content/modules/story/closed-stacks.ts";
 import { isStoreFault } from "./store-fault.ts";
 import { prepareDurableDirectory } from "../../../packages/engine/src/store-write.ts";
 import { scanRoomJobs } from "./room-jobs.ts";
@@ -231,6 +231,7 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
 
   // 开局剧本 / NPC 公开档案是内容数据（content/scenarios/*.json）；缺文件 = 无预设，不影响启动
   const scenarios = await loadScenarios(path.join(contentDir, "scenarios"));
+  scenarios.npcs.push(...closedProfiles.map(({ memory: _memory, ...profile }) => profile));
   // 作者注 / 关键词世界设定：纯内容层，缺文件就整段省略
   const lorebook = await loadLorebook(contentDir);
 
@@ -801,6 +802,8 @@ publicOrigin: cfg.publicOrigin,
     canonizeJudge: hasCanonize(cfg) ? "llm" : "deny_all",
     version: CONTRACT_VERSION,
     async createRoom(mode, userId, scenarioId) {
+      const isClosedStacks = mode === "solo" && scenarioId === closedStacks.scenarioId;
+      const roomWorld = isClosedStacks ? closedStacks.setting : canon;
       const roomId = `room_${now().toString(36)}${Math.floor(Math.random() * 1e3).toString(36)}`;
       // actorId 是服务端签发的房间内角色 id：客户端不得猜，建房返回值 + 存档以它为准。
       // 旧房间里的 plr_self 保持不动（兼容已有存档），新房间一律 plr_<8hex>。
@@ -839,9 +842,9 @@ publicOrigin: cfg.publicOrigin,
           updatedAt: ts,
         });
       };
-      for (const loc of canon.locs) addSeed(loc.id, "loc", loc.name, true);
-      for (const npc of canon.npcs) addSeed(npc.id, "npc", npc.name, true);
-      for (const f of canon.facts ?? []) addSeed(f.id, "fact", f.text, true);
+      for (const loc of roomWorld.locs) addSeed(loc.id, "loc", loc.name, true);
+      for (const npc of roomWorld.npcs) addSeed(npc.id, "npc", npc.name, true);
+      for (const f of isClosedStacks ? [] : canon.facts ?? []) addSeed(f.id, "fact", f.text, true);
       addSeed(actorId, "plr", "你", false);
 
       const seedEvents: Envelope[] = seeded.map((entity, i) => ({
@@ -870,12 +873,12 @@ publicOrigin: cfg.publicOrigin,
 
       // ② 其余用普通提案（通路、出生点、在场），一样过 Arbiter 校验
       const ops: Proposal[] = [];
-      for (const loc of canon.locs) {
+      for (const loc of roomWorld.locs) {
         for (const to of loc.exits ?? []) {
           ops.push({ op: "link.create", args: { kind: "located_in", from: loc.id, to }, reason: "通路" });
         }
       }
-      for (const npc of canon.npcs) {
+      for (const npc of roomWorld.npcs) {
         const loc = npc.locId ?? startLoc;
         ops.push({ op: "move.to", args: { actorId: npc.id, locId: loc }, reason: "初始位置" });
       }
@@ -884,10 +887,10 @@ publicOrigin: cfg.publicOrigin,
       // 不该等下一次移动/推进才被玩家看见。
       const startPresent = [
         actorId,
-        ...canon.npcs.filter((n) => (n.locId ?? startLoc) === startLoc).map((n) => n.id),
+        ...roomWorld.npcs.filter((n) => (n.locId ?? startLoc) === startLoc).map((n) => n.id),
       ];
       ops.push({ op: "scene.set", args: { locId: startLoc, presentIds: startPresent }, reason: "开场" });
-      if (mode === "solo" && scenarioId === episode.scenarioId) ops.push(...startEpisode(actorId));
+      if (isClosedStacks) ops.push(...startClosedStacks(actorId));
 
       // 「陌生人」的第一手记忆：每个 NPC 都不认识这个新来的玩家。
       // 提示词（S7/S8）只吃 NPC 记忆，这是在不改引擎的前提下让模型知道
@@ -896,7 +899,7 @@ publicOrigin: cfg.publicOrigin,
       //
       // 注意：memory.write 只允许写"自己的"记忆（引擎按 cause.actorId 校验），
       // 所以每个 NPC 用**自己的 actorId** 单独提交一条，不能在同一个 system 批次里代写。
-      for (const npc of canon.npcs) {
+      for (const npc of roomWorld.npcs) {
         const memCause = {
           v: 1 as const,
           id: `evt_boot_${roomId}_mem_${npc.id}`,

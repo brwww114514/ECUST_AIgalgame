@@ -1227,3 +1227,32 @@ dl { margin:0; } .row { display:flex; justify-content:space-between; font-size:1
   border-bottom: 1px solid #d8c9a3;
   transform: translateX(-50%) rotate(45deg);
 }
+
+.investigation-hud {
+  padding: 10px 12px;
+  margin: 0 12px 8px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  flex: 0 0 auto;
+}
+.investigation-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.investigation-hud p {
+  margin: 4px 0;
+}
+.investigation-journal {
+  max-height: 160px;
+  overflow-y: auto;
+}
+.investigation-journal li {
+  margin-bottom: 6px;
+}
+.interior-story-prop {
+  position: absolute;
+  translate: -50% -50%;
+  z-index: 3;
+  white-space: nowrap;
+}

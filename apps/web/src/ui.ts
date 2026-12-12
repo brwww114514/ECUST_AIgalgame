@@ -2,6 +2,11 @@
 import { httpFailMessage } from "./http.ts";
 import type { DraftStatus, MapScene, MapSceneStatus, Phase } from "./api.ts";
 
+/** 《闭架》人物有独立实体 ID，沿用源 PR 对应的角色图。 */
+export function npcArtId(id: string): string {
+  return id.replace(/^npc_closed_/, "npc_");
+}
+
 export type LineKind = "player" | "narrative" | "npc" | "system" | "fact" | "action";
 
 export interface Line {

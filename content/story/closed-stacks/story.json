@@ -1,0 +1,251 @@
+{
+  "source": "bc821861/ECUST_AIgalgame@168d238bddc30fdf79fef30b392d701e4cb1927d",
+  "scenarioId": "closed_stacks",
+  "title": "闭架",
+  "keys": {"arc": "story_arc", "step": "story_step", "route": "story_route"},
+  "briefing": {"identity": "林晓 · 历史系大二 · 图书馆学生助理", "situation": "十月二十八日 20:10，你替人值班，在闭架库门口发现管理员死在书架旁；门从里面锁着，钥匙在她口袋里。", "objective": "先弄清死者是谁，再证明你的校园卡不是你刷的。"},
+  "setting": {
+    "schemaVersion": 2,
+    "worldId": "ecust_campus",
+    "name": "华东理工大学·奉贤校区",
+    "summary": "十月二十八日晚，图书馆闭架库管理员周文英死在书架旁；门从里面锁着，钥匙在她口袋里。",
+    "rules": [
+      {
+        "id": "rule_curfew",
+        "text": "宿舍 23:00 锁门；晚归需在一楼登记，三次记过。"
+      },
+      {
+        "id": "rule_library",
+        "text": "图书馆凭校园卡借阅；闭架库需馆员签字才能进入。"
+      },
+      {
+        "id": "rule_exam",
+        "text": "考试作弊一经查实记过并全院公示，取消当年评优资格。"
+      }
+    ],
+    "locs": [
+      {
+        "id": "loc_library",
+        "name": "图书馆",
+        "exits": ["loc_teaching_1", "loc_canteen", "loc_playground", "loc_info_hall"]
+      },
+      {
+        "id": "loc_teaching_1",
+        "name": "第一教学楼",
+        "exits": ["loc_library", "loc_canteen", "loc_dorm3", "loc_info_hall"]
+      },
+      {
+        "id": "loc_canteen",
+        "name": "一食堂",
+        "exits": ["loc_library", "loc_teaching_1", "loc_dorm3", "loc_playground", "loc_health"]
+      },
+      {
+        "id": "loc_dorm3",
+        "name": "宿舍 3 号楼",
+        "exits": ["loc_canteen", "loc_teaching_1", "loc_health", "loc_activity"]
+      },
+      {
+        "id": "loc_playground",
+        "name": "操场",
+        "exits": ["loc_library", "loc_canteen", "loc_health", "loc_activity"]
+      },
+      {
+        "id": "loc_health",
+        "name": "校医院",
+        "exits": ["loc_canteen", "loc_dorm3", "loc_playground"]
+      },
+      {
+        "id": "loc_info_hall",
+        "name": "信息馆",
+        "exits": ["loc_library", "loc_teaching_1", "loc_activity"]
+      },
+      {
+        "id": "loc_activity",
+        "name": "大学生活动中心",
+        "exits": ["loc_playground", "loc_dorm3", "loc_info_hall"]
+      }
+    ],
+    "npcs": [
+      {
+        "id": "npc_closed_lin",
+        "name": "林静",
+        "role": "图书馆流通部管理员，闭架库老馆员",
+        "traits": ["林馆员", "话少", "记性好"],
+        "goal": "查清周文英的死，也怕自己成为下一个。",
+        "locId": "loc_library"
+      },
+      {
+        "id": "npc_closed_yan",
+        "name": "顾青",
+        "role": "古籍部老师，1985 年捐赠人顾明远的儿子",
+        "traits": ["顾老师", "体面", "怕查旧账"],
+        "goal": "把 1985 年捐赠名册从馆里拿走，保住父亲和自己的位置。",
+        "locId": "loc_teaching_1"
+      },
+      {
+        "id": "npc_closed_ma",
+        "name": "陈默",
+        "role": "同寝室室友，图书馆学生助理",
+        "traits": ["马大嘴", "嘴碎", "怕担责"],
+        "goal": "把借校园卡和复本的事说清楚，别被当成凶手。",
+        "locId": "loc_canteen"
+      },
+      {
+        "id": "npc_closed_zhou",
+        "name": "陆廷",
+        "role": "图书馆馆长",
+        "traits": ["周主席", "场面话满分", "记仇"],
+        "goal": "把命案和 1985 年捐赠旧账一起压下去，保住评估。",
+        "locId": "loc_teaching_1"
+      },
+      {
+        "id": "npc_closed_jin",
+        "name": "老赵",
+        "role": "一食堂小卖部老板，也做旧书买卖",
+        "traits": ["金算盘", "认钱不认人", "收旧书"],
+        "goal": "把手里那批旧书出手，别让学校查到来路。",
+        "locId": "loc_canteen"
+      },
+      {
+        "id": "npc_closed_bai",
+        "name": "老许",
+        "role": "刑警，负责闭架库命案",
+        "traits": ["白打听", "没有她不知道的事", "嘴快"],
+        "goal": "查清周文英的死因，不被馆里的人牵着走。",
+        "locId": "loc_health"
+      },
+      {
+        "id": "npc_closed_lu",
+        "name": "老孙",
+        "role": "保卫处夜班，闭架库外巡逻",
+        "traits": ["铁头", "先动手再想", "讲义气"],
+        "goal": "保住这份工作，也不想让人知道自己 18:10 离过岗。",
+        "locId": "loc_playground"
+      }
+    ],
+    "facts": [
+      {
+        "id": "fact_body",
+        "text": "十月二十八日 20:10，闭架库管理员周文英死在门内第一排书架旁；门从里面锁着，钥匙在她口袋里。"
+      },
+      {
+        "id": "fact_card",
+        "text": "一张学生助理的校园卡在 17:25 刷开过图书馆侧门；她说那个时间自己在宿舍。"
+      },
+      {
+        "id": "fact_donation",
+        "text": "1985 年古籍捐赠清单缺一种书；《四库全书总目》扉页没有捐赠小方印。"
+      }
+    ]
+  },
+  "props": {
+    "loc_library": [
+      {
+        "id": "lib_stretcher",
+        "name": "担架",
+        "x": 640,
+        "y": 830,
+        "kind": "stretcher",
+        "action": "查看工作证",
+        "inspect": "工作证上写着：周文英，五十二岁，闭架库管理员。发现时间是今晚 20:10，尸体还没凉透。",
+        "taskIds": ["t1"]
+      },
+      {
+        "id": "lib_keyboard",
+        "name": "钥匙板",
+        "x": 880,
+        "y": 560,
+        "kind": "story",
+        "icon": "钥",
+        "action": "看钥匙板",
+        "inspect": "钥匙板上少了一个钩子。标签还留着：闭架库备用。",
+        "taskIds": ["t2"]
+      },
+      {
+        "id": "lib_doorlock",
+        "name": "闭架库门锁",
+        "x": 520,
+        "y": 610,
+        "kind": "story",
+        "icon": "锁",
+        "action": "看门锁",
+        "inspect": "锁孔里有新鲜黄铜划痕。周文英的钥匙插不进去——她口袋里那把是书柜钥匙。",
+        "taskIds": ["t4"]
+      },
+      {
+        "id": "lib_keymachine",
+        "name": "旧钥匙机",
+        "x": 1320,
+        "y": 1080,
+        "kind": "story",
+        "icon": "钥",
+        "action": "查配钥匙记录",
+        "inspect": "旧钥匙机的登记本上，10 月 12 日有一条配闭架库钥匙的记录；字迹是古籍部老师的。",
+        "taskIds": ["t5"]
+      },
+      {
+        "id": "lib_cart",
+        "name": "书车",
+        "x": 800,
+        "y": 700,
+        "kind": "story",
+        "icon": "车",
+        "action": "查书车",
+        "inspect": "书车夹层里有黄铜屑；车沿上还有一小片干了的暗红痕迹。",
+        "taskIds": ["t12"]
+      }
+    ],
+    "loc_teaching_1": [
+      {
+        "id": "cls_book",
+        "name": "掏空的书",
+        "x": 1080,
+        "y": 660,
+        "kind": "story",
+        "icon": "书",
+        "action": "查看掏空的书",
+        "inspect": "《四库全书总目》的书脊是新粘的，书页被掏空；扉页没有 1985 年捐赠小方印。",
+        "taskIds": ["t13"]
+      }
+    ],
+    "loc_dorm3": [
+      {
+        "id": "dorm_bookcase",
+        "name": "床头书柜",
+        "x": 380,
+        "y": 700,
+        "kind": "story",
+        "icon": "柜",
+        "action": "打开床头书柜",
+        "inspect": "书柜里有一只铁皮盒，盒里是现金、收据和几张旧照片；账本最后一笔停在 10 月 20 日。",
+        "taskIds": ["t10"]
+      }
+    ],
+    "loc_info_hall": [
+      {
+        "id": "info_archive",
+        "name": "1985 年档案柜",
+        "x": 1290,
+        "y": 370,
+        "kind": "story",
+        "icon": "档",
+        "action": "翻 1985 年清单",
+        "inspect": "清单列了十二种书，馆里只登记十一种；第十二行墨色更深，扉页没有捐赠小方印。",
+        "taskIds": ["t6"]
+      }
+    ],
+    "loc_activity": [
+      {
+        "id": "act_roster",
+        "name": "名册",
+        "x": 800,
+        "y": 620,
+        "kind": "story",
+        "icon": "册",
+        "action": "把名册放在桌上",
+        "inspect": "名册、账本和物证都在你手里；活动中心的彩排声从门缝里漏出来。",
+        "taskIds": ["t15"]
+      }
+    ]
+  }
+}

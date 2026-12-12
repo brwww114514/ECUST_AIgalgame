@@ -1,3 +1,4 @@
+import { hasClosedStacks } from "../../../content/modules/story/closed-stacks.ts";
 import { episodeAction, hasEpisode } from "../../../content/modules/story/episode.ts";
 /**
  * 推理板服务端动作（3.9.0）：board / link / accuse。
@@ -208,6 +209,9 @@ export class DeductionService {
     const playerId = viewer ?? playerIdOf(state);
     const ctx = this.context(roomId, playerId, state);
     const player = state.entities[playerId];
+    if (hasClosedStacks(player)) {
+      return { ok: false, facts: [], applied: 0, board: null, code: "E_PRECONDITION", message: "《闭架》请通过调查行动推进。" };
+    }
     const shortEpisode = player !== undefined && hasEpisode(player);
     // A5：已结案/已推结论从运行时投影读，通过工具参数交给模块（模块不直接读文件）
     const projection = this.projection && !shortEpisode ? await this.projection.load(roomId, playerId) : undefined;

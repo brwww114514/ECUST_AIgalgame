@@ -1,3 +1,4 @@
+import { npcArtId } from "./ui.ts";
 /**
  * 校园大地图：直接在奉贤校区的底图上走。
  *
@@ -705,7 +706,7 @@ export default function CampusMap({
               {/* 走近时头顶浮一句短台词：只提示"可以聊"，不打断你走路 */}
               {isNear && !talkingTo && mutter && <span className="campus-mutter">{mutter}</span>}
               <img
-                src={`/portraits/npc-${n.id.replace(/^npc_/, "")}-${walk?.dir ?? "down"}.png`}
+                src={`/portraits/npc-${npcArtId(n.id).replace(/^npc_/, "")}-${walk?.dir ?? "down"}.png`}
                 alt=""
                 onError={(e) => (e.currentTarget.style.display = "none")}
               />

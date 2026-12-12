@@ -3,7 +3,7 @@
  *
  * 判定与写入都在服务端：前端只转发，不自己算推进条件、不改状态。
  */
-import { GameError, apiFetch, httpErrorFrom } from "./http.ts";
+import { GameError, apiFetch, httpErrorFrom, jsonHeaders } from "./http.ts";
 
 export interface StoryBeat {
   id: string;
@@ -20,6 +20,30 @@ export interface StoryGateBeat {
   where?: string;
 }
 
+export const CLOSED_STACKS_SCENARIO = "closed_stacks";
+
+export interface StoryProp {
+  id: string;
+  name: string;
+  action: string;
+  x: number;
+  y: number;
+  locId: string;
+}
+
+export interface Investigation {
+  step: string;
+  completed: number;
+  total: number;
+  briefing: { identity: string; situation: string; objective: string };
+  current: {
+    title: string; detail: string; location: string; locId: string; clue: string; target?: string; props: StoryProp[];
+  } | null;
+  journal: string[];
+}
+
+export type InvestigationAction = { text: string; target?: string } | { propId: string };
+
 export interface StoryView {
   ok: true;
   roomId: string;
@@ -35,6 +59,7 @@ export interface StoryView {
     momentum: number | null;
   };
   beat: StoryBeat | null;
+  investigation?: Investigation;
   gate: StoryGateBeat | null;
   /** gate = GALGAME_STORY_GATE=1；apply = 再加 GALGAME_STORY_GATE_APPLY=1 */
   flags: { gate: boolean; apply: boolean };
@@ -66,8 +91,8 @@ export function storyGateApplyPath(roomId: string): string {
 }
 
 /** 当前剧情状态 + 剧本节点说明（只读） */
-export async function fetchStoryView(roomId: string): Promise<StoryView> {
-  const res = await apiFetch(storyPath(roomId));
+export async function fetchStoryView(roomId: string, signal?: AbortSignal): Promise<StoryView> {
+  const res = await apiFetch(storyPath(roomId), { signal });
   if (!res.ok) throw await httpErrorFrom(res, "剧情");
   const body = (await res.json()) as StoryView | { ok?: false; code?: string; message?: string };
   if (body?.ok !== true) {
@@ -90,4 +115,16 @@ export async function applyStoryGate(roomId: string): Promise<StoryGateResult> {
   const res = await apiFetch(storyGateApplyPath(roomId), { method: "POST" });
   if (!res.ok) throw await httpErrorFrom(res, "剧情推进");
   return (await res.json()) as StoryGateResult;
+}
+
+
+export async function submitInvestigation(roomId: string, step: string, action: InvestigationAction, signal: AbortSignal) {
+  const res = await apiFetch(storyPath(roomId), {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({ step, ...action }),
+    signal,
+  });
+  if (!res.ok) throw await httpErrorFrom(res, "调查");
+  return (await res.json()) as { investigation: Investigation; facts: string[] };
 }

@@ -11,6 +11,7 @@
  */
 import type { Module, ModuleContext, Phase, Proposal } from "../../../packages/shared/src/contract/types.ts";
 import { playerIdOf } from "../../lib/players.ts";
+import { hasClosedStacks } from "./closed-stacks.ts";
 import { hasEpisode } from "./episode.ts";
 import arcJson from "../../story/arc.json" with { type: "json" };
 import fateJson from "../../story/fate.json" with { type: "json" };
@@ -128,7 +129,8 @@ function closeArc(playerId: string, view: StoryView): Proposal[] {
 
 export function planTick(ctx: ModuleContext): Proposal[] {
   const playerId = playerIdOf(ctx.state, ctx.actorId);
-  if (hasEpisode(ctx.query.entity(playerId))) return [];
+  const player = ctx.query.entity(playerId);
+  if (hasClosedStacks(player) || hasEpisode(player)) return [];
   const view = viewOf(ctx, playerId);
 
   // 尚未开局：第一个 tick 把 arc / 首节点写上

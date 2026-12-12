@@ -4,6 +4,7 @@ import { join } from "node:path";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { startEpisode } from "../../../content/modules/story/episode.ts";
 import { episode, episodeCase } from "../../../content/modules/story/episode-data.ts";
 import { buildNpcPrompt } from "../../../packages/engine/src/v2/npc-agent.ts";
 import { loadConversationPolicy, loadModes } from "../../../packages/engine/src/v2/delivery.ts";
@@ -41,12 +42,19 @@ async function setup() {
   return { app, deps, directory, close };
 }
 
-async function start(app: Awaited<ReturnType<typeof setup>>["app"]) {
+async function start(app: Awaited<ReturnType<typeof setup>>["app"], deps: Awaited<ReturnType<typeof setup>>["deps"]) {
   const response = await app.inject({
     method: "POST", url: "/api/v1/rooms", headers: origin, payload: { mode: "solo", scenarioId: episode.scenarioId },
   });
   expect(response.statusCode).toBe(200);
   const room = roomSchema.parse(response.json());
+  // 模拟升级前已经开出的短篇房间，后续请求和恢复走现有存档链路。
+  const seq = (await deps.store.events(room.roomId, 0, 1000)).at(-1)?.seq ?? 0;
+  const seeded = await deps.arbiter!.apply(room.roomId, startEpisode(room.actorId), {
+    v: 1, id: "evt_legacy_episode", roomId: room.roomId, seq: seq + 1,
+    ts: Date.now(), actorId: room.actorId, type: "room.bootstrap", payload: {},
+  }, { expectedSeq: seq });
+  expect(seeded.ok).toBe(true);
   const request = async (path: string, payload?: object) => {
     const res = await app.inject({
       method: payload ? "POST" : "GET", headers: origin, url: `/api/v1/rooms/${room.roomId}/${path}`, payload,
@@ -66,7 +74,7 @@ describe("空白页短篇的真实 HTTP 链路", () => {
   it("只给当前 NPC 注入自己的保密事项和已见证档案", async () => {
     const { app, deps, close } = await setup();
     try {
-      const room = await start(app);
+      const room = await start(app, deps);
       const clue = episode.clues[0];
       const bai = "npc_bai";
       const role = episode.knowledge[bai];
@@ -126,7 +134,7 @@ describe("空白页短篇的真实 HTTP 链路", () => {
   it("剧情是独立动态段：不与世界设定混在一起", async () => {
     const { app, deps, close } = await setup();
     try {
-      const room = await start(app);
+      const room = await start(app, deps);
       const state = await deps.store.snapshot(room.roomId);
       const story = episodeStoryView(state, "npc_bai");
       expect(story).toBeDefined();
@@ -176,8 +184,8 @@ describe("空白页短篇的真实 HTTP 链路", () => {
     try {
       const catalog = await app.inject({ method: "GET", url: "/api/v1/scenarios", headers: origin });
       const openings = z.object({ openings: z.array(z.object({ id: z.string(), opening: z.array(z.string()) })) });
-      expect(openings.parse(catalog.json()).openings.find(({ id }) => id === episode.scenarioId)?.opening).toHaveLength(3);
-      const room = await start(app);
+      expect(openings.parse(catalog.json()).openings.some(({ id }) => id === episode.scenarioId)).toBe(false);
+      const room = await start(app, deps);
       const opening = storySchema.parse(await room.request("story"));
       expect(opening).toMatchObject({ arcId: episode.arcId, step: episode.bootStep, route: "" });
 

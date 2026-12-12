@@ -56,7 +56,7 @@ export default function AuthScreen({ status, notice, onAuthed, onVisitor }: Auth
     <div className="auth-screen">
       <div className="auth-mark" aria-hidden="true" />
       <div className="auth-card">
-        <p className="title-mark">ECUST · 奉贤校区 · 九月</p>
+        <p className="title-mark">ECUST · 奉贤校区 · 十月</p>
         <h1 className="auth-title">
           登录 <span>AI 校园</span>
         </h1>

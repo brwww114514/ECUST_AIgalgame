@@ -1,7 +1,7 @@
 import { z } from "zod";
-import scriptJson from "../../story/closed-stacks/story.json" with { type: "json" };
-import tasksJson from "../../story/closed-stacks/tasks.json" with { type: "json" };
-import profilesJson from "../../story/closed-stacks/profiles.json" with { type: "json" };
+import scriptJson from "./story.json" with { type: "json" };
+import tasksJson from "./tasks.json" with { type: "json" };
+import profilesJson from "./profiles.json" with { type: "json" };
 
 const text = z.string().min(1);
 const notes = z.array(text);

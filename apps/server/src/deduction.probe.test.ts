@@ -5,7 +5,7 @@
  * 首次指控会走模块 legacy 分支把 `deduction_solved`（含 solutionId）写回 attrs，
  * `/state` 又能读到答案。本测试用真 store + 真 ModuleHost + 真 Arbiter 锁死该行为。
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -15,6 +15,11 @@ import { makeRoom } from "@galgame/testkit";
 import { DefaultArbiter, FileStore, JsonRegistry, ModuleHost } from "../../../packages/engine/src/index.ts";
 import { DeductionService } from "./deduction.service.ts";
 import { DeductionStateStore } from "./deduction.state.ts";
+
+vi.mock("../../../content/deduction/active.json", async () => ({ default: {
+  case: (await import("../../../content/modules/deduction/test-fixtures/case.json")).default,
+  plots: (await import("../../../content/modules/deduction/test-fixtures/plots.json")).default.plots,
+} }));
 
 const CONTENT = fileURLToPath(new URL("../../../content", import.meta.url));
 const ROOM = "room_probe";
@@ -52,9 +57,9 @@ describe("端点路径不写答案 attrs（真实链路）", () => {
     store.append(
       ROOM,
       seed({
-        deduction_evidence: "e_door_log,e_theft_report,e_shen_chi_file",
-        deduction_facts: "f_shen_chi",
-        deduction_solved: "q_why:sol_why_zhou",
+        deduction_evidence: "e_door_log,e_theft_report,e_operator_a_file",
+        deduction_facts: "f_operator_a",
+        deduction_solved: "q_why:sol_why_record",
       }),
     );
     await store.flush(ROOM);
@@ -74,7 +79,7 @@ describe("端点路径不写答案 attrs（真实链路）", () => {
         llm: { async chat() { throw new Error("不应调模型"); } },
         dataDir,
       });
-      const result = await service.run(ROOM, "accuse", { question: "q_who", answer: "shen_chi" });
+      const result = await service.run(ROOM, "accuse", { question: "q_who", answer: "operator_a" });
       if (!result.ok) throw new Error(`PROBE_RESULT ${JSON.stringify(result)}`);
       await store.flush(ROOM);
 
@@ -87,7 +92,7 @@ describe("端点路径不写答案 attrs（真实链路）", () => {
 
       // 旧档迁移 + 本次结案都在投影里
       const projection = await new DeductionStateStore(dataDir).load(ROOM, "plr_self");
-      expect(projection?.solved).toMatchObject({ q_who: "sol_who_shen_chi", q_why: "sol_why_zhou" });
+      expect(projection?.solved).toMatchObject({ q_who: "sol_who_operator_a", q_why: "sol_why_record" });
 
       // 第二次调用读到投影（不再依赖 attrs）
       const board = await service.run(ROOM, "board", {});

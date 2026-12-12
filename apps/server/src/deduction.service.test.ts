@@ -141,8 +141,8 @@ describe("DeductionService：A5 运行时投影", () => {
   it("把投影作为 caseState 传给模块，并把模块回传的 data 落盘", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "deduction-service-"));
     const seen: { args?: Record<string, unknown> } = {};
-    const service = new DeductionService(depsWith(dir, seen, { solved: { q_who: "sol_who_shen_chi" } }));
-    const result = await service.run("room_p", "accuse", { question: "q_who", answer: "shen_chi" });
+    const service = new DeductionService(depsWith(dir, seen, { solved: { q_who: "sol_who_operator_a" } }));
+    const result = await service.run("room_p", "accuse", { question: "q_who", answer: "operator_a" });
     expect(result.ok).toBe(true);
     // 端点始终传投影（新游戏为空投影）+ migrateLegacy：模块永不写 attrs（#164 B5/B4）
     expect(seen.args?.caseState).toEqual({ solved: {}, facts: [] });
@@ -151,7 +151,7 @@ describe("DeductionService：A5 运行时投影", () => {
     const saved = JSON.parse(readFileSync(path.join(dir, "deduction", "room_p", "plr_self.json"), "utf8")) as {
       solved: Record<string, string>;
     };
-    expect(saved.solved).toEqual({ q_who: "sol_who_shen_chi" });
+    expect(saved.solved).toEqual({ q_who: "sol_who_operator_a" });
   });
 
   it("已有投影会先读出来再传进去（跨请求保持）", async () => {
@@ -217,7 +217,7 @@ describe("F4（#164 B6）：seq 先取 / viaEndpoint / 落盘失败可见", () =
       },
       llm: { chat: async () => ({ raw: "{}", usage: { promptTokens: 0, completionTokens: 0, calls: 0 }, model: "t", latencyMs: 0 }) },
     } as unknown as DeductionServiceDeps;
-    await new DeductionService(deps).run("room_via", "accuse", { question: "q_who", answer: "shen_chi" });
+    await new DeductionService(deps).run("room_via", "accuse", { question: "q_who", answer: "operator_a" });
     expect(seen.args?.viaEndpoint).toBe(true);
   });
 
@@ -241,7 +241,7 @@ describe("F4（#164 B6）：seq 先取 / viaEndpoint / 落盘失败可见", () =
       modules: { callTool: async () => ({ ok: true, facts: [], proposals: [], data: { solved: { q_who: "sol_x" } } }) },
       llm: { chat: async () => ({ raw: "{}", usage: { promptTokens: 0, completionTokens: 0, calls: 0 }, model: "t", latencyMs: 0 }) },
     } as unknown as DeductionServiceDeps;
-    const result = await new DeductionService(deps).run("room_warn", "accuse", { question: "q_who", answer: "shen_chi" });
+    const result = await new DeductionService(deps).run("room_warn", "accuse", { question: "q_who", answer: "operator_a" });
     expect(result.ok).toBe(true);
     expect(result.warning).toBeTruthy();
   });
@@ -266,8 +266,8 @@ describe("并发 accuse（#165 P2-8）", () => {
     } as unknown as DeductionServiceDeps;
     const service = new DeductionService(deps);
     const results = await Promise.all([
-      service.run("room_conc2", "accuse", { question: "q_who", answer: "shen_chi" }),
-      service.run("room_conc2", "accuse", { question: "q_who", answer: "shen_chi" }),
+      service.run("room_conc2", "accuse", { question: "q_who", answer: "operator_a" }),
+      service.run("room_conc2", "accuse", { question: "q_who", answer: "operator_a" }),
     ]);
     expect(results.filter((r) => r.ok)).toHaveLength(1);
     expect(results.filter((r) => !r.ok && r.code === "E_RATE_LIMITED")).toHaveLength(1);
@@ -312,7 +312,7 @@ describe("#165 P2-2：E_SEQ_GAP 有界重试与失败计次", () => {
         return applies === 1 ? { ok: false, error: { code: "E_SEQ_GAP", message: "seq 变了" } } : { ok: true, events: [], rejected: [] };
       },
     } as unknown as DeductionServiceDeps["arbiter"];
-    const result = await new DeductionService(deps).run("room_retry", "accuse", { question: "q_who", answer: "shen_chi" });
+    const result = await new DeductionService(deps).run("room_retry", "accuse", { question: "q_who", answer: "operator_a" });
     expect(result.ok).toBe(true);
     expect(applies).toBe(2);
     expect(moduleCalls).toBe(2);
@@ -323,9 +323,9 @@ describe("#165 P2-2：E_SEQ_GAP 有界重试与失败计次", () => {
     deps.modules = { callTool: async () => ({ ok: true, facts: [], proposals: boardProposal }) } as unknown as DeductionServiceDeps["modules"];
     deps.arbiter = { apply: async () => ({ ok: false, error: { code: "E_SEQ_GAP", message: "seq 变了" } }) } as unknown as DeductionServiceDeps["arbiter"];
     const service = new DeductionService(deps);
-    const first = await service.run("room_quota", "accuse", { question: "q_who", answer: "shen_chi" });
+    const first = await service.run("room_quota", "accuse", { question: "q_who", answer: "operator_a" });
     expect(first.ok).toBe(false);
     expect(first.retryable).toBe(true);
-    expect((await service.run("room_quota", "accuse", { question: "q_who", answer: "shen_chi" })).code).toBe("E_RATE_LIMITED");
+    expect((await service.run("room_quota", "accuse", { question: "q_who", answer: "operator_a" })).code).toBe("E_RATE_LIMITED");
   });
 });

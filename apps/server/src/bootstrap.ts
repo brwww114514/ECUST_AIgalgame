@@ -73,10 +73,8 @@ import { DeductionService } from "./deduction.service.ts";
 import { guardLlm, loadProtectedKeys, protectedKeysProvider } from "./proposal-guard.ts";
 import { installDeductionAudit } from "./deduction.audit.ts";
 import type { AppDeps } from "./routes.ts";
-import { StoryGateService } from "./story-gate.ts";
-import { episodeStoryView } from "./episode-story.ts";
-import { closedProfiles, closedStacks } from "../../../content/modules/story/closed-stacks-data.ts";
-import { startClosedStacks } from "../../../content/modules/story/closed-stacks.ts";
+import { closedProfiles, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
+import { closedStacksKnowledge, startClosedStacks } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import { isStoreFault } from "./store-fault.ts";
 import { prepareDurableDirectory } from "../../../packages/engine/src/store-write.ts";
 import { scanRoomJobs } from "./room-jobs.ts";
@@ -552,9 +550,9 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
       llm: guardedLlm,
       modes: conversationModes,
       policy: conversationPolicy,
-      // 全局 lorebook / 作者注继续走 worldInfo；短篇剧情走独立 story 视图，不再经 worldInfo 短路替换。
+      // 全局 lorebook 走 worldInfo，剧本角色的知识走独立 story 视图。
       ...(worldInfoFor ? { worldInfo: worldInfoFor } : {}),
-      story: (state, npcId) => episodeStoryView(state, npcId),
+      story: closedStacksKnowledge,
     }),
     audit: conversationAudit,
     budget: talkBudget,
@@ -707,27 +705,11 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
 
   const debugGate = createDebugGate(cfg.debugPassphrase ?? "");
 
-  const storyGate = cfg.storyGate?.enabled
-    ? new StoryGateService({
-        store,
-        memory,
-        arbiter,
-        contentDir: path.resolve(cfg.contentDir),
-        config: {
-          model: cfg.storyGate.model,
-          timeoutMs: cfg.storyGate.timeoutMs,
-          keyFile: cfg.storyGate.keyFile,
-          applyCooldownMs: cfg.storyGate.applyCooldownMs,
-        },
-      })
-    : undefined;
-
   return {
     store,
     arbiter,
     memory,
     debugGate,
-    ...(storyGate ? { storyGate, storyGateApply: cfg.storyGate?.applyEnabled === true } : {}),
     canonize,
     impressions,
     worldRoom,
@@ -769,7 +751,6 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     roomActivity,
     settings,
     registry,
-    contentDir,
     scenarios,
     appearance: appearanceById(scenarios),
     trustUserHeader: cfg.trustUserHeader,

@@ -6,6 +6,7 @@
  *
  * 单独成文件：routes.ts 同时被另一个分支改动，新增端点集中在一个区块里减少冲突。
  */
+import { retiredSaveIds } from "./retired-saves.ts";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { WorldState } from "../../../packages/shared/src/contract/types.ts";
 import type { AppDeps } from "./routes.ts";
@@ -31,9 +32,13 @@ export function registerResumeRoutes(app: FastifyInstance, deps: AppDeps, helper
     const userId = userIdOf(req, deps);
     if (!userId) return missingUser(reply);
     const saves = deps.saves ? await deps.saves.list(userId) : [];
-    // issue #98：附槽映射（旧索引 slots 缺省 → 空数组）
+    const retired = await retiredSaveIds(deps.store, saves);
     const slots = deps.saves ? await deps.saves.listSlots(userId) : [];
-    return { ok: true, userId, saves, slots };
+    return {
+      ok: true, userId,
+      saves: saves.filter(({ roomId }) => !retired.has(roomId)),
+      slots: slots.filter(({ roomId }) => !retired.has(roomId)),
+    };
   });
 
   app.delete("/api/v1/me/saves/:roomId", async (req, reply) => {

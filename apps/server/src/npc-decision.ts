@@ -8,7 +8,7 @@
  * 默认关闭（content/sim/policy.json 的 decision.enabled=false）：这是唯一会给每个
  * NPC 花 LLM 钱的循环，必须由内容配置显式打开，并受 maxPerBeat/hourlyCalls 限制。
  */
-import { isClosedStacksRoom } from "../../../content/modules/story/closed-stacks.ts";
+import { isClosedStacksRoom, isRetiredStoryRoom } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import { z } from "zod";
 
 /** 调试开关：GALGAME_DEBUG_SIM=1 时打印每次决策的模型原文与落库结果（试玩验收用）。 */
@@ -286,7 +286,7 @@ export class NpcDecisionService {
     const policy = this.deps.policy;
     if (!policy.enabled) return;
     const snapshot = state ?? (await this.deps.store.snapshot(roomId));
-    if (isClosedStacksRoom(snapshot)) return;
+    if (isClosedStacksRoom(snapshot) || isRetiredStoryRoom(snapshot)) return;
     if (policy.intervalTicks > 1 && snapshot.clock.tick % policy.intervalTicks !== 0) return;
 
     const hour = hourKey(this.now());

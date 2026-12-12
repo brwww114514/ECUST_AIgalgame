@@ -3,16 +3,21 @@
  * 真 createApp（真 FileStore / 真 Arbiter / 真 registry）+ 真 ModuleHost（扫 content/modules）。
  *
  * 验证的是「作者线 → 查线索 → 推理板能看到」这一整条：
- *   deduction.tick 种下作者 plot（id 固定） → investigate.probe → 落库标记实体 → deduction.board 读到线索
+ *   deduction.board 种下作者 plot（id 固定） → investigate.probe → 落库标记实体 → deduction.board 读到线索
  */
 import Fastify from "fastify";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { tempDir, makeCtx } from "@galgame/testkit";
 import { ModuleHost } from "../../../packages/engine/src/modules.ts";
 import type { Envelope } from "../../../packages/shared/src/contract/types.ts";
 import { createApp } from "./bootstrap.ts";
 import type { ServerConfig } from "./config.ts";
 import { registerRoutes } from "./routes.ts";
+
+vi.mock("../../../content/deduction/active.json", async () => ({ default: {
+  case: (await import("../../../content/modules/deduction/test-fixtures/case.json")).default,
+  plots: (await import("../../../content/modules/deduction/test-fixtures/plots.json")).default.plots,
+} }));
 
 const ORIGIN = { origin: "https://galgame.test" };
 
@@ -66,14 +71,14 @@ async function setup() {
 }
 
 describe("推理引擎：真实链路", () => {
-  it("deduction.tick 种下作者线，且幂等（第二次 tick 不再产出）", async () => {
+  it("deduction.board 种下作者线，且幂等（第二次打开不再产出）", async () => {
     const { host, ctxOf, seed } = await setup();
     const first = await seed("a");
     const ids = first.map((p) => (p.args as { id?: string }).id);
-    expect(ids).toContain("case_lab");
+    expect(ids).toContain("case_handover");
 
     const { state, ctx } = await ctxOf();
-    expect(state.plots.map((p) => p.id)).toEqual(expect.arrayContaining(["case_lab", "case_shen", "case_deal", "case_journal"]));
+    expect(state.plots.map((p) => p.id)).toEqual(expect.arrayContaining(["case_handover", "case_signature", "case_review", "case_register"]));
 
     const again = await host.callTool("deduction.board", {}, ctx);
     // 幂等只针对"铺线"：第二次不该再产出 plot.upsert（快照同步提案只在内容变了才写）
@@ -99,10 +104,15 @@ describe("推理引擎：真实链路", () => {
     const after = await ctxOf();
     const board = await host.callTool("deduction.board", {}, after.ctx);
     expect(board.ok).toBe(true);
-    const text = (board.facts ?? []).join("\n");
-    // 作者线 case_lab 的 leak 0/1 → e_door_log / e_theft_report
-    expect(text).toContain("门禁记录");
-    expect(text).toContain("失窃报告");
+    const snap = board.proposals.find((proposal) => proposal.op === "attr.set" && proposal.args.key === "deduction_board");
+    expect(snap?.args.value).toEqual(expect.any(String));
+    expect(JSON.parse(String(snap?.args.value))).toMatchObject({
+      evidence: expect.arrayContaining([
+        expect.objectContaining({ id: "e_door_log" }),
+        expect.objectContaining({ id: "e_theft_report" }),
+      ]),
+      questions: expect.arrayContaining([expect.objectContaining({ id: "q_who" })]),
+    });
   });
 
   it("线索齐了之后 deduction.link 能推出结论，并产出 attr.set", async () => {
@@ -125,7 +135,7 @@ describe("推理引擎：真实链路", () => {
     const { host, ctxOf, seed } = await setup();
     await seed("d");
     const { ctx } = await ctxOf();
-    const accuse = await host.callTool("deduction.accuse", { viaEndpoint: true, question: "q_who", answer: "shen_chi" }, ctx);
+    const accuse = await host.callTool("deduction.accuse", { viaEndpoint: true, question: "q_who", answer: "operator_a" }, ctx);
     expect(accuse.ok).toBe(true);
     expect(accuse.proposals).toHaveLength(0);
     expect((accuse.facts ?? []).join("")).toContain("证据还不够");

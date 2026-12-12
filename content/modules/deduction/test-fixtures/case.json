@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 1,
+  "caseId": "fixture_equipment",
+  "title": "设备移交测试案",
+  "judge": {
+    "kind": "model",
+    "votes": 3,
+    "timeoutMs": 4000
+  },
+  "sources": [
+    {
+      "plot": "case_handover",
+      "leak": 0,
+      "evidence": "e_door_log"
+    },
+    {
+      "plot": "case_handover",
+      "leak": 1,
+      "evidence": "e_theft_report"
+    },
+    {
+      "plot": "case_signature",
+      "leak": 0,
+      "evidence": "e_operator_a_file"
+    },
+    {
+      "plot": "case_review",
+      "leak": 0,
+      "evidence": "e_deal_ledger"
+    },
+    {
+      "plot": "case_register",
+      "leak": 0,
+      "evidence": "e_ledger_paper"
+    }
+  ],
+  "questions": [
+    {
+      "id": "q_who",
+      "text": "谁移交了设备？",
+      "answers": [
+        {
+          "id": "operator_a",
+          "label": "候选 1"
+        },
+        {
+          "id": "npc_zhou",
+          "label": "候选 2"
+        },
+        {
+          "id": "npc_bai",
+          "label": "候选 3"
+        },
+        {
+          "id": "npc_jin",
+          "label": "候选 4"
+        },
+        {
+          "id": "npc_lu",
+          "label": "候选 5"
+        }
+      ]
+    },
+    {
+      "id": "q_why",
+      "text": "为什么移交设备？",
+      "answers": [
+        {
+          "id": "destroy_evidence",
+          "label": "候选 1"
+        },
+        {
+          "id": "frame_zhou",
+          "label": "候选 2"
+        },
+        {
+          "id": "sell_parts",
+          "label": "候选 3"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "e_door_log",
+      "name": "第一份交接记录"
+    },
+    {
+      "id": "e_theft_report",
+      "name": "第二份交接记录"
+    },
+    {
+      "id": "e_operator_a_file",
+      "name": "签收单"
+    },
+    {
+      "id": "e_deal_ledger",
+      "name": "检查表"
+    },
+    {
+      "id": "e_ledger_paper",
+      "name": "第三份交接记录"
+    }
+  ],
+  "facts": [
+    {
+      "id": "f_insider",
+      "name": "由内部人员交接",
+      "hint": "还缺一条交接记录"
+    },
+    {
+      "id": "f_operator_a",
+      "name": "经办人 A 移交设备",
+      "hint": "还缺一条交接记录"
+    },
+    {
+      "id": "f_review_complete",
+      "name": "内部人员核验",
+      "hint": "还缺一条交接记录"
+    }
+  ],
+  "rules": [
+    {
+      "id": "r1",
+      "when": [
+        "e_door_log",
+        "e_theft_report"
+      ],
+      "concludes": "f_insider"
+    },
+    {
+      "id": "r2",
+      "when": [
+        "f_insider",
+        "e_operator_a_file"
+      ],
+      "concludes": "f_operator_a"
+    },
+    {
+      "id": "r3",
+      "when": [
+        "e_deal_ledger",
+        "f_operator_a"
+      ],
+      "concludes": "f_review_complete"
+    }
+  ],
+  "solutions": [
+    {
+      "id": "sol_who_operator_a",
+      "question": "q_who",
+      "answer": "operator_a",
+      "requiresFacts": [
+        "f_operator_a"
+      ],
+      "minEvidence": 3
+    },
+    {
+      "id": "sol_why_evidence",
+      "question": "q_why",
+      "answer": "destroy_evidence",
+      "requiresFacts": [
+        "f_insider"
+      ],
+      "minEvidence": 2
+    }
+  ]
+}

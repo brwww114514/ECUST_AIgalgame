@@ -685,53 +685,6 @@
   color: #3f3113 !important;
 }
 
-/* ---------------------------------------------------------------- 开场 OP（星露谷式） */
-.opening-scene {
-  position: fixed; inset: 0; z-index: 90;
-  display: flex; align-items: center; justify-content: center;
-  background: #07080c; cursor: pointer; user-select: none;
-}
-.opening-shot {
-  max-width: 760px; padding: 0 32px; text-align: center;
-  animation: opening-in .8s ease both;
-}
-.opening-text {
-  margin: 0;
-  font-family: "Zpix", "PingFang SC", "Microsoft YaHei", sans-serif;
-  font-size: clamp(18px, 2.4vw, 28px);
-  line-height: 1.9; letter-spacing: 2px;
-  color: #f2e7cf;
-}
-.opening-shot.title .opening-text {
-  font-size: clamp(32px, 5vw, 54px);
-  letter-spacing: 10px; color: #ffcf5c;
-}
-.opening-note {
-  margin: 16px 0 0;
-  font-size: 13px; letter-spacing: 2px; color: #8a7a5c;
-}
-.opening-skip {
-  position: absolute; right: 22px; bottom: 22px;
-  background: transparent; border: 2px solid #3a3225; border-radius: 2px;
-  color: #8a7a5c; font: inherit; font-size: 12px; padding: 4px 10px; cursor: pointer;
-}
-.opening-skip:hover { border-color: #ffcf5c; color: #ffcf5c; }
-
-
-@keyframes opening-in {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: none; }
-}
-
-/* OP 逐字打字：光标跟最后打出来的那个字 */
-.opening-caret {
-  display: inline-block; width: 0.5em; height: 1em;
-  margin-left: 2px; vertical-align: -0.15em;
-  background: #ffcf5c;
-  animation: opening-caret 1s steps(2) infinite;
-}
-@keyframes opening-caret { 50% { opacity: 0; } }
-
 /* 离得太远时点 NPC：虚线脉冲圈 + 标题后缀，指引"走近一点" */
 .campus-npc.nudge::after {
   content: "";
@@ -756,8 +709,6 @@
   animation-duration: 1.8s !important;
 }
 
-/* 开场 OP 的光标同样放慢（2s），颜色保持标题金 */
-.opening-caret { animation-duration: 2s; }
 /* 底部 UI 再压一档：输入框与按钮更薄，减少视觉重量 */
 .dialog-dock .composer input,
 .dialog-dock .composer textarea {
@@ -811,40 +762,3 @@
 /* 推理板：按问题分组的指控区 */
 .deduction-question-block { margin-bottom: 8px; }
 .deduction-question { margin: 2px 0 4px; color: var(--px-ink); line-height: 1.5; }
-
-/* ---------------------------------------------------------------- 剧情（悬浮面板，复用推理板外框） */
-.story-board { width: min(400px, 38vw); }
-.story-meta {
-  margin: 2px 0 6px; font-size: 13px; font-weight: 700; color: #9a4a12;
-}
-.story-status {
-  list-style: none; margin: 0; padding: 0;
-  display: flex; flex-direction: column; gap: 3px;
-  line-height: 1.5; color: var(--px-ink);
-}
-.story-status li { word-break: break-word; }
-.story-status code { font-size: 12px; color: var(--px-ink-soft); }
-.story-brief {
-  margin: 2px 0 4px; padding: 6px 8px; line-height: 1.6;
-  background: #fffdf6; border: 1px solid var(--px-line-soft); border-radius: 2px;
-}
-.story-next { margin: 0; }
-.story-warn {
-  margin: 8px 0 0; padding: 6px 8px; line-height: 1.5;
-  background: #fff2cd; border: 1px dashed #c9974a; border-radius: 2px;
-  color: #7a4a12;
-}
-.story-good { color: #2f6f3f; font-weight: 700; }
-.story-bad { color: #a33a2a; font-weight: 700; }
-.story-hint {
-  margin-top: 10px; padding: 7px 9px;
-  display: flex; flex-direction: column; gap: 3px;
-  border: 2px solid var(--px-line); border-radius: 2px;
-  background: #fffdf6;
-}
-.story-hint strong { font-size: 14px; letter-spacing: 1px; }
-.story-hint.good { border-color: #2f6f3f; background: #eef7ec; }
-.story-hint.good strong { color: #2f6f3f; }
-.story-hint.bad { border-color: #a33a2a; background: #fdeeea; }
-.story-hint.bad strong { color: #a33a2a; }
-.story-hint .muted { line-height: 1.5; }

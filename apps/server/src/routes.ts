@@ -38,9 +38,9 @@ import { parseCommitEvidence } from "@galgame/engine";
 import type { TurnCommitEvidence } from "@galgame/engine";
 import { registerDebugRoutes } from "./debug.routes.ts";
 import type { DebugGate } from "./debug.ts";
-import type { GateArbiter, StoryGate } from "./story-gate.ts";
-import { closedInvestigation, hasClosedStacks, investigateClosedStacks, InvestigationBody } from "../../../content/modules/story/closed-stacks.ts";
-import { buildStoryView, loadStoryArc } from "./story-view.ts";
+import { closedInvestigation, hasClosedStacks, investigateClosedStacks, InvestigationBody } from "../../../content/story/closed-stacks/closed-stacks.ts";
+import { closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
+import type { Arbiter } from "../../../packages/shared/src/contract/types.ts";
 
 export interface AppDeps {
   store: Store;
@@ -104,14 +104,8 @@ export interface AppDeps {
   conversation?: { host: ConversationHostV2; modes?: Map<string, UtteranceModeDef>; dataDir?: string };
   /** 推理板动作（3.9.0）：board / link / accuse，不进回合 */
   deduction?: DeductionService;
-  /** 引擎裁决器（可选；story gate apply 由 bootstrap 注入服务时使用） */
-  arbiter?: GateArbiter;
-  /** 主线 b4 影子门（GALGAME_STORY_GATE=1 时注入；只读，不落库） */
-  storyGate?: StoryGate;
-  /** b4 影子门 apply 开关（GALGAME_STORY_GATE_APPLY=1 且影子门开启） */
-  storyGateApply?: boolean;
-  /** 内容目录（剧情面板运行时读 content/story/arc.json 用）；缺省按进程 cwd 的 content */
-  contentDir?: string;
+  /** 剧情进度经现有裁决器提交。 */
+  arbiter?: Pick<Arbiter, "apply">;
   /** 管理操作日志 */
   adminLog?: AdminLog;
   /** Cookie 写请求 CSRF 允许的 Origin（authRequired=1 时用） */
@@ -1021,25 +1015,22 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     return maskNamesDeep(projectStateForPlayer(access.state), unknownPlaceholders(access.state, deps.appearance));
   });
 
-  /**
-   * 剧情面板的只读视图：当前节点说明来自 content/story/arc.json（运行时读取），
-   * 状态来自世界快照；不写状态、不调模型。gate 开关只影响前端按钮可用性。
-   */
   app.get("/api/v1/rooms/:roomId/story", async (req, reply) => {
     const { roomId } = req.params as { roomId: string };
     if (!(await roomGate(roomId, reply))) return reply;
     const access = await guardRoom(req, reply, deps, roomId, userIdOf);
     if (!access) return reply;
+    const { state, userId } = access;
+    const player = state.entities[playerOf(state, userId) ?? ""];
+    if (!hasClosedStacks(player)) {
+      return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
+    }
     deps.roomActivity?.touch(roomId);
-    const arc = await loadStoryArc(deps.contentDir);
-    const view = buildStoryView({
-      roomId,
-      arc,
-      state: access.state,
-      flags: { gate: deps.storyGate !== undefined, apply: deps.storyGateApply === true },
-    });
-    // 剧情说明是玩家可见文案，和 /state、/history 同一套认识口径：未认识的 NPC 只给占位名。
-    return maskNamesDeep(view, unknownPlaceholders(access.state, deps.appearance));
+    const investigation = closedInvestigation(player);
+    return maskNamesDeep({
+      ok: true, roomId, arcId: closedStacks.scenarioId, step: investigation.step,
+      route: String(player.attrs[closedStacks.keys.route] ?? ""), investigation,
+    }, unknownPlaceholders(state, deps.appearance));
   });
 
   app.post("/api/v1/rooms/:roomId/story", async (req, reply) => {
@@ -1087,42 +1078,6 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         leave();
       }
     });
-  });
-
-  /**
-   * 主线 b4 影子门（GALGAME_STORY_GATE=1）：只读判断，不写 story_gate_b4、不产事件。
-   * 关闭时不注册另一套行为，直接 404（沿用既有 E_FORBIDDEN，不新增错误码）。
-   */
-  app.post("/api/v1/rooms/:roomId/story/gate", async (req, reply) => {
-    const gate = deps.storyGate;
-    if (!gate) {
-      return reply.code(404).send({ ok: false, code: "E_FORBIDDEN", message: "story gate 未启用（GALGAME_STORY_GATE=1）" });
-    }
-    const { roomId } = req.params as { roomId: string };
-    if (!(await roomGate(roomId, reply))) return reply;
-    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
-    if (!access) return reply;
-    return gate.evaluate(roomId);
-  });
-
-  /**
-   * b4 影子门 apply（Phase 4a）：需要 GATE + GATE_APPLY 两个开关。
-   * decision=advance 并重新校验后才经 Arbiter 写 story_gate_b4；无 body，值由服务端决定。
-   */
-  app.post("/api/v1/rooms/:roomId/story/gate/apply", async (req, reply) => {
-    const gate = deps.storyGate;
-    if (!gate || !deps.storyGateApply) {
-      return reply.code(404).send({
-        ok: false,
-        code: "E_FORBIDDEN",
-        message: "story gate apply 未启用（GALGAME_STORY_GATE=1 且 GALGAME_STORY_GATE_APPLY=1）",
-      });
-    }
-    const { roomId } = req.params as { roomId: string };
-    if (!(await roomGate(roomId, reply))) return reply;
-    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
-    if (!access) return reply;
-    return gate.apply(roomId);
   });
 
   app.get("/api/v1/rooms/:roomId/events", async (req, reply) => {

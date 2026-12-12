@@ -7,6 +7,7 @@
  *   4. 管理员例外：有效 x-admin-token 可越过成员/角色绑定（旧档恢复等运维操作）。
  * 存在性校验与授权分别处理（#37）：snapshot 对缺失房间不抛错时这里不额外判存在。
  */
+import { isRetiredStoryRoom } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { WorldState } from "../../../packages/shared/src/contract/types.ts";
 import type { AppDeps } from "./routes.ts";
@@ -29,6 +30,14 @@ export interface RoomAccess {
 function deny(reply: FastifyReply, message: string): null {
   reply.code(403).send({ ok: false, code: "E_FORBIDDEN", message });
   return null;
+}
+
+function roomAccess(reply: FastifyReply, state: WorldState, userId: string | undefined): RoomAccess | null {
+  if (isRetiredStoryRoom(state)) {
+    reply.code(404).send({ ok: false, code: "E_ROOM_NOT_FOUND", message: "该剧情存档已退役。" });
+    return null;
+  }
+  return { state, userId };
 }
 
 /** 通过返回 {state,userId}；拒绝时已写好 403/404 响应并返回 null，调用方直接 return */
@@ -67,7 +76,7 @@ export async function guardRoom(
       reply.code(429).send({ ok: false, code: "E_RATE_LIMITED", message: "管理员鉴权失败次数过多，请稍后再试" });
       return null;
     }
-    if (verdict.ok) return { state, userId };
+    if (verdict.ok) return roomAccess(reply, state, userId);
   }
 
   const owners = state.room.members.flatMap((m) => (m.userId ? [m.userId] : []));
@@ -85,5 +94,5 @@ export async function guardRoom(
     }
   }
 
-  return { state, userId };
+  return roomAccess(reply, state, userId);
 }

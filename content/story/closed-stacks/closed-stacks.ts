@@ -1,7 +1,6 @@
 import { z } from "zod";
 import type { Entity, ModuleOutcome, Proposal, WorldState } from "../../../packages/shared/src/contract/types.ts";
 import { closedProfiles, closedProps, closedStacks, closedTasks } from "./closed-stacks-data.ts";
-import type { EpisodeStoryView } from "./episode.ts";
 
 const keys = closedStacks.keys;
 const prefix = "end_";
@@ -28,6 +27,15 @@ export function hasClosedStacks(player: Entity | undefined): player is Entity {
 export function isClosedStacksRoom(state: Readonly<WorldState>): boolean {
   const member = state.room.members.find(({ role }) => role === "player");
   return !!member && hasClosedStacks(state.entities[member.actorId]);
+}
+
+/** 只有当前剧本能读写剧情进度。用已存标记识别退役房间，连已清空 arc 的结局也算。 */
+export function isRetiredStoryRoom(state: Readonly<WorldState>): boolean {
+  return Object.values(state.entities).some((entity) =>
+    entity.kind === "plr" &&
+    entity.attrs[keys.arc] !== closedStacks.scenarioId &&
+    [entity.attrs[keys.arc], entity.attrs[keys.step]].some((value) => typeof value === "string" && value !== ""),
+  );
 }
 
 function progress(player: Entity) {
@@ -107,7 +115,7 @@ export function investigateClosedStacks(state: Readonly<WorldState>, player: Ent
   };
 }
 
-export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string): EpisodeStoryView | undefined {
+export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string) {
   const member = state.room.members.find(({ role }) => role === "player");
   if (!member || !hasClosedStacks(state.entities[member.actorId])) return undefined;
   const profile = closedProfiles.find(({ id }) => id === npcId);
@@ -115,11 +123,11 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
   if (!profile || !cast) return undefined;
   return {
     premise: [closedStacks.setting.summary],
-    profile: { motive: cast.goal },
+    profile: cast.goal,
     known: [profile.role],
     suspects: [],
-    doesNotKnow: [],
-    mustNotReveal: [profile.memory],
+    unknown: [],
+    withheld: [profile.memory],
     witnessed: [],
   };
 }

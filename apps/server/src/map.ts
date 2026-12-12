@@ -6,7 +6,7 @@
  * - 写：只有两种写入 —— travel 的懒安装 / tick 的模块提案，全部经 Arbiter.apply；
  * - 草案：委托 DraftEngine（状态机 + AI 生成 + published.json 落盘）。
  */
-import { hasClosedStacks } from "../../../content/modules/story/closed-stacks.ts";
+import { hasClosedStacks, isClosedStacksRoom, isRetiredStoryRoom } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import { DEFAULT_LIMITS } from "../../../packages/engine/src/index.ts";
 import { bfs, buildAdjacencyOf } from "../../../content/modules/map/path.ts";
 import { LEASE as SIM_LEASE, PHASES, clockIndex, parseLease } from "../../../content/modules/map/lease.ts";
@@ -530,6 +530,7 @@ export class MapService {
     // 首个 expectedSeq 就会假冲突。load() 顺带把内存视图准备好，snapshot 随后只读它。
     const seqBefore = await this.seqOf(roomId);
     const state = await this.deps.store.snapshot(roomId);
+    if (isRetiredStoryRoom(state)) return fail("E_ROOM_NOT_FOUND", "该剧情存档已退役。");
     const phase = opts.advance ? nextPhase(state.clock.phase) : state.clock.phase;
     // 出站视角按调用者解析（PR #149 P3）：联机房不能用"1 号玩家"替别人过滤私忆
     const actorId = opts.viewer ?? playerActorId(state);
@@ -772,8 +773,17 @@ export class MapService {
     const template = ref.scene;
     const coords = this.coordsOf(state.entities[template.id], template);
     const presentNpcIds = [...npcLoc.entries()].filter(([, loc]) => loc === template.id).map(([id]) => id);
-    const residentNpcIds = template.links.filter((l) => l.kind === "npc").map((l) => l.id);
-    const links = template.links.map((link) => this.buildLink(link, template, refs, state));
+    const closed = isClosedStacksRoom(state);
+    const visibleLinks = template.links.filter((link) => {
+      if (!closed) return true;
+      if (link.kind === "npc") return isLive(state, link.id);
+      if (link.kind === "dialogue") {
+        return template.dialogues.some((dialogue) => dialogue.id === link.id && isLive(state, dialogue.npcId));
+      }
+      return true;
+    });
+    const residentNpcIds = visibleLinks.filter((link) => link.kind === "npc").map((link) => link.id);
+    const links = visibleLinks.map((link) => this.buildLink(link, template, refs, state));
     return {
       id: template.id,
       name: template.name,
@@ -797,7 +807,10 @@ export class MapService {
     refs: Map<string, SceneRef>,
     npcLoc: Map<string, string>,
   ): MapSceneDetail {
-    const detail: MapSceneDetail = { ...this.buildScene(ref, state, refs, npcLoc), dialogues: ref.scene.dialogues };
+    const dialogues = isClosedStacksRoom(state)
+      ? ref.scene.dialogues.filter((dialogue) => isLive(state, dialogue.npcId))
+      : ref.scene.dialogues;
+    const detail: MapSceneDetail = { ...this.buildScene(ref, state, refs, npcLoc), dialogues };
     if (ref.anchorLocId !== undefined) detail.anchorLocId = ref.anchorLocId;
     return detail;
   }

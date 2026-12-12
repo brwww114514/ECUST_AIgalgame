@@ -18,8 +18,6 @@ import InboxPanel from "./InboxPanel.tsx";
 import GalleryPanel from "./GalleryPanel.tsx";
 import MapOverlay from "./MapOverlay.tsx";
 import TitleScreen from "./TitleScreen.tsx";
-import OpeningScene from "./OpeningScene.tsx";
-import { markOpeningSeen, shouldPlayOpening } from "./opening.ts";
 import { fetchScenarios } from "./scenarios.ts";
 import type { Scenario } from "./scenarios.ts";
 import { CLOSED_STACKS_SCENARIO } from "./story-api.ts";
@@ -79,15 +77,6 @@ const NO_EARLIER: EarlierState = { before: null, hasEarlier: false, loading: fal
 export default function App() {
   const { user, authReady, authStatus, notice, onAuthed, enterVisitor, logout: authLogout, expireSession } = useAuth();
   const [screen, setScreen] = useState<Screen>("title");
-  /**
-   * 开场 OP：挂在 App 层而不是 ChatPanel 里——ChatPanel 要等进房才挂载，
-   * 挂在里面会出现「选完角色却看不到 OP」。
-   * 播放规则（docs/12 §5）：「只看一次」localStorage 门；`?op=1` 强制重看（调试用）；
-   * 且只在**游戏分支**渲染（选完角色进入游戏才出现，不在标题页挡着）。
-   */
-  const [opening, setOpening] = useState(() =>
-    shouldPlayOpening(undefined, { force: new URLSearchParams(window.location.search).get("op") === "1" }),
-  );
   const [tab, setTab] = useState<Tab>("chat");
   /** 调试面板：首页快捷键 + 口令解锁，平时完全隐藏 */
   const [debugPrompt, setDebugPrompt] = useState(false);
@@ -1264,14 +1253,6 @@ await runTurn(
 
   return (
     <div className="app screen-in">
-      {screen === "game" && opening && scenario?.id !== CLOSED_STACKS_SCENARIO && (
-        <OpeningScene
-          onDone={() => {
-            markOpeningSeen();
-            setOpening(false);
-          }}
-        />
-      )}
       <header className="topbar">
         <div className="brand">
           <h1>ECUST · AI 校园</h1>

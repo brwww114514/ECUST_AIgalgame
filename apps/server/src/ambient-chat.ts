@@ -6,7 +6,7 @@
  * - 只在内存里留一个有 TTL 的环形缓冲，`/map` 把它带给前端画气泡；
  * - 每拍每房间最多一次短调用（1~2 句），失败只 warn，不重试。
  */
-import { isClosedStacksRoom } from "../../../content/modules/story/closed-stacks.ts";
+import { isClosedStacksRoom, isRetiredStoryRoom } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import { z } from "zod";
 import type { LlmPort, WorldState } from "../../../packages/shared/src/contract/types.ts";
 
@@ -132,7 +132,7 @@ export class AmbientChat {
 
   private async burst(roomId: string): Promise<void> {
     const state = await this.deps.store.snapshot(roomId);
-    if (isClosedStacksRoom(state)) return;
+    if (isClosedStacksRoom(state) || isRetiredStoryRoom(state)) return;
     const byLoc = new Map<string, { id: string; name: string }[]>();
     for (const entity of Object.values(state.entities)) {
       if (entity.kind !== "npc" || entity.status !== "active") continue;

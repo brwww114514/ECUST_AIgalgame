@@ -9,27 +9,19 @@
  */
 import { z } from "zod";
 import { playerIdOf } from "../../lib/players.ts";
-import { hasEpisode } from "../story/episode.ts";
 import type { Module, ModuleContext, ModuleOutcome, Proposal } from "../../../packages/shared/src/contract/types.ts";
-import caseJson from "../../deduction/case_blank_page.json" with { type: "json" };
-import plotsJson from "../../deduction/plots_blank_page.json" with { type: "json" };
+import { AUTHOR_PLOTS, CASE, type CaseFactWithHint } from "./case-content.ts";
 import {
   createJudge,
   guardJudge,
   makeModelJudge,
   makeRuleJudge,
-  type CaseFile,
   type DeductionJudge,
   type JudgeAuditRecord,
   type JudgeRequest,
   type Verdict,
 } from "./judge.ts";
 
-type EvidenceSource = { plot: string; leak: number; evidence: string };
-type CaseFactWithHint = CaseFile["facts"][number] & { hint?: string };
-type AuthorPlot = { id: string; goal: string; actors: string[]; leakPoints: string[]; forbidReveal: string };
-const AUTHOR_PLOTS = (plotsJson as { plots?: AuthorPlot[] }).plots ?? [];
-const CASE = caseJson as unknown as CaseFile & { sources?: EvidenceSource[]; facts: CaseFactWithHint[] };
 const BY = "mod.deduction";
 
 const KEY_EVIDENCE = "deduction_evidence";
@@ -435,7 +427,9 @@ function seedAuthorPlots(ctx: ModuleContext): Proposal[] {
 
 const mod: Module = {
   async tool(name, args, ctx) {
-    if (hasEpisode(ctx.query.entity(playerIdOf(ctx.state, ctx.actorId)))) return ok(["请在当前地点打开推理板查阅短篇案卷。"]);
+    if (CASE.questions.length === 0) {
+      return { ok: false, proposals: [], error: { code: "E_PRECONDITION", message: "当前没有配置推理案卷。" } };
+    }
     switch (name) {
       case "deduction.board":
         return board(ctx, caseStateFrom(args), migrateLegacyFrom(args));

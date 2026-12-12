@@ -5,6 +5,7 @@
  */
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { AppDeps } from "./routes.ts";
+import { isRetiredSave, retiredSaveIds } from "./retired-saves.ts";
 import type { ResumeRouteHelpers } from "./resume.routes.ts";
 
 const SLOT_ERROR_STATUS: Record<string, number> = {
@@ -19,11 +20,20 @@ export function registerSlotsRoutes(app: FastifyInstance, deps: AppDeps, helpers
   const missingUser = (reply: FastifyReply) =>
     reply.code(400).send({ ok: false, code: "E_SCHEMA_INVALID", message: "缺少 X-User-Id（或 GALGAME_DEV_USER）" });
 
+  const retiredForUser = async (userId: string, roomId: string) => {
+    const saves = deps.saves ? await deps.saves.list(userId) : [];
+    return saves.some((save) => save.roomId === roomId) && await isRetiredSave(deps.store, roomId);
+  };
+
+  const retiredSlot = (reply: FastifyReply) =>
+    reply.code(404).send({ ok: false, code: "E_REF_NOT_FOUND", message: "该剧情存档已退役。" });
+
   app.get("/api/v1/me/saves/slots", async (req, reply) => {
     const userId = userIdOf(req, deps);
     if (!userId) return missingUser(reply);
     const slots = deps.saves ? await deps.saves.listSlots(userId) : [];
-    return { ok: true, userId, slots };
+    const retired = await retiredSaveIds(deps.store, slots);
+    return { ok: true, userId, slots: slots.filter(({ roomId }) => !retired.has(roomId)) };
   });
 
   app.post("/api/v1/me/saves/slots", async (req, reply) => {
@@ -34,6 +44,7 @@ export function registerSlotsRoutes(app: FastifyInstance, deps: AppDeps, helpers
         (body.slotId !== undefined && typeof body.slotId !== "string")) {
       return reply.code(400).send({ ok: false, code: "E_SCHEMA_INVALID", message: "label / roomId 必填" });
     }
+    if (await retiredForUser(userId, body.roomId)) return retiredSlot(reply);
     const result = deps.saves
       ? await deps.saves.putSlot(userId, {
           label: body.label, roomId: body.roomId, createOnly: true,
@@ -61,10 +72,12 @@ export function registerSlotsRoutes(app: FastifyInstance, deps: AppDeps, helpers
         (body.roomId !== undefined && typeof body.roomId !== "string")) {
       return reply.code(400).send({ ok: false, code: "E_SCHEMA_INVALID", message: "label / roomId 至少一项" });
     }
+    const roomId = typeof body.roomId === "string" ? body.roomId : current.roomId;
+    if (await retiredForUser(userId, roomId)) return retiredSlot(reply);
     const result = deps.saves ? await deps.saves.putSlot(userId, {
       slotId: current.slotId,
       label: typeof body.label === "string" ? body.label : current.label,
-      roomId: typeof body.roomId === "string" ? body.roomId : current.roomId,
+      roomId,
     }) : { ok: false as const, code: "E_REF_NOT_FOUND" as const };
     if (!result.ok) {
       return reply.code(SLOT_ERROR_STATUS[result.code] ?? 400)

@@ -1,7 +1,7 @@
 /**
  * 推理运行时投影（A5 / #164 B3·B5·I2）：保存/读取/旧档迁移/从审计重建/按玩家隔离。
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,6 +11,11 @@ import { appendDeductionCommit } from "./deduction.audit.ts";
 import admod, { setDeductionAuditSink } from "../../../content/modules/deduction/module.ts";
 import type { JudgeAuditRecord } from "../../../content/modules/deduction/judge.ts";
 
+vi.mock("../../../content/deduction/active.json", async () => ({ default: {
+  case: (await import("../../../content/modules/deduction/test-fixtures/case.json")).default,
+  plots: (await import("../../../content/modules/deduction/test-fixtures/plots.json")).default.plots,
+} }));
+
 function tempDir(): string {
   return mkdtempSync(path.join(tmpdir(), "deduction-state-"));
 }
@@ -19,11 +24,11 @@ describe("DeductionStateStore（按玩家隔离）", () => {
   it("保存后能被新实例读回；不同玩家互不影响", async () => {
     const dir = tempDir();
     const store = new DeductionStateStore(dir);
-    await store.save("room_a", "plr_1", { solved: { q_who: "sol_who_shen_chi" }, facts: ["f_insider"] });
+    await store.save("room_a", "plr_1", { solved: { q_who: "sol_who_operator_a" }, facts: ["f_insider"] });
     await store.save("room_a", "plr_2", { solved: {}, facts: [] });
 
     const restarted = new DeductionStateStore(dir);
-    expect((await restarted.load("room_a", "plr_1"))?.solved).toEqual({ q_who: "sol_who_shen_chi" });
+    expect((await restarted.load("room_a", "plr_1"))?.solved).toEqual({ q_who: "sol_who_operator_a" });
     expect(await restarted.load("room_a", "plr_2")).toEqual({ solved: {}, facts: [] });
     expect(await restarted.load("room_a", "plr_3")).toBeUndefined();
   });
@@ -84,9 +89,9 @@ describe("投影丢失 → 从真实审计记录重建（#164 B3）", () => {
     try {
       const state = makeRoom();
       const me = state.entities["plr_self"]!;
-      me.attrs["deduction_evidence"] = "e_door_log,e_theft_report,e_shen_chi_file";
-      me.attrs["deduction_facts"] = "f_shen_chi";
-      const out = await admod.tool!("deduction.accuse", { viaEndpoint: true, question: "q_who", answer: "shen_chi" }, makeCtx({ state }));
+      me.attrs["deduction_evidence"] = "e_door_log,e_theft_report,e_operator_a_file";
+      me.attrs["deduction_facts"] = "f_operator_a";
+      const out = await admod.tool!("deduction.accuse", { viaEndpoint: true, question: "q_who", answer: "operator_a" }, makeCtx({ state }));
       expect(out.ok).toBe(true);
 
       const accepted = records.filter((r) => r.accepted);
@@ -96,9 +101,9 @@ describe("投影丢失 → 从真实审计记录重建（#164 B3）", () => {
       const dir = tempDir();
       // #166 第二轮复审 P1：恢复只认「已提交」标记；用真实写入器写（避免测试自造格式掩盖分隔符 bug）
       writeFileSync(path.join(dir, "deduction-audit.jsonl"), records.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
-      await appendDeductionCommit(dir, { roomId: state.room.id, actorId: "plr_self", questionId: "q_who", solutionId: "sol_who_shen_chi" });
+      await appendDeductionCommit(dir, { roomId: state.room.id, actorId: "plr_self", questionId: "q_who", solutionId: "sol_who_operator_a" });
       const loaded = await new DeductionStateStore(dir).load(state.room.id, "plr_self");
-      expect(loaded?.solved).toEqual({ q_who: "sol_who_shen_chi" });
+      expect(loaded?.solved).toEqual({ q_who: "sol_who_operator_a" });
     } finally {
       setDeductionAuditSink(() => {});
     }

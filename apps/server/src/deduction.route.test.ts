@@ -3,11 +3,16 @@
  * 真 createApp + 真 registerRoutes：不 mock 服务层。
  */
 import Fastify from "fastify";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { tempDir } from "@galgame/testkit";
 import { createApp } from "./bootstrap.ts";
 import type { ServerConfig } from "./config.ts";
 import { registerRoutes } from "./routes.ts";
+
+vi.mock("../../../content/deduction/active.json", async () => ({ default: {
+  case: (await import("../../../content/modules/deduction/test-fixtures/case.json")).default,
+  plots: (await import("../../../content/modules/deduction/test-fixtures/plots.json")).default.plots,
+} }));
 
 const ORIGIN = { origin: "https://galgame.test" };
 
@@ -47,7 +52,7 @@ describe("推理板端点（3.9.0）", () => {
     expect(body.applied).toBeGreaterThan(0);
     expect(body.board).toBeTruthy();
     const snap = JSON.parse(body.board!) as { title: string; evidence: unknown[] };
-    expect(snap.title).toBe("空白页");
+    expect(snap.title).toBe("设备移交测试案");
     expect(Array.isArray(snap.evidence)).toBe(true);
   });
 
@@ -67,7 +72,7 @@ describe("推理板端点（3.9.0）", () => {
   it("accuse：没有线索时返回 200，但不会结案", async () => {
     const { post } = await setup();
     await post("board");
-    const res = await post("accuse", { question: "q_who", answer: "shen_chi" });
+    const res = await post("accuse", { question: "q_who", answer: "operator_a" });
     expect(res.statusCode).toBe(200);
     const body = res.json() as { ok: boolean; applied: number; facts: string[] };
     expect(body.applied).toBe(0);
@@ -114,9 +119,9 @@ describe("推理板端点：指控频控", () => {
   it("连续两次指控 → 第二次 429 E_RATE_LIMITED（不会每次都烧 3 次模型调用）", async () => {
     const { post } = await setup();
     await post("board");
-    const first = await post("accuse", { question: "q_who", answer: "shen_chi" });
+    const first = await post("accuse", { question: "q_who", answer: "operator_a" });
     expect(first.statusCode).toBe(200);
-    const second = await post("accuse", { question: "q_who", answer: "shen_chi" });
+    const second = await post("accuse", { question: "q_who", answer: "operator_a" });
     expect(second.statusCode).toBe(429);
     expect((second.json() as { code: string }).code).toBe("E_RATE_LIMITED");
   });
@@ -124,7 +129,7 @@ describe("推理板端点：指控频控", () => {
   it("board / link 不受指控频控影响", async () => {
     const { post } = await setup();
     await post("board");
-    await post("accuse", { question: "q_who", answer: "shen_chi" });
+    await post("accuse", { question: "q_who", answer: "operator_a" });
     const board = await post("board");
     const link = await post("link");
     expect(board.statusCode).toBe(200);

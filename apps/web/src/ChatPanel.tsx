@@ -15,7 +15,6 @@ import InteriorMap from "./InteriorMap.tsx";
 import { speakLine, stopSpeaking, ttsOn, setTtsOn } from "./tts.ts";
 import DeductionBoard, { parseBoard } from "./DeductionBoard.tsx";
 import { runDeduction, type DeductionReq } from "./deduction-api.ts";
-import StoryPanel from "./StoryPanel.tsx";
 import MiniMap from "./MiniMap.tsx";
 import { candidateKeyIndex } from "./candidate-keys.ts";
 import { buildCandidates } from "./candidates.ts";
@@ -150,7 +149,6 @@ export default function ChatPanel({
   /** 推理板是否展开 */
   const [boardOpen, setBoardOpen] = useState(false);
   /** 剧情面板是否展开（与推理板同一悬浮位置，互斥） */
-  const [storyOpen, setStoryOpen] = useState(false);
   /** 端点返回的最新快照（优先于 /state 里的旧值） */
   const [boardOverride, setBoardOverride] = useState<ReturnType<typeof parseBoard>>(null);
   const [boardFacts, setBoardFacts] = useState<string[]>([]);
@@ -644,7 +642,6 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
           onAction={(req) => void deductionAction(req)}
         />
       )}
-      {storyOpen && <StoryPanel roomId={roomId} onClose={() => setStoryOpen(false)} />}
       <div className={`dialog-dock${talking ? " talking" : ""}`}>
         <div className="dock-main">
         <div className="dock-bar">
@@ -678,24 +675,11 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                 // 打开时自动拉一次最新快照：别的 tab/回合改了线索也能看到（目前没有推送通道，见 docs/13）
                 if (!boardOpen) void deductionAction({ action: "board" });
                 setBoardOpen((v) => !v);
-                setStoryOpen(false);
               }}
               aria-pressed={boardOpen}
               title="打开推理板：看线索、推导、提交指控"
             >
               推理板
-            </button>}
-            {!isInvestigation && <button
-              type="button"
-              className="btn ghost dock-fold"
-              onClick={() => {
-                setBoardOpen(false);
-                setStoryOpen((v) => !v);
-              }}
-              aria-pressed={storyOpen}
-              title="打开剧情：看当前节点与说明、检查推进条件、手动推进（调试）"
-            >
-              剧情
             </button>}
             <button
               type="button"

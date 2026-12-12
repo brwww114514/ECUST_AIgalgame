@@ -10,7 +10,7 @@
     "tools": ["deduction.board", "deduction.link", "deduction.accuse"],
     "triggers": [],
     "views": [],
-    "contentFiles": ["../../deduction/case_blank_page.json", "../../deduction/plots_blank_page.json"]
+    "contentFiles": ["../../deduction/active.json"]
   },
   "priority": 45,
   "costWeight": 0,

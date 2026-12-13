@@ -108,7 +108,8 @@ it("G1b 生产路由：私信重启后收件人有正文、旁听无；跨重启
   let f = await boot(dataDir);
   try {
     await move(f, "loc_canteen");
-    f.replies.set("npc_closed_ma", replyTo("林晓", "收到。"));
+    // 私信回复只写台词：模式与对象由程序沿用对方的方式（G2 复审 A）。
+    f.replies.set("npc_closed_ma", JSON.stringify({ kind: "speak", utterance: { content: "收到。" } }));
     const turnId = "g1b-dm-1";
     const r1 = await say(f, "npc_closed_ma", "我只给你发私信。", "dm", turnId);
     expect(actorsOf(r1.calls)).toEqual(["npc_closed_jin", "npc_closed_ma"]);
@@ -159,7 +160,8 @@ it("G1b 生产路由：悄悄话只给目标正文，旁听只看到替代动作
   let f = await boot(dataDir);
   try {
     await move(f, "loc_canteen");
-    f.replies.set("npc_closed_ma", replyTo("林晓", "收到。"));
+    // 悄悄话回复必须是同方式的悄悄话：动作替代给旁听，正文只给目标（G2 复审 A 的封顶）。
+    f.replies.set("npc_closed_ma", JSON.stringify({ kind: "speak", utterance: { content: "收到。", action: "点点头" } }));
     const r1 = await say(f, "npc_closed_ma", "别声张。", "whisper", "g1b-whisper-1", "贴耳说了一句话");
     expect(actorsOf(r1.calls)).toEqual(["npc_closed_jin", "npc_closed_ma"]);
 

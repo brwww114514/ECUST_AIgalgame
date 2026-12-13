@@ -6,12 +6,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
+import type { AuditOutcome, ConversationAudit, ConversationAuditArgs } from "../../../packages/engine/src/v2/audit.ts";
 import type { LlmMessage } from "../../../packages/shared/src/contract/types.ts";
 import { closedProps, closedTasks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
 import { recentOf } from "../../../packages/engine/src/v2/conversation.step.ts";
 import {
-  SILENT, actorsOf, boot, deliveriesTo, headers, historySection, move, only, readLog, readSnapshotFile,
+  SILENT, actorsOf, boot, deliveriesTo, headers, historySection, move, only, post, readLog, readSnapshotFile,
   restart, say, sseEvents, type Call, type Fx, type ModelReply,
 } from "./closed-stacks-g1b.fixture.ts";
 
@@ -199,7 +200,7 @@ it("G2 私聊：玩家私信陈默，陈默默认私信回玩家；老赵收不�
     await move(f, "loc_canteen");
     f.replies.set(MA, speak({ content: "只回你一句。" }));
     const r1 = await say(f, MA, "只给你的私信。", "dm", "g2-dm-1");
-    expect(only(r1.calls, MA).req.messages[1]!.content).toContain("【本轮默认回复】对象：林晓（同寝室室友）；说话方式：dm");
+    expect(only(r1.calls, MA).req.messages[1]!.content).toContain("【本轮默认回复】本轮你收到的是非公开消息（私信）：只能沿用同一说话方式回给 林晓（同寝室室友）");
     expect(only(r1.calls, JIN).req.messages[1]!.content).toContain("没有人在直接向你说话");
     expect(deliveriesTo(r1.events, f.actorId).map((d) => d.content)).toEqual(["只给你的私信。", "只回你一句。"]);
     const round = recentOf(f.deps.conversation!.host.getByRoom(f.roomId)!)[0]!;
@@ -378,5 +379,171 @@ it("G2 sandbox：非剧本房保持通用语义——ActorId 目标、无剧情�
     f.restore();
     await f.app.close();
     await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("G2 边界：玩家私信陈默，模型显式改成公开回答——老赵拿不到正文，下轮也看不到", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g2-bound-"));
+  const f = await boot(dataDir);
+  try {
+    await move(f, "loc_canteen");
+    // 复审复现：把个人回复方式当默认值而不是上限时，这一句会以 broadcast 投给老赵。
+    f.replies.set(MA, speak({ mode: "broadcast", content: "私信回复标记" }));
+    const r1 = await say(f, MA, "只给你看的私信。", "dm", "g2-bound-1");
+    expect(outcomeOf(r1.events, MA)).toMatchObject({ kind: "silent", reason: "private_boundary" });
+    expect(deliveriesTo(r1.events, f.actorId).filter((d) => d.speaker === MA), "玩家端没有偷跑出来的回复").toEqual([]);
+    expect(deliveriesTo(r1.events, JIN), "老赵拿不到私信内容").toEqual([]);
+    const snap = await readSnapshotFile(dataDir, f.roomId);
+    const round = snap.sessions[0]!.recent!.at(-1)!;
+    expect(round.deliveries.filter((d) => d.speaker === MA)).toEqual([]);
+    const log = await readLog(dataDir, f.roomId);
+    expect(log.filter((e) => e.type === "memory.written" && (e.payload as { ownerId?: string }).ownerId === MA)).toEqual([]);
+    // 下一轮：老赵的模型消息（system+user 全部）不得出现这条私信
+    f.replies.set(MA, SILENT);
+    const r2 = await say(f, MA, "老赵，你听到什么了吗？", "addressed", "g2-bound-2");
+    const jin = only(r2.calls, JIN);
+    expect(jin.req.messages.map((m) => m.content).join("\n")).not.toContain("私信回复标记");
+  } finally {
+    f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("G2 边界：非公开输入只写台词时沿用同一说话方式回原说话人，老赵拿不到", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g2-bound-ok-"));
+  const f = await boot(dataDir);
+  try {
+    await move(f, "loc_canteen");
+    f.replies.set(MA, speak({ content: "收到，只回你。" }));
+    const r = await say(f, MA, "这件事只告诉你。", "dm", "g2-bound-ok");
+    expect(outcomeOf(r.events, MA)).toMatchObject({ kind: "speak" });
+    expect(deliveriesTo(r.events, f.actorId).filter((d) => d.speaker === MA)).toEqual([
+      expect.objectContaining({ mode: "dm", target: f.actorId, content: "收到，只回你。" }),
+    ]);
+    expect(deliveriesTo(r.events, JIN)).toEqual([]);
+  } finally {
+    f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("G2 边界：非公开输入时显式换 addressed/换人/换私有方式都被拒绝，且不回退公开", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g2-bound-bad-"));
+  const f = await boot(dataDir);
+  try {
+    await move(f, "loc_canteen");
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ["换 addressed", { mode: "addressed", target: MA, content: "改成公开" }],
+      ["换人", { mode: "dm", target: JIN, content: "发给老赵" }],
+      ["换私有方式", { mode: "whisper", action: "压低声音", content: "悄悄话" }],
+    ];
+    for (const [name, utterance] of cases) {
+      f.replies.set(MA, speak(utterance));
+      const r = await say(f, MA, `只给你看的私信（${name}）。`, "dm", `g2-bound-bad-${name}`);
+      expect(outcomeOf(r.events, MA), name).toMatchObject({ kind: "silent", reason: "private_boundary" });
+      expect(deliveriesTo(r.events, f.actorId).filter((d) => d.speaker === MA), name).toEqual([]);
+      expect(deliveriesTo(r.events, JIN), name).toEqual([]);
+    }
+  } finally {
+    f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("G2 审核：玩家输入通过、陈默输出被审核拒绝——零投递、零记忆、下轮无残留", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g2-audit-blocked-"));
+  const f = await boot(dataDir);
+  const host = f.deps.conversation!.host as unknown as { deps: { audit: ConversationAudit } };
+  const original = host.deps.audit;
+  const reviewed: string[] = [];
+  host.deps.audit = Object.assign(Object.create(original), {
+    review: async (args: ConversationAuditArgs): Promise<AuditOutcome> => {
+      reviewed.push(args.actorId);
+      return args.actorId === MA
+        ? { kind: "blocked", verdict: { allow: false, severity: 3, categories: ["harm"], reason: "test" } }
+        : { kind: "ok" };
+    },
+  });
+  try {
+    await move(f, "loc_canteen");
+    f.replies.set(MA, speak({ content: "被审核拦下的台词。" }));
+    const r1 = await say(f, MA, "你昨晚去哪了？", "addressed", "g2-audit-1");
+    expect(reviewed).toContain(f.actorId);
+    expect(reviewed).toContain(MA);
+    expect(outcomeOf(r1.events, MA)).toMatchObject({ kind: "silent", reason: "audit_blocked" });
+    expect(deliveriesTo(r1.events, f.actorId).filter((d) => d.speaker === MA)).toEqual([]);
+    const log = await readLog(dataDir, f.roomId);
+    expect(log.filter((e) => e.type === "memory.written" && (e.payload as { ownerId?: string }).ownerId === MA)).toEqual([]);
+    f.replies.set(MA, SILENT);
+    const r2 = await say(f, MA, "继续。", "addressed", "g2-audit-2");
+    for (const call of r2.calls) expect(call.req.messages.map((m) => m.content).join("\n")).not.toContain("被审核拦下的台词");
+  } finally {
+    host.deps.audit = original;
+    f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("G2 审核：NPC 输出审核服务失败时整轮沉默，不投递也不留记忆", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g2-audit-down-"));
+  const f = await boot(dataDir);
+  const host = f.deps.conversation!.host as unknown as { deps: { audit: ConversationAudit } };
+  const original = host.deps.audit;
+  host.deps.audit = Object.assign(Object.create(original), {
+    review: async (args: ConversationAuditArgs): Promise<AuditOutcome> =>
+      args.actorId === MA ? { kind: "unavailable" } : { kind: "ok" },
+  });
+  try {
+    await move(f, "loc_canteen");
+    f.replies.set(MA, speak({ content: "审核服务挂了。" }));
+    const r = await say(f, MA, "你怎么不说话？", "addressed", "g2-audit-down");
+    expect(outcomeOf(r.events, MA)).toMatchObject({ kind: "silent", reason: "audit_unavailable" });
+    expect(deliveriesTo(r.events, f.actorId).filter((d) => d.speaker === MA)).toEqual([]);
+    const log = await readLog(dataDir, f.roomId);
+    expect(log.filter((e) => e.type === "memory.written" && (e.payload as { ownerId?: string }).ownerId === MA)).toEqual([]);
+  } finally {
+    host.deps.audit = original;
+    f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("G2 审核：玩家输入被审核拦截时不产生任何 NPC 调用（与 NPC 输出拦截区分）", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g2-audit-player-"));
+  const f = await boot(dataDir);
+  const host = f.deps.conversation!.host as unknown as { deps: { audit: ConversationAudit } };
+  const original = host.deps.audit;
+  host.deps.audit = Object.assign(Object.create(original), {
+    review: async (args: ConversationAuditArgs): Promise<AuditOutcome> =>
+      args.actorId === f.actorId
+        ? { kind: "blocked", verdict: { allow: false, severity: 3, categories: ["politics"], reason: "test" } }
+        : { kind: "ok" },
+  });
+  try {
+    await move(f, "loc_canteen");
+    f.replies.set(MA, speak({ content: "不会被调用。" }));
+    const r = await say(f, MA, "违规的玩家输入", "addressed", "g2-audit-player");
+    expect(r.calls).toEqual([]);
+    expect(deliveriesTo(r.events, MA)).toEqual([]);
+  } finally {
+    host.deps.audit = original;
+    f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("G2 sandbox：NPC 不向不存在/已失效的对象发私信；玩家自己的私信权限不变", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g2-sandbox-dm-"));
+  const f = await boot(dataDir, undefined, "");
+  try {
+    await move(f, "loc_library");
+    f.replies.set("npc_lin", speak({ mode: "dm", target: "npc_ghost", content: "你好" }));
+    const r = await say(f, "npc_lin", "你在吗？", "addressed", "g2-sandbox-ghost");
+    expect(outcomeOf(r.events, "npc_lin")).toMatchObject({ kind: "silent", reason: "unknown_target" });
+    expect(deliveriesTo(r.events, "npc_ghost")).toEqual([]);
+    // 玩家自己的私信目标校验没有变严：给一个不存在的人发私信不会把回合打成错误
+    const res = await post(f, `${f.path}/conversation`, {
+      actorId: f.actorId, clientTurnId: "g2-sandbox-player-dm",
+      utterance: { id: "utt_player_dm", mode: "dm", target: "npc_ghost", content: "测试" },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(sseEvents(res.body).some((e) => e.type === "conversation.committed")).toBe(true);
+    expect(deliveriesTo(sseEvents(res.body), "npc_ghost")).toEqual([]);
+  } finally {
+    f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
   }
 }, 30_000);

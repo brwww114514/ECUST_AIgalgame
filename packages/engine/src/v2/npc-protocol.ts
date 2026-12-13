@@ -119,31 +119,61 @@ function speakOf(
   modes: Map<string, UtteranceModeDef>,
   policy: ConversationPolicy,
 ): NpcDecision {
-  const self = u.speaker ?? claimed;
-  if (self !== undefined && self !== args.npcId) return silent("forged_speaker");
+  // 两处 speaker 都要查：外层伪造不能被内层正确值覆盖。
+  for (const who of [claimed, u.speaker]) {
+    if (who !== undefined && who !== args.npcId) return silent("forged_speaker");
+  }
   const plan = planReply(args, modes, policy);
-  const modeId = u.mode?.trim() || plan.defaultMode;
+  if (plan.privateBoundary === "ambiguous") return silent("ambiguous_private");
+  let modeId: string;
+  let target: ActorId | undefined;
+  if (plan.privateBoundary) {
+    // 非公开输入的回复封顶：同模式、同对象；显式改成公开/换人/换方式一律拒绝。
+    if (!plan.privateBoundary.speakerPresent) return silent("target_absent");
+    if (u.mode !== undefined && u.mode.trim() !== plan.privateBoundary.mode) return silent("private_boundary");
+    if (u.target !== undefined) {
+      if (Array.isArray(u.target) || u.target === "all") return silent("private_boundary");
+      if (args.story) {
+        const resolved = resolveStoryTarget(args, u.target, true);
+        if (!resolved.ok || resolved.target !== plan.privateBoundary.speaker) return silent("private_boundary");
+      } else if (u.target !== plan.privateBoundary.speaker) {
+        return silent("private_boundary");
+      }
+    }
+    modeId = plan.privateBoundary.mode;
+    target = plan.privateBoundary.speaker;
+  } else {
+    modeId = u.mode?.trim() || plan.defaultMode;
+    const mode = modes.get(modeId);
+    if (!mode) return silent("unknown_mode");
+    const needsTarget = mode.requiresTarget === true;
+    if (u.target === undefined) {
+      if (needsTarget) {
+        target = plan.defaultTarget;
+        if (target === undefined) return silent("missing_target");
+      }
+    } else {
+      // 数组、给需要目标的说话方式写 @所有人，都不是合法意图。
+      if (Array.isArray(u.target) || (u.target === "all" && needsTarget)) return silent("bad_target");
+      if (args.story) {
+        const resolved = resolveStoryTarget(args, u.target, needsTarget);
+        if (!resolved.ok) return silent(resolved.reason);
+        target = resolved.target;
+      } else {
+        target = u.target === "all" ? undefined : u.target;
+      }
+      // 不需要目标的说话方式不接受具体对象：要么公开，要么换一个需要目标的方式。
+      if (target !== undefined && !needsTarget) return silent("bad_target");
+    }
+  }
   const mode = modes.get(modeId);
   if (!mode) return silent("unknown_mode");
-  const needsTarget = mode.requiresTarget === true;
-  let target: ActorId | undefined;
-  if (u.target === undefined) {
-    if (needsTarget) {
-      target = plan.defaultTarget;
-      if (target === undefined) return silent("missing_target");
-    }
-  } else {
-    // 数组、给需要目标的说话方式写 @所有人，都不是合法意图。
-    if (Array.isArray(u.target) || (u.target === "all" && needsTarget)) return silent("bad_target");
-    if (args.story) {
-      const resolved = resolveStoryTarget(args, u.target, needsTarget);
-      if (!resolved.ok) return silent(resolved.reason);
-      target = resolved.target;
-    } else {
-      target = u.target === "all" ? undefined : u.target;
-    }
-    // 不需要目标的说话方式不接受具体对象：要么公开，要么换一个需要目标的方式。
-    if (target !== undefined && !needsTarget) return silent("bad_target");
+  // 模式允许任意在场性（如 dm）时，NPC 也不能发给不存在或已失效的对象；玩家入口不受影响。
+  // 「存在」= 在场清单里有，或房间实体表里有且仍是 active（离场但还活着的对象仍可私信）。
+  if (target !== undefined && mode.targetPresence === "any") {
+    const presentIds = new Set([...(args.state.room.scene.presentIds ?? []), ...(args.present ?? []).map((p) => p.id)]);
+    const entity = args.state.entities[target];
+    if (entity ? entity.status !== "active" : !presentIds.has(target)) return silent("unknown_target");
   }
   const utterance: Utterance = {
     id: `utt_${args.npcId}_${args.turnKey ?? args.state.clock.tick ?? 0}`,

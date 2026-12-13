@@ -207,3 +207,98 @@ describe("G2 简化输出协议", () => {
     expect(llm.requests[0]!.messages.every((m: LlmMessage) => m.content.length > 0)).toBe(true);
   });
 });
+
+describe("G2 A：非公开输入只能沿用同一方式回原说话人", () => {
+  const dmIn = (from = PLR, content = "只给你"): Delivery =>
+    ({ to: LIN, speaker: from, utteranceId: "u-dm", mode: "dm", target: LIN, channels: ["content"], content });
+  const whisperIn = (content = "别声张"): Delivery =>
+    ({ to: LIN, speaker: PLR, utteranceId: "u-w", mode: "whisper", target: LIN, channels: ["content"], content });
+  const signalIn = (): Delivery =>
+    ({ to: LIN, speaker: PLR, utteranceId: "u-s", mode: "signal", target: LIN, channels: ["action"], action: "三短一长的敲击" });
+
+  it("默认回复：同模式回原说话人；显式公开/换 addressed/换人/换方式都拒绝", async () => {
+    expect(planReply({ ...base, deliveries: [dmIn()] }, modes, policy)).toMatchObject({
+      privateBoundary: { speaker: PLR, mode: "dm", speakerPresent: true }, defaultMode: "dm", defaultTarget: PLR,
+    });
+    const ok = await decide(speak({ content: "收到。" }), { deliveries: [dmIn()] });
+    expect(ok.r.decision).toMatchObject({ kind: "speak", utterance: { mode: "dm", target: PLR } });
+    const explicitSame = await decide(speak({ mode: "dm", target: PLR, content: "收到。" }), { deliveries: [dmIn()] });
+    expect(explicitSame.r.decision).toMatchObject({ kind: "speak", utterance: { mode: "dm", target: PLR } });
+    for (const bad of [
+      { mode: "broadcast" },
+      { mode: "addressed" },
+      { mode: "whisper", action: "凑近" },
+      { target: MA },
+      { mode: "addressed", target: PLR },
+    ]) {
+      const r = await decide(speak({ content: "收到。", ...bad }), { deliveries: [dmIn()] });
+      expect(r.r.decision, JSON.stringify(bad)).toMatchObject({ kind: "silent", reason: "private_boundary" });
+    }
+  });
+
+  it("悄悄话/暗号沿用原方式：动作必需、内容不降级为公开", async () => {
+    const noAction = await decide(speak({ content: "听到了" }), { deliveries: [whisperIn()] });
+    expect(noAction.r.decision.kind).toBe("silent");
+    const withAction = await decide(speak({ content: "听到了", action: "点头" }), { deliveries: [whisperIn()] });
+    expect(withAction.r.decision).toMatchObject({ kind: "speak", utterance: { mode: "whisper", target: PLR, action: "点头" } });
+    const signal = await decide(speak({ content: "别去", action: "轻叩桌面" }), { deliveries: [signalIn()] });
+    expect(signal.r.decision).toMatchObject({ kind: "speak", utterance: { mode: "signal", target: PLR } });
+    if (signal.r.decision.kind === "speak") expect(signal.r.decision.utterance.content).toBeUndefined();
+    const publicTry = await decide(speak({ mode: "broadcast", content: "我公开说" }), { deliveries: [signalIn()] });
+    expect(publicTry.r.decision).toMatchObject({ kind: "silent", reason: "private_boundary" });
+  });
+
+  it("多条非公开输入（多义）或原说话人离场：整轮沉默，不回退公开", async () => {
+    const two = await decide(speak({ content: "好。" }), { deliveries: [dmIn(PLR), dmIn(MA)] });
+    expect(two.r.decision).toMatchObject({ kind: "silent", reason: "ambiguous_private" });
+    const twoModes = await decide(speak({ content: "好。" }), { deliveries: [dmIn(PLR), whisperIn()] });
+    expect(twoModes.r.decision).toMatchObject({ kind: "silent", reason: "ambiguous_private" });
+    const absent = await decide(speak({ content: "好。" }), { deliveries: [dmIn()], present: [{ id: MA, name: "马骁", kind: "npc" }], state: (() => { const s = state(); s.room.scene.presentIds = [MA]; return s; })() });
+    expect(absent.r.decision).toMatchObject({ kind: "silent", reason: "target_absent" });
+  });
+
+  it("普通公开上下文仍可合法换目标/方式；旁听不进默认对象", async () => {
+    const pub = direct();
+    const switchTarget = await decide(speak({ mode: "addressed", target: MA, content: "马骁你来说" }), { deliveries: [pub] });
+    expect(switchTarget.r.decision).toMatchObject({ kind: "speak", utterance: { mode: "addressed", target: MA } });
+    const toWhisper = await decide(speak({ mode: "whisper", target: PLR, action: "压低声音", content: "只有你能听" }), { deliveries: [pub] });
+    expect(toWhisper.r.decision).toMatchObject({ kind: "speak", utterance: { mode: "whisper", target: PLR } });
+    expect(planReply({ ...base, deliveries: [bystander()] }, modes, policy).privateBoundary).toBeUndefined();
+    expect(planReply({ ...base, deliveries: [bystander()] }, modes, policy).defaultTarget).toBeUndefined();
+  });
+
+  it("两处 speaker 冲突时任一伪造都拒绝", async () => {
+    const outerForged = await decide(speak({ speaker: LIN, content: "我" }, { speaker: MA }), { deliveries: [direct()] });
+    expect(outerForged.r.decision).toMatchObject({ kind: "silent", reason: "forged_speaker" });
+    const innerForged = await decide(speak({ speaker: MA, content: "我" }, { speaker: LIN }), { deliveries: [direct()] });
+    expect(innerForged.r.decision).toMatchObject({ kind: "silent", reason: "forged_speaker" });
+    const bothSelf = await decide(speak({ speaker: LIN, content: "我" }, { speaker: LIN }), { deliveries: [direct()] });
+    expect(bothSelf.r.decision.kind).toBe("speak");
+  });
+
+  it("dm 允许任意在场性，但 NPC 不能发给不存在或失效的对象", async () => {
+    const ghost = await decide(speak({ mode: "dm", target: "npc_ghost", content: "在吗" }), { deliveries: [direct()] });
+    expect(ghost.r.decision.kind).toBe("silent");
+    const dead = (() => { const s = state(); s.entities[MA] = { ...s.entities[MA]!, status: "tombstoned" }; return s; })();
+    const toDead = await decide(speak({ mode: "dm", target: MA, content: "在吗" }), { deliveries: [direct()], state: dead });
+    expect(toDead.r.decision.kind).toBe("silent");
+    // 存在但不在场（targetPresence=any 允许）仍可发；只是这一轮没有收件人，投递为空。
+    const absentButAlive = (() => {
+      const s = state();
+      s.room.scene.presentIds = [PLR, LIN];
+      s.entities[MA] = { id: MA, kind: "npc", name: "马骁", attrs: {}, tags: [], origin: "seed", canon: true, status: "active", createdAt: 0, updatedAt: 0 };
+      return s;
+    })();
+    const alive = await decide(speak({ mode: "dm", target: MA, content: "在吗" }), {
+      deliveries: [direct()], state: absentButAlive, present: present.filter((p) => p.id !== MA),
+    });
+    expect(alive.r.decision.kind).toBe("speak");
+  });
+
+  it("存在但已失效（墓碑）的对象不能发私信", async () => {
+    const s = state(); s.room.scene.presentIds = [PLR, LIN];
+    s.entities[MA] = { id: MA, kind: "npc", name: "马骁", attrs: {}, tags: [], origin: "seed", canon: true, status: "tombstoned", createdAt: 0, updatedAt: 0 };
+    const r = await decide(speak({ mode: "dm", target: MA, content: "喂？" }), { deliveries: [direct()], state: s, present: present.filter((p) => p.id !== MA) });
+    expect(r.r.decision).toMatchObject({ kind: "silent", reason: "unknown_target" });
+  });
+});

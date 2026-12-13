@@ -511,6 +511,8 @@ const OUTCOME_REASONS = new Set([
   "call-cap", "min-interval", "hour-cap", "listening",
   // G2 简化协议：意图不合法时沉默的原因（可观测，不含台词）
   "forged_speaker", "unknown_mode", "bad_target", "self_target", "unknown_target", "ambiguous_target", "missing_target",
+  // G2 复审 A：非公开输入的回复封顶与对象离场
+  "private_boundary", "ambiguous_private", "target_absent",
 ]);
 export function sanitizeReason(reason?: string): string | undefined {
   if (!reason) return undefined;

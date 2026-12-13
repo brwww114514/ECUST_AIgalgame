@@ -21,11 +21,17 @@ export interface ReplyPlan {
   defaultMode: string;
   /** 插话/达上限时只听不说。 */
   speakAllowed: boolean;
+  /**
+   * 非公开输入的回复封顶：只能沿用同一种模式回原说话人。
+   * `"ambiguous"` = 收到多条非公开消息，无法确定唯一对象，本轮不能 speak。
+   */
+  privateBoundary?: { speaker: ActorId; mode: string; speakerPresent: boolean } | "ambiguous";
 }
 
 /**
  * 默认回复对象 = 本轮唯一直接向本人说话的在场者；默认方式沿用对方的方式，
  * 这样公开问就公开答、私信就私信答，不会因为缺省把私聊答成公开。
+ * 非公开输入另设回复封顶（privateBoundary）：模式与对象都不许改，只能原样回。
  */
 export function planReply(
   args: NpcPromptArgs,
@@ -33,14 +39,28 @@ export function planReply(
   policy: ConversationPolicy,
 ): ReplyPlan {
   const presentIds = new Set((args.present ?? []).map((p) => p.id));
-  const direct = args.deliveries.filter((d) => d.target === args.npcId && d.speaker !== args.npcId && presentIds.has(d.speaker));
+  const addressedToMe = args.deliveries.filter((d) => d.target === args.npcId && d.speaker !== args.npcId);
+  const direct = addressedToMe.filter((d) => presentIds.has(d.speaker));
   const speakers = [...new Set(direct.map((d) => d.speaker))];
   const defaultTarget = speakers.length === 1 ? speakers[0] : undefined;
-  const incoming = defaultTarget ? modes.get(direct[0]!.mode) : undefined;
+  // 非公开输入看全部（含已离场的说话人）：离场时要拒绝，而不是退回公开默认值。
+  const privateDirect = addressedToMe.filter((d) => modes.get(d.mode)?.visibility !== "public");
+  let privateBoundary: ReplyPlan["privateBoundary"];
+  if (privateDirect.length > 0) {
+    const pSpeakers = [...new Set(privateDirect.map((d) => d.speaker))];
+    const pModes = [...new Set(privateDirect.map((d) => d.mode))];
+    privateBoundary = pSpeakers.length === 1 && pModes.length === 1 && privateDirect[0]!.speaker !== args.npcId
+      ? { speaker: pSpeakers[0]!, mode: pModes[0]!, speakerPresent: presentIds.has(pSpeakers[0]!) }
+      : "ambiguous";
+  }
+  const incomingMode = privateBoundary && privateBoundary !== "ambiguous"
+    ? privateBoundary.mode
+    : defaultTarget ? modes.get(direct[0]!.mode)?.id : undefined;
   return {
     ...(defaultTarget ? { defaultTarget } : {}),
-    defaultMode: incoming?.id ?? policy.defaultMode,
+    defaultMode: incomingMode ?? policy.defaultMode,
     speakAllowed: !args.listening && !args.hardCapReached,
+    ...(privateBoundary ? { privateBoundary } : {}),
   };
 }
 
@@ -62,6 +82,7 @@ function protocolRules(args: NpcPromptArgs, modes: Map<string, UtteranceModeDef>
     "规则：一次只能选一种 kind。speak 时说话方式必须是上面的 id，且遵守上面列出的该模式条件。",
     "id、speaker、掩护动作和系统提示由系统生成，不要写。",
     "mode 和 target 一般不用写：系统已按本轮情况定好默认回复对象和说话方式（见【本轮默认回复】）。只有确实需要换对象或换说话方式时才写，且必须合法；不合法就整轮沉默，系统不会替你把私语改成公开。",
+    "如果本轮收到的是非公开消息（私信/悄悄话/暗号），只能沿用同一说话方式回给原说话人；改成公开、换目标或换方式都会被拒绝，整轮沉默。",
     targetRule,
     "content 只写台词本身：不要以自己或对方的名字/称呼开头（不要写「某某老师：…」或「某同学，你…」），名字由界面显示；也不要复述自己刚说过的话。",
     "对话记录里「→ 你」是直接对你说的话；「（你是旁听）」是别人之间说的话，你可以听见但不是在问你。",
@@ -129,6 +150,19 @@ function trustedContext(
 
 function defaultReplyText(args: NpcPromptArgs, modes: Map<string, UtteranceModeDef>, plan: ReplyPlan): string {
   if (!plan.speakAllowed) return "本轮只能思考或沉默，不要 speak。";
+  if (plan.privateBoundary === "ambiguous") {
+    return "本轮你收到不止一条非公开消息：无法确定唯一的回复对象，只能思考或沉默。";
+  }
+  if (plan.privateBoundary && !plan.privateBoundary.speakerPresent) {
+    return "本轮你收到的是非公开消息，但原说话人已经不在场：只能思考或沉默，不要公开回应。";
+  }
+  if (plan.privateBoundary) {
+    const mode = modes.get(plan.privateBoundary.mode);
+    const target = args.story
+      ? (args.story.addresses?.[plan.privateBoundary.speaker] ?? plan.privateBoundary.speaker)
+      : plan.privateBoundary.speaker;
+    return `本轮你收到的是非公开消息（${mode?.label ?? plan.privateBoundary.mode}）：只能沿用同一说话方式回给 ${target}${mode?.requiresAction ? "，必须带 action" : ""}；不要改成公开、不要换人、不要换方式，否则整轮沉默。`;
+  }
   const mode = modes.get(plan.defaultMode);
   const modeText = `${plan.defaultMode}（${mode?.label ?? "未知"}）${mode?.requiresAction ? "，必须带 action" : ""}`;
   if (!plan.defaultTarget) {

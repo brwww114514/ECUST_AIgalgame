@@ -52,7 +52,7 @@
       },
       {
         "id": "lin_withheld_duty",
-        "text": "值班人的姓名和两把钥匙的去向，要等对方拿出工作证、说明来意再讲。",
+        "text": "值班安排和钥匙的去向，要等对方拿出工作证、说明来意再讲。",
         "source": "self",
         "stance": "withheld",
         "activeWhen": {

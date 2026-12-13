@@ -229,9 +229,14 @@ export function formatDeliveryFor(
     : speakerIsPlayer
       ? PLAYER_LABEL
       : nameFor(present, d.speaker, aliases);
-  const body = [d.content, d.action, d.notice].filter((x): x is string => typeof x === "string" && x !== "").join(" / ");
+  // 原话、动作、系统提示分开：notice 绝不能包进 <player_input>（否则模型会把系统提示当成玩家原话的延续）。
+  const plain = (text: string) => speakerIsPlayer ? text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") : text;
+  const text = [
+    d.content ? (speakerIsPlayer ? wrapPlayerText(d.content, PLAYER_LABEL) : d.content) : "",
+    d.action ? `动作：${plain(d.action)}` : "",
+    d.notice ? `提示：${plain(d.notice)}` : "",
+  ].filter(Boolean).join(" / ");
   // 玩家界面身份保持「玩家」；角色自己的称呼只出现在 present/关系段，不混进投递协议。
-  const text = speakerIsPlayer ? wrapPlayerText(body, PLAYER_LABEL) : body;
   const ch = d.channels.join("+");
   const target = d.target;
   if (!target || target === "all") {
@@ -402,8 +407,8 @@ export function buildNpcPrompt(args: NpcPromptArgs, modes: Map<string, Utterance
     : "- （本轮没有收到任何新消息）";
   const authoritative = args.story?.authoritative?.length
     ? [
-        "【已发生·权威顺序】",
-        "以下内容来自已经提交的核对/对话，按发生顺序晚于此前任何回避、猜测或旧对话；旧表态不得覆盖或否认这些已交付内容。",
+        "【已发生·已确认优先】",
+        "以下内容来自已经提交的核对/对话，并已对玩家交付。它们只表示已确认事实优先，不表示每条核对都晚于全部历史；若与旧回避、猜测或旧对话冲突，以本段为准。",
         ...args.story.authoritative.map(storyRow),
       ]
     : [];

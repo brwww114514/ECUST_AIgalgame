@@ -256,7 +256,7 @@ try {
     finding("lin-knowledge-missing", "t1 已接受，但 closedStacksKnowledge 没有返回 Lin 的视图");
   } else if (linView.withheld.length > 0) {
     finding("withheld-after-unlock", `t1 证词已交付，但 Lin 的 withheld 仍有 ${linView.withheld.length} 条（首条：${linView.withheld[0]?.text}）`);
-  } else if (!JSON.stringify(linView.witnessed).includes("周文英今晚值班")) {
+  } else if (!JSON.stringify(linView.authoritative).includes("周文英今晚值班")) {
     finding("t1-testimony-not-in-view", "t1 已接受，但 Lin 的 projection 没有正式证词");
   } else {
     ok("withheld-after-unlock", "解锁后 withheld 已清空，正式证词进入 projection");
@@ -329,10 +329,13 @@ try {
         finding("notice-empty-render", `旁听投递渲染为空（bystander=${bystander}）`);
       } else if (!rendered.includes("这句话是对")) {
         finding("notice-missing", `旁听投递存在，但没有 addressed notice（bystander=${bystander}）：${rendered.slice(0, 80)}`);
-      } else if (rendered.includes("<player_input")) {
-        finding("system-notice-in-player-text", `旁听者看到的系统 notice 被包进 <player_input>：${rendered.slice(0, 120)}`);
       } else {
-        ok("system-notice-in-player-text", "系统 notice 未混入 player_input");
+        const inside = /<player_input[^>]*>([\s\S]*?)<\/player_input>/.exec(rendered)?.[1] ?? "";
+        if (inside.includes("系统提示") || inside.includes("这句话是对")) {
+          finding("system-notice-in-player-text", `旁听者看到的系统 notice 被包进 <player_input>：${rendered.slice(0, 120)}`);
+        } else {
+          ok("system-notice-in-player-text", "系统 notice 未混入 player_input");
+        }
       }
     }
     note("notice/target 检查是直接函数边界：deliver/formatDeliveryFor/validateUtterance，输入用食堂实际 presentIds；不是 HTTP 投递。");

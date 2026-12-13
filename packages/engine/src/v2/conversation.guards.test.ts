@@ -15,6 +15,7 @@ import { SceneManager, type SceneAgentPort } from "./scene.ts";
 import { NpcAgent, parseDecision } from "./npc-agent.ts";
 import { ConversationAudit } from "./audit.ts";
 import { ConversationHostV2 } from "./conversation.ts";
+import { recentOf } from "./conversation.step.ts";
 
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const MODES = `${ROOT}content/v2/utterance-modes.json`;
@@ -152,6 +153,7 @@ describe("PR#51 P1 回归", () => {
     expect(events.some((e) => e.type === "conversation.utterance")).toBe(false);
     expect(events.some((e) => e.type === "conversation.committed")).toBe(false);
     expect((llm as MockLlm).calls).toBe(0);
+    expect(recentOf(session)).toHaveLength(0);
   });
 
   it("①审核器故障 → fail-closed 且不惩罚玩家", async () => {
@@ -162,6 +164,7 @@ describe("PR#51 P1 回归", () => {
     );
     expect(events.some((e) => e.type === "conversation.error" && e.code === "E_CONTENT_BLOCKED")).toBe(true);
     expect(events.some((e) => e.type === "conversation.notice")).toBe(false);
+    expect(recentOf(session)).toHaveLength(0);
   });
 
   it("③flush 失败 → retryable 且不写幂等；重试不重复调用 LLM / 不发重复提案", async () => {
@@ -179,6 +182,7 @@ describe("PR#51 P1 回归", () => {
     const first = await collect(host.run(session.id, input));
     expect(first.some((e) => e.type === "conversation.error" && e.code === "E_STORE_FAULT" && e.retryable)).toBe(true);
     expect((llm as MockLlm).calls).toBe(2);
+    expect(recentOf(session)).toHaveLength(0); // 未提交回合不得进入近期历史
     const second = await collect(host.run(session.id, input));
     const committed = second.find((e) => e.type === "conversation.committed");
     expect(committed).toBeDefined();
@@ -186,6 +190,7 @@ describe("PR#51 P1 回归", () => {
     if (committed?.type === "conversation.committed") expect((committed.outcomes ?? []).length).toBeGreaterThan(0);
     expect((llm as MockLlm).calls).toBe(2); // 重试没有再问模型
     expect((await store.events(ROOM, 0)).filter((e) => e.type === "memory.written")).toHaveLength(3); // 玩家 + NPC 发言 + 心理活动，没有重复落库
+    expect(recentOf(session)).toHaveLength(1); // 只有重试成功的那一轮进入历史
   });
 
   it("④parseDecision 用 zod 拒绝非法字段（coverAction 数字 / target 数组含空串）", () => {

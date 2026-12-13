@@ -22,11 +22,11 @@ import type { EventLog } from "../store.ts";
 import { isRoomSyncFault } from "../store-write.ts";
 import type { ArbiterApplyResult, DefaultArbiter } from "../arbiter.ts";
 import type { EventSourcedMemory } from "../memory.ts";
-import { conversationSnapshotSchema, type ConversationSnapshot, type RestoreResult } from "./conversation-snapshot.ts";
+import { parseConversationSnapshot, type ConversationSnapshot, type RestoreResult } from "./conversation-snapshot.ts";
 import type { SceneManager } from "./scene.ts";
 import type { NpcAgent } from "./npc-agent.ts";
 import type { ConversationAudit } from "./audit.ts";
-import { StoreFlushError, rememberRecent, runStep, type StoreRetry } from "./conversation.step.ts";
+import { StoreFlushError, recentOf, rememberRecent, runStep, type StoreRetry } from "./conversation.step.ts";
 
 export interface ConversationDeps {
   store: EventLog;
@@ -160,7 +160,11 @@ export class ConversationHostV2 implements ConversationTurnV2 {
   exportSessions(roomId?: RoomId): ConversationSnapshot {
     const sessions = [...this.sessions.values()]
       .filter((s) => !roomId || s.roomId === roomId)
-      .map((s) => structuredClone(s));
+      .map((s) => ({
+        ...structuredClone(s),
+        // 空数组也显式落盘：旧快照没有该字段，读写往返必须稳定，不靠 schema 默认值补。
+        recent: [...recentOf(s)],
+      }));
     // #123 P1-1：幂等缓存与会话一起持久化，否则重启后同 clientTurnId 会生成新回合且不计费。
     // 按房间导出时只带该房间会话的 key，避免跨房串缓存。
     const exportedIds = new Set(sessions.map((s) => s.id));
@@ -170,7 +174,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
         return sid !== undefined && exportedIds.has(sid);
       })
       .map(([key, events]) => ({ key, events: events.map((e) => structuredClone(e)) }));
-    return { version: 1, savedAt: this.deps.now?.() ?? Date.now(), sessions, seen };
+    return { version: 2, savedAt: this.deps.now?.() ?? Date.now(), sessions, seen };
   }
 
   /**
@@ -182,8 +186,8 @@ export class ConversationHostV2 implements ConversationTurnV2 {
    * #123 P1-1：快照里的幂等缓存随会话一并恢复，保证重启后同 clientTurnId 真重放。
    */
   restoreSessions(raw: unknown, roomId?: RoomId): RestoreResult {
-    const parsed = conversationSnapshotSchema.safeParse(raw);
-    if (!parsed.success) {
+    const snapshot = parseConversationSnapshot(raw);
+    if (!snapshot) {
       for (const s of this.sessions.values()) {
         if (!roomId || s.roomId === roomId) s.status = "closed";
       }
@@ -191,7 +195,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
     }
     const restored: string[] = [];
     let mismatched = false;
-    for (const s of parsed.data.sessions) {
+    for (const s of snapshot.sessions) {
       // 显式校验：传入 roomId 时，会话的 roomId 必须与之完全一致，否则视为错档（#106）
       if (roomId && s.roomId !== roomId) { mismatched = true; continue; }
       if (this.sessions.has(s.id)) continue;
@@ -203,7 +207,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
     }
     // #123 P1-1：只恢复属于本次实际导入会话的 key；重复导入不覆盖内存中更新的缓存
     const restoredIds = new Set(restored);
-    for (const entry of parsed.data.seen ?? []) {
+    for (const entry of snapshot.seen ?? []) {
       const sid = this.seenSessionId(entry.key);
       if (sid === undefined || !restoredIds.has(sid) || this.seen.has(entry.key)) continue;
       this.seen.set(entry.key, entry.events as ConversationEvent[]);

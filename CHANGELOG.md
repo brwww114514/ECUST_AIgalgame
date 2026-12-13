@@ -1,5 +1,17 @@
 # 更新日志
 
+## 未发布 — 闭架 V2 G1b（近期历史持久化 / 收件者隔离 / 去重）
+
+- **近期历史**：从 `WeakMap` 改为生产会话内部字段，随会话快照持久化（内部 version 1→2，v1 补空 `recent` 兼容）；最多 6 轮、每轮最多 128 条逐接收者 `Delivery`。重启后同一 `/conversation` 会话继续消费；历史只按真实 `to` 裁剪，whisper/dm 不外泄。
+- **notice 隔离**：玩家原话包在 `<player_input>`，动作/系统 notice 在外部标注；当前轮和历史同口径，notice 不再塞进玩家原话。
+- **场景去重**：`publicSceneText` 按 `speaker+utteranceId` 去掉多接收者副本；同文不同人/不同轮保留。
+- **证词单一投影**：正式证词只放 `authoritative`，`witnessed` 不重复；文案为“已确认优先”，不宣称每条核对晚于全部历史。`CONVERSATION_PROMPT_VERSION` → `2026-12-13.4`。
+- **验证**：G 定向 80 例 / 全量 158 files 1292 tests；`typecheck`、`check:contract` 10/10、`git diff --check`；G0 strict 只余已知同 ID 拒绝重判；真实网关跨重启 1+1 对话、Jev 1 次、同一 conv/turn 连续、历史去重 1 次。
+
+### 验证
+- 真实 createApp 路由落盘 → 关闭 → 重开 → 同会话重放/追问；快照写失败、损坏 recent、v1 旧档、跨房、并发、审核/落盘失败均有用例。
+
+
 ## 退役《空白页》
 
 - 移除原主线、独立短篇和 b4 剧情门，保留通用 Jev 客户端。

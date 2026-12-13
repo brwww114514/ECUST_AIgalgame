@@ -281,7 +281,8 @@ it("G1a t1/t2/t4：解锁后证词延续、withheld 移除，t4 后老许/林静
     const state1 = await f.deps.store.snapshot(f.roomId);
     const lin1 = closedStacksKnowledge(state1, "npc_closed_lin")!;
     expect(lin1.withheld).toHaveLength(0);
-    expect(JSON.stringify(lin1.witnessed)).toContain("周文英今晚值班");
+    expect(JSON.stringify(lin1.authoritative)).toContain("周文英今晚值班");
+    expect(JSON.stringify(lin1.witnessed)).not.toContain("周文英今晚值班");
 
     await move(f, "loc_library");
     await inspect(f, "t2", "lib_keyboard");
@@ -411,7 +412,7 @@ it("G1a 核对后权威顺序：旧回避不双计，正式交付压在本轮输
     expect(prompt.split("我不接这个话").length - 1).toBe(1);
     const oldLine = prompt.indexOf("我不接这个话");
     expect(oldLine).toBeGreaterThan(prompt.indexOf("【更早的对话】"));
-    const authority = prompt.indexOf("【已发生·权威顺序】");
+    const authority = prompt.indexOf("【已发生·已确认优先】");
     expect(authority).toBeGreaterThan(prompt.indexOf("【更早的对话】"));
     expect(authority).toBeLessThan(prompt.indexOf("【这一轮】"));
     expect(prompt).toContain("第1步核对后");

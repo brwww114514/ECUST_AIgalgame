@@ -205,7 +205,8 @@ describe("G0 基线①：工作证 → 林静对话 → 核对 → 兼容入口 
       expect(p1).not.toContain("今晚闭架库值班的是周文英");
       expect(p1).not.toContain("你私配过闭架库钥匙");
       // 核对前 withheld 是设计内状态；不在基线里锁死 lorebook/旧 premise 等已知缺陷文案。
-      expect(p1).toContain("值班人的姓名和两把钥匙的去向");
+      expect(p1).toContain("值班安排和钥匙的去向");
+      expect(p1).not.toContain("两把钥匙"); // t1 前连钥匙数量也不能泄露
       expect(judgeCalls).toBe(0);
 
       const v = await verify(f, {
@@ -236,6 +237,7 @@ describe("G0 基线①：工作证 → 林静对话 → 核对 → 兼容入口 
       const p2 = promptFor(secondCalls[0]);
       // 证词交付后，实际下游上下文出现了 witnessed；上一轮玩家原话也在“更早的对话”里。
       expect(p2).toContain("你已经正式说明：周文英今晚值班");
+      expect(p2.match(/周文英今晚值班/g) ?? []).toHaveLength(1); // 正式证词只投影一次
       expect(p2).toContain("工作证上写着周文英");
       expect(p2).not.toContain("你私配过闭架库钥匙");
       expect(p2).not.toContain("法医说后脑被从后上方一击");
@@ -289,6 +291,7 @@ describe("G0 基线①：工作证 → 林静对话 → 核对 → 兼容入口 
       expect(c3.turn).toBe(3);
       const p3 = promptFor(afterCalls[0]);
       expect(p3).toContain("你已经正式说明：周文英今晚值班");
+      expect(p3.match(/周文英今晚值班/g) ?? []).toHaveLength(1);
       // 重启历史是否存在是独立审计项；这里只验证证词，不把两者混为一谈。
       expect(p3).not.toContain("法医说后脑被从后上方一击");
     } finally {

@@ -21,9 +21,20 @@ export function publicSceneText(
   deliveries: readonly Delivery[],
   modes: Map<string, UtteranceModeDef>,
 ): string[] {
-  return deliveries
-    .filter((d) => modes.get(d.mode)?.visibility === "public")
-    .map((d) => [d.speaker, d.content ?? "", d.action ?? ""].filter(Boolean).join(" / "));
+  // 同一句公开话会按接收者投递多份；按 utteranceId 去掉副本。
+  // 没有 utteranceId 的旧/测试数据不去重，避免把不同轮同文发言误合并。
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const d of deliveries) {
+    if (modes.get(d.mode)?.visibility !== "public") continue;
+    if (d.utteranceId) {
+      const identity = `${d.speaker}\u0000${d.utteranceId}`;
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+    }
+    out.push([d.speaker, d.content ?? "", d.action ?? ""].filter(Boolean).join(" / "));
+  }
+  return out;
 }
 
 export interface AuditText {

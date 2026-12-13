@@ -14,6 +14,7 @@ import { deliver, validateUtterance } from "./delivery.ts";
 import { shouldWake, type SceneManager } from "./scene.ts";
 import { fitMemoryContent, mentalFields, mentalProposal, memoryProposals, publicSceneText, utteranceFields } from "./conversation.helpers.ts";
 import type { ConversationDeps } from "./conversation.ts";
+import { MAX_RECENT_ROUNDS, type RecentRound } from "./conversation-snapshot.ts";
 import {
   formatDeliveryFor, type HistoryLine, type MemoryPromptEntry, type NpcDecisionResult, type PresentActor,
 } from "./npc-agent.ts";
@@ -41,31 +42,29 @@ export class StoreFlushError extends Error {
 }
 
 const CHANNEL: TalkChannel = "scene";
-/** 每轮上下文只保留最近 K 轮（#131：全局 64 条 → 每位接收者最近 K 轮） */
-const MAX_RECENT_ROUNDS = 6;
 /** 更早对话的硬字符上限：超出丢最旧的行，避免一个话痨挤爆上下文 */
 const HISTORY_MAX_CHARS = 1800;
-
-interface Round {
-  turn: number;
-  deliveries: Delivery[];
-}
 
 /**
  * ① 每个会话记住"已经成功提交的投递"，给下轮 NPC 做上下文。
  * Delivery 自带逐接收方 channels，原文里没有的通道不会出现在这里，可见性天然保持。
- * 用 WeakMap 挂 session：会话被宿主淘汰时条目自动回收，不污染冻结契约。
+ * 近期历史是生产会话的内部字段（随快照持久化），不再用 WeakMap：WeakMap 重启即丢。
  */
-const recentBySession = new WeakMap<ConversationSessionV2, Round[]>();
+type SessionWithRecent = ConversationSessionV2 & { recent?: RecentRound[] };
+
+export function recentOf(s: ConversationSessionV2): readonly RecentRound[] {
+  const rounds = (s as SessionWithRecent).recent ?? [];
+  return rounds.slice(-MAX_RECENT_ROUNDS);
+}
 
 export function rememberRecent(s: ConversationSessionV2, turn: number, fresh: readonly Delivery[]): void {
   if (!fresh.length) return;
-  const rounds = [...(recentBySession.get(s) ?? []), { turn, deliveries: [...fresh] }];
-  recentBySession.set(s, rounds.slice(-MAX_RECENT_ROUNDS));
+  const rounds = [...recentOf(s), { turn, deliveries: [...fresh] }];
+  (s as SessionWithRecent).recent = rounds.slice(-MAX_RECENT_ROUNDS);
 }
 
 export function __resetRecentForTest(s: ConversationSessionV2): void {
-  recentBySession.delete(s);
+  delete (s as SessionWithRecent).recent;
 }
 
 type CommitFn = (s: ConversationSessionV2, applied: ArbiterApplyResult, outcomes: NpcOutcome[]) => Promise<ConversationEvent>;
@@ -211,7 +210,7 @@ function playerMemory(ctx: StepCtx, utterance?: Utterance): void {
 
 /** 更早对话：按接收者过滤 + 丢最旧行到字符上限（#131） */
 function historyFor(ctx: StepCtx, npcId: ActorId): HistoryLine[] {
-  const rounds = recentBySession.get(ctx.s) ?? [];
+  const rounds = recentOf(ctx.s);
   const lines: HistoryLine[] = [];
   for (const r of rounds) {
     for (const d of r.deliveries) {
@@ -276,7 +275,7 @@ const MEMORY_LINES_MAX = 5;
  * 避免「当天刚说的话」被 5 条高分旧记忆挤出窗口（P1-c）。
  */
 /** 最近 1–2 条自己的台词（来自本会话已发生的投递；同日 tick 恒 0 时比 maxTurn 可靠） */
-export function ownSpeechLines(rounds: readonly Round[], npcId: ActorId): string {
+export function ownSpeechLines(rounds: readonly RecentRound[], npcId: ActorId): string {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const r of rounds) {
@@ -363,7 +362,7 @@ async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResul
     const history = historyFor(ctx, npcId);
     // 历史里已经有的“自己说过”不再在记忆段重复；保留带回合的真实历史，只去重。
     const historyContents = new Set(history.flatMap((line) => (line.content ? [line.content] : [])));
-    const own = ownSpeechLines(recentBySession.get(s) ?? [], npcId)
+    const own = ownSpeechLines(recentOf(s), npcId)
       .split("\n")
       .filter(Boolean)
       .map((line) => ({

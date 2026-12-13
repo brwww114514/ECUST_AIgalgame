@@ -48,6 +48,14 @@
 - 记忆改为结构化过滤：整条旧多行 seed 按内容精确删除；“故事核对”记忆要求 `story + closed_stacks + 核对` 标签且包含已交付证词正文；普通同词记忆保留。
 - 提示词前缀变化，`CONVERSATION_PROMPT_VERSION` `2026-12-13.1` → `2026-12-13.2`。内容数据（knowledge.json）可随存档/阶段变化，不单独 bump。
 
+## 2026-12-13.4（G1b 近期历史/隔离/去重）
+
+- 近期历史改为会话内部字段并随快照持久化（最多 6 轮，逐接收者 Delivery），重启后可继续消费。
+- 玩家原话、动作、系统 notice 分开渲染；notice 不再进入 `<player_input>`。
+- 公开场景按 `utteranceId` 去多接收者副本；同文不同轮保留。
+- 正式证词只在 `authoritative` 投影一次；措辞改为“已确认优先”，不宣称晚于全部历史。
+- `CONVERSATION_PROMPT_VERSION` `2026-12-13.3` → `2026-12-13.4`；快照内部 version 1 → 2（v1 兼容）。
+
 ## 2026-12-13.3（G1a 复审：核对后权威顺序与 sandbox target 分流）
 
 - `NpcStoryView` 增加 `authoritative`：从真实已提交/有效证词按任务顺序投影，放在【更早的对话】之后、【这一轮】之前，明确“晚于旧回避，旧表态不得覆盖”。

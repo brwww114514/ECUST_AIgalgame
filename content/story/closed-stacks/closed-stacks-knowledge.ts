@@ -121,14 +121,12 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
   }
 
   for (const entry of testimony) {
-    witnessed.push(line(
-      `你已经正式说明：${entry.text}`,
-      entry.inferred ? "旧档推断" : "正式证词",
-    ));
+    // 正式证词只投影一次：放在 authoritative，witnessed 仅保留普通亲历事实。
     const taskIndex = closedTasks.findIndex((task) => task.id === entry.taskId);
+    const source = entry.inferred ? "旧档推断" : "正式证词";
     authoritative.push(line(
-      `第${taskIndex + 1}步核对后，你已正式向玩家交付：${entry.text}${entry.inferred ? "（旧档推断，不是本轮新对话）" : ""}`,
-      entry.inferred ? "旧档推断" : "已提交记录",
+      `你已经正式说明：${entry.text}（来源：${source}；第${taskIndex + 1}步核对后；已对玩家交付${entry.inferred ? "，不是本轮新对话" : ""}）`,
+      source,
     ));
   }
   if (shown.length > 0) {

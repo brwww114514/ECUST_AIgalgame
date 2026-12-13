@@ -191,4 +191,48 @@ describe("v4-R1 真实投递夹具", () => {
   });
 });
 
+
+describe("v4-R1 显式 cut 与后续屏障", () => {
+  const line = (round: number, speaker: "player" | "npc", text: string, targetId = "npc_closed_ma", locationId = "loc_canteen"): V4HistoryLine => ({ round, speaker, text, targetId, locationId });
+  it("显式 cut 之后的非法行形成更近屏障，坏行正文不进入上下文", () => {
+    const built = buildV4Context({
+      speakerLabel: SPEAKER, targetLabel: TARGET, utterance: "是你吗？",
+      history: [line(1, "player", "是你吗？"), line(2, "player", "长".repeat(401))],
+      targetId: "npc_closed_ma", locationId: "loc_canteen",
+      cut: { afterRound: 0, reason: "target" },
+    });
+    expect(built.cut).toEqual({ afterRound: 2, reason: "invalid" });
+    expect(built.latest).toBeNull();
+    expect(JSON.stringify(built)).not.toContain("长");
+  });
+  it("显式 cut 之后的换对象形成更近屏障，旧 cut 不掩盖新中断", () => {
+    const built = buildV4Context({
+      speakerLabel: SPEAKER, targetLabel: TARGET, utterance: "是你吗？",
+      history: [line(1, "player", "是你吗？"), line(2, "player", "别的事", "npc_closed_other")],
+      targetId: "npc_closed_ma", locationId: "loc_canteen",
+      cut: { afterRound: 0, reason: "gap" },
+    });
+    expect(built.cut).toEqual({ afterRound: 2, reason: "target" });
+    expect(built.latest).toBeNull();
+  });
+  it("cut 后首轮不连续直接拒绝", () => {
+    expect(() => buildV4Context({
+      speakerLabel: SPEAKER, targetLabel: TARGET, utterance: "是你吗？",
+      history: [line(3, "player", "是你吗？")],
+      targetId: "npc_closed_ma", locationId: "loc_canteen",
+      cut: { afterRound: 0, reason: "gap" },
+    })).toThrow(/first round after cut/);
+  });
+  it("无后续屏障时显式 cut 原样保留", () => {
+    const built = buildV4Context({
+      speakerLabel: SPEAKER, targetLabel: TARGET, utterance: "是你吗？",
+      history: [line(1, "player", "是你吗？"), line(2, "npc", "嗯。")],
+      targetId: "npc_closed_ma", locationId: "loc_canteen",
+      cut: { afterRound: 0, reason: "target" },
+    });
+    expect(built.cut).toEqual({ afterRound: 0, reason: "target" });
+    expect(built.latest!.round).toBe(2);
+  });
+});
+
 afterAll(() => { /* 夹具已在测试内关闭 */ });

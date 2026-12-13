@@ -107,7 +107,10 @@ export function buildV4Context(input: V4ContextInput): V4Context {
   if (input.cut) validateCut(input.cut, rounds);
   const invalidRounds = rounds.filter((round) => all.some((line) => line.round === round && !validLine(line)));
   const barrier = invalidRounds.length > 0 ? Math.max(...invalidRounds) : -1;
-  const cut = input.cut ?? (barrier >= 0 ? { afterRound: barrier, reason: "invalid" as V4CutReason } : undefined);
+  // 显式 cut 只代表调用方已裁剪到那一刻；其后若又出现非法行/换人/换场，必须取时间上更近的屏障，
+  // 否则后面的坏行正文会混进模型输入。
+  const barrierCut = barrier >= 0 ? { afterRound: barrier, reason: "invalid" as V4CutReason } : undefined;
+  const cut = laterCut(input.cut, barrierCut);
   const usable = cut ? all.filter((line) => line.round > cut.afterRound) : all;
   const usableRounds = rounds.filter((round) => !cut || round > cut.afterRound);
   const segments = splitSuffix(usableRounds, usable, input.targetId, input.locationId, cut);
@@ -134,6 +137,8 @@ function validateCut(cut: V4Cut, rounds: number[]): void {
   if (!["target", "location", "gap", "invalid"].includes(cut.reason)) throw new Error("bad cut reason");
   if (rounds.some((round) => round <= cut.afterRound)) throw new Error("history has rounds before/at cut");
   if (rounds.some((round, i) => i > 0 && round !== rounds[i - 1]! + 1)) throw new Error("history has a gap after cut");
+  // 传 cut 后首轮必须紧接 cut；否则调用方给出的裁剪点与记录不连续，不能从筛过的行反推。
+  if (rounds.length > 0 && rounds[0] !== cut.afterRound + 1) throw new Error("first round after cut must be contiguous");
 }
 
 /** 同一轮里只保留当前对象的行（旁听副本过滤）；遇到只含他人的轮次/场景变化/轮次缺口即截断。 */
@@ -148,16 +153,26 @@ function splitSuffix(rounds: number[], all: V4HistoryLine[], targetId: string, l
     const lines = all.filter((line) => line.round === round);
     const own = lines.filter(matching);
     if (own.length === 0) {
-      reason = reason ?? (lines.some((line) => line.targetId !== targetId) ? "target" : "location");
+      reason = lines.some((line) => line.targetId !== targetId) ? "target" : "location";
       afterRound = Math.max(afterRound, round);
       break;
     }
-    if (kept.length > 0 && kept[0]!.round !== round + 1) { reason = reason ?? "gap"; afterRound = Math.max(afterRound, kept[0]!.round - 1); break; }
+    if (kept.length > 0 && kept[0]!.round !== round + 1) { reason = "gap"; afterRound = Math.max(afterRound, kept[0]!.round - 1); break; }
     kept.unshift({ round, lines: own.map((l) => ({ speaker: l.speaker, text: l.text.trim() })) });
   }
-  if (kept.length === 0) return { rounds: [] as V4Round[], cut: cut ?? (reason ? { afterRound, reason } : null) };
-  if (kept[0]!.round > 0 && afterRound < 0) { /* 连续后缀从最早可见轮开始，不伪造缺口 */ }
-  return { rounds: kept, cut: cut ?? (reason ? { afterRound, reason } : null) };
+  const computed = reason ? { afterRound, reason } : undefined;
+  // 旧 cut 与新发现的屏障取更近者，避免后续换人/换场被旧 cut 掩盖。
+  const finalCut = laterCut(cut, computed);
+  if (kept.length === 0) return { rounds: [] as V4Round[], cut: finalCut ?? null };
+  return { rounds: kept, cut: finalCut ?? null };
+}
+
+/** 取时间上更近的屏障；同一轮冲突时以客观发现的屏障为准。 */
+function laterCut(a?: V4Cut, b?: { afterRound: number; reason: V4CutReason }): V4Cut | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  if (b.afterRound >= a.afterRound) return b;
+  return a;
 }
 
 function speakerOf(speaker: string, input: V4ContextInput): string {

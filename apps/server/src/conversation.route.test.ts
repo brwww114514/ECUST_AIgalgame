@@ -841,9 +841,10 @@ describe("审阅 #144：投递行把玩家显示成「玩家」而不是「你�
     let plr = "";
     const prompts: string[] = [];
     const { app, deps, roomId, actorId } = await appWith((req) => {
-      const sys = String(req.messages?.[0]?.content ?? "");
-      prompts.push(sys);
-      if (!sys.includes("【这一轮】")) return JSON.stringify({ kind: "silent", reason: "init" });
+      // G2：固定规则在 system#1，投递行在 user 数据层；断言看整组消息
+      const all = (req.messages ?? []).map((m) => m.content).join("\n");
+      prompts.push(all);
+      if (!all.includes("【这一轮｜")) return JSON.stringify({ kind: "silent", reason: "init" });
       return JSON.stringify({
         kind: "speak",
         utterance: { mode: "addressed", target: plr, content: "只跟你说", action: "压低声音" },
@@ -860,7 +861,7 @@ describe("审阅 #144：投递行把玩家显示成「玩家」而不是「你�
       payload: { actorId, clientTurnId: "pl-2", utterance: { id: "u-pl2", mode: "broadcast", content: "然后呢" } },
     });
     expect(second.statusCode).toBe(200);
-    const seen = prompts.filter((p) => p.includes("【更早的对话】"));
+    const seen = prompts.filter((p) => p.includes("【更早的对话｜"));
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.some((p) => p.includes("→ 玩家（你是旁听"))).toBe(true);
     expect(seen.some((p) => p.includes("这句话是对 玩家 说的"))).toBe(true);
@@ -932,7 +933,7 @@ describe("issue #130 引擎新行为的 HTTP 集成（#131/#136）", () => {
   it("#131/#137 NPC prompt：在场者段、这一轮段、玩家文本被 <player_input> 包裹", async () => {
     const prompts: string[] = [];
     const { app, deps, roomId, actorId } = await appWith((req) => {
-      prompts.push(String(req.messages?.[0]?.content ?? ""));
+      prompts.push((req.messages ?? []).map((m) => m.content).join("\n"));
       return JSON.stringify({ kind: "silent", reason: "capture" });
     });
     expect(npcIdsOf(deps, roomId).length).toBeGreaterThan(0);
@@ -943,7 +944,7 @@ describe("issue #130 引擎新行为的 HTTP 集成（#131/#136）", () => {
     expect(res.statusCode).toBe(200);
     const npcPrompt = prompts.find((p) => p.includes("【在场者】"));
     expect(npcPrompt).toBeTruthy();
-    expect(npcPrompt).toContain("【这一轮】");
+    expect(npcPrompt).toContain("【这一轮｜");
     // #131 / 审阅 P1-a：在场者里玩家显示「玩家」，不能是实体名「你」
     expect(npcPrompt).toMatch(/plr_[a-z0-9_]+（玩家）/);
     expect(npcPrompt).not.toMatch(/plr_[a-z0-9_]+（你/);
@@ -957,8 +958,9 @@ describe("审阅 #144 P1-b：插话后的当轮台词必须有 NPC 回应", () =
   const H = { "x-user-id": "u_owner" };
   it("interject + utterance：phase 先回到 speaking，committed.outcomes 里有 speak", async () => {
     const { app, deps, roomId, actorId } = await appWith((req) => {
-      const sys = String(req.messages?.[0]?.content ?? "");
-      const me = /【你】\s*([a-z0-9_]+)/.exec(sys)?.[1] ?? "npc_x";
+      // G2：身份在动态可信 system（messages[1]），固定规则里没有
+      const trusted = String(req.messages?.[1]?.content ?? "");
+      const me = /【你】\s*([a-z0-9_]+)/.exec(trusted)?.[1] ?? "npc_x";
       return JSON.stringify({ kind: "speak", utterance: { id: `utt_${me}`, speaker: me, mode: "broadcast", content: "我接着说" } });
     });
     const st = (deps.store as EventLog).state(roomId);

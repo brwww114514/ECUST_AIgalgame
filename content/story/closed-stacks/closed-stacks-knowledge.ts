@@ -25,6 +25,8 @@ export interface ClosedMemorySuppression {
 export interface ClosedStoryView {
   premise: ClosedStoryLine[];
   profile?: string;
+  /** 性格/关系/语气/压力：可核验的行为描述，不含示范台词（目前只有陈默有）。 */
+  persona: ClosedStoryLine[];
   addresses: Record<string, string>;
   location?: { locId: string; locName: string; label: string };
   scene: ClosedStoryLine[];
@@ -33,6 +35,8 @@ export interface ClosedStoryView {
   unknown: ClosedStoryLine[];
   withheld: ClosedStoryLine[];
   witnessed: ClosedStoryLine[];
+  /** 直问/旁听的行为边界；按本人是否已正式交付证词切换。 */
+  stance: ClosedStoryLine[];
   /** 已由核对/对话提交、已对玩家交付的权威顺序；旧表态不得覆盖。 */
   authoritative: ClosedStoryLine[];
   /** 旧档 seed/已核对证词的结构化过滤规则；按来源整条过滤，不屏蔽独立记忆。 */
@@ -160,9 +164,21 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
     line("玩家对你说的话可能只是猜测；只有你亲眼见过、档案或证据确认的才算事实。不要替玩家确认未公开的真相。", SOURCE.system),
   ];
 
+  const persona = knowledge.persona ? [
+    line(`性格：${knowledge.persona.traits.join("、")}。`, "人物设定"),
+    line(knowledge.persona.bond, "关系"),
+    line(knowledge.persona.tone, "语气"),
+    line(knowledge.persona.stress, "压力"),
+  ] : [];
+  const stance = knowledge.persona ? [
+    line(testimony.length > 0 ? knowledge.persona.directAfter : knowledge.persona.directBefore, "直问"),
+    line(knowledge.persona.bystander, "旁听"),
+  ] : [];
+
   return {
     premise,
     profile: [knowledge.identity, knowledge.relationship, `你称呼玩家：${playerLabel}`, `你现在的目标：${cast.goal}`].join("\n"),
+    persona,
     addresses,
     ...(location ? { location } : {}),
     scene,
@@ -171,6 +187,7 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
     unknown,
     withheld,
     witnessed,
+    stance,
     authoritative,
     memorySuppress: {
       exact: [legacyClosedSeedContent(npcId) ?? ""].filter(Boolean),

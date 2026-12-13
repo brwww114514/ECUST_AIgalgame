@@ -114,12 +114,13 @@ it("G1b 长历史：6 轮窗口内独立触发 1800 字预算——最近轮保�
 
     const ma5 = only(r5.calls, "npc_closed_ma");
     const history = historySection(ma5.prompt);
-    const lines = history.split("\n").filter((l) => /^第\d+轮 /.test(l));
+    // 别人的行是 user 数据（第N轮 …），本人已提交的行是 assistant（（第N轮，对 …））
+    const lines = history.split("\n").filter((l) => /^(第\d+轮 |（第\d+轮，)/.test(l));
     const keptChars = lines.reduce((n, l) => n + l.length, 0);
     expect(keptChars, "保留行总字数不超过预算").toBeLessThanOrEqual(1800);
     expect(keptChars, "预算已吃紧：再多一行就超").toBeGreaterThan(1800 - 420);
     expect(lines.length, "8 行里只保留一部分").toBeLessThan(8);
-    const keptRounds = [...new Set(lines.map((l) => Number(/^第(\d+)轮/.exec(l)![1])))].sort((a, b) => a - b);
+    const keptRounds = [...new Set(lines.map((l) => Number(/^(?:第|（第)(\d+)轮/.exec(l)![1])))].sort((a, b) => a - b);
     expect(keptRounds[keptRounds.length - 1], "最近一轮保留").toBe(4);
     expect(keptRounds[0], "窗口内较早的行因预算消失").toBeGreaterThan(1);
     expect(keptRounds, "保留的是连续的后缀").toEqual(

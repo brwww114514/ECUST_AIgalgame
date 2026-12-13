@@ -82,7 +82,8 @@ async function boot(dataDir: string, reused?: { roomId: string; actorId: string 
   const holder = { actorId: reused?.actorId ?? "", mode: "addressed", target: "林晓" as string | undefined, content: "收到。" };
   const calls: Call[] = [];
   const spy = vi.spyOn(sw, "chat").mockImplementation(async (req): Promise<LlmResult> => {
-    const raw = JSON.stringify({ kind: "speak", utterance: { mode: holder.mode, speaker: "npc_closed_lin", ...(holder.target ? { target: holder.target } : {}), content: holder.content } });
+    // G2：speaker 由程序确定，模型自称是别人会被判伪造；夹具改为按实际调用者署名（原来对所有 NPC 硬写 npc_closed_lin）。
+    const raw = JSON.stringify({ kind: "speak", utterance: { mode: holder.mode, ...(req.actorId ? { speaker: req.actorId } : {}), ...(holder.target ? { target: holder.target } : {}), content: holder.content } });
     calls.push({ req, prompt: req.messages.map((m) => `${m.role}:\n${m.content}`).join("\n\n") });
     return { raw, json: JSON.parse(raw), usage: { promptTokens: 1, completionTokens: 1, calls: 1 }, model: "mock", latencyMs: 0 };
   });
@@ -411,10 +412,12 @@ it("G1a 核对后权威顺序：旧回避不双计，正式交付压在本轮输
     // 旧回避只在真实历史里保留一份；不能同时作为“你说过”和“更早的对话”重复。
     expect(prompt.split("我不接这个话").length - 1).toBe(1);
     const oldLine = prompt.indexOf("我不接这个话");
-    expect(oldLine).toBeGreaterThan(prompt.indexOf("【更早的对话】"));
+    expect(oldLine).toBeGreaterThan(prompt.lastIndexOf("【更早的对话｜"));
+    // G2：权威段在动态可信 system 里，位于历史与本轮这两层数据之前
     const authority = prompt.indexOf("【已发生·已确认优先】");
-    expect(authority).toBeGreaterThan(prompt.indexOf("【更早的对话】"));
-    expect(authority).toBeLessThan(prompt.indexOf("【这一轮】"));
+    expect(authority).toBeGreaterThan(prompt.indexOf("system:\n【剧情·基础】"));
+    expect(authority).toBeLessThan(prompt.lastIndexOf("【更早的对话｜"));
+    expect(authority).toBeLessThan(prompt.lastIndexOf("【这一轮｜"));
     expect(prompt).toContain("第1步核对后");
     expect(prompt).toContain("周文英今晚值班");
     // t1 已交付，但 t2 的钥匙使用细节仍未解锁，不能因权威段被提前注入。

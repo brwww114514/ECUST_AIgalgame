@@ -233,10 +233,14 @@ function historyFor(ctx: StepCtx, npcId: ActorId): HistoryLine[] {
   for (const r of rounds) {
     for (const d of r.deliveries) {
       if (d.to !== npcId) continue;
+      const view = viewFor(ctx, npcId, d);
       lines.push({
         turn: r.turn,
-        text: formatDeliveryFor(npcId, ctx.actors, viewFor(ctx, npcId, d)),
+        text: formatDeliveryFor(npcId, ctx.actors, view),
+        speaker: d.speaker,
         ...(d.memoryId ? { memoryId: d.memoryId } : {}),
+        // G2：只有本人已经说出口并已提交的那句才作 assistant；其余一律是数据。
+        ...(d.speaker === npcId ? { own: ownLine(r.turn, view) } : {}),
       });
     }
   }
@@ -249,6 +253,13 @@ function historyFor(ctx: StepCtx, npcId: ActorId): HistoryLine[] {
     kept.unshift(line);
   }
   return kept;
+}
+
+/** 本人已提交的那一句：只放台词与动作，并标出当时是对谁说的。 */
+function ownLine(turn: number, d: InternalDelivery): string {
+  const to = d.target ? (d.targetLabel ?? d.target) : "在场所有人";
+  const body = [d.content ?? "", d.action ? `动作：${d.action}` : ""].filter(Boolean).join(" / ");
+  return `（第${turn}轮，对 ${to} 说）${body}`;
 }
 
 /**
@@ -498,6 +509,8 @@ const OUTCOME_REASONS = new Set([
   "llm_unavailable", "truncated", "format", "empty", "bad_utterance", "bad_mental",
   "phase_or_cap", "no_speech", "E_LLM_FORMAT", "E_LLM_TRUNCATED", "audit_blocked", "audit_unavailable",
   "call-cap", "min-interval", "hour-cap", "listening",
+  // G2 简化协议：意图不合法时沉默的原因（可观测，不含台词）
+  "forged_speaker", "unknown_mode", "bad_target", "self_target", "unknown_target", "ambiguous_target", "missing_target",
 ]);
 export function sanitizeReason(reason?: string): string | undefined {
   if (!reason) return undefined;

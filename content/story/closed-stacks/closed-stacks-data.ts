@@ -83,11 +83,25 @@ const KnowledgeFact = z.object({
   discloseWhen: FactCondition.optional(),
 }).strict();
 const SceneView = z.object({ label: text, text });
+/**
+ * 角色样板：性格/关系/语气/压力 + 直问与旁听的行为边界。
+ * 只写可核验的行为描述，不写示范台词；directBefore/After 按“本人是否已正式交付证词”切换。
+ */
+const Persona = z.object({
+  traits: z.array(text).min(1),
+  bond: text,
+  tone: text,
+  stress: text,
+  directBefore: text,
+  directAfter: text,
+  bystander: text,
+}).strict();
 const Knowledge = z.object({
   npcId: text, identity: text, relationship: text,
   addresses: z.record(text),
   scenes: z.record(SceneView),
   facts: z.array(KnowledgeFact).min(1),
+  persona: Persona.optional(),
   secret: notes,
 });
 

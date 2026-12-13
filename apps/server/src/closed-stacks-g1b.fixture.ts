@@ -40,7 +40,7 @@ export interface Fx {
   calls: Call[];
   path: string;
   /** actorId → 模型原始输出；没登记的一律沉默，避免测试里出现计划外的 NPC 台词 */
-  replies: Map<string, string>;
+  replies: Map<string, ModelReply>;
   restore: () => void;
 }
 
@@ -48,16 +48,28 @@ export const SILENT = JSON.stringify({ kind: "silent", reason: "这一轮不插�
 export const replyTo = (target: string, content: string, id = "utt_reply"): string =>
   JSON.stringify({ kind: "speak", utterance: { id, mode: "addressed", target, content } });
 
-export async function boot(dataDir: string, reused?: { roomId: string; actorId: string }): Promise<Fx> {
+/** 夹具里的模型回复：纯文本，或带 finish_reason（用来模拟网关截断）。 */
+export type ModelReply = string | { raw: string; finishReason?: string };
+
+export async function boot(dataDir: string, reused?: { roomId: string; actorId: string }, scenarioId: string = closedStacks.scenarioId): Promise<Fx> {
   process.env.GALGAME_GOSSIP_SCAN_MS = "0";
   const deps = await createApp(config(dataDir));
   const sw = (deps.settings as unknown as { sw: LlmSwitch }).sw;
-  const replies = new Map<string, string>();
+  const replies = new Map<string, ModelReply>();
   const calls: Call[] = [];
   const spy = vi.spyOn(sw, "chat").mockImplementation(async (req): Promise<LlmResult> => {
-    const raw = replies.get(req.actorId ?? "") ?? SILENT;
+    const reply = replies.get(req.actorId ?? "") ?? SILENT;
+    const raw = typeof reply === "string" ? reply : reply.raw;
+    const finishReason = typeof reply === "string" ? undefined : reply.finishReason;
     calls.push({ req, prompt: req.messages.map((m) => `${m.role}:\n${m.content}`).join("\n\n") });
-    return { raw, json: JSON.parse(raw), usage: { promptTokens: 1, completionTokens: 1, calls: 1 }, model: "mock", latencyMs: 0 };
+    let json: unknown;
+    try {
+      json = JSON.parse(raw);
+    } catch {
+      // 与生产端口同口径：json 模式下解析失败按截断/格式错误抛错，由 NpcAgent 决定是否重试
+      throw Object.assign(new Error("mock: not json"), { code: finishReason === "length" ? "E_LLM_TRUNCATED" : "E_LLM_FORMAT" });
+    }
+    return { raw, json, usage: { promptTokens: 1, completionTokens: 1, calls: 1 }, model: "mock", latencyMs: 0, ...(finishReason ? { finishReason } : {}) };
   });
   const app = Fastify();
   registerRoutes(app, deps);
@@ -66,7 +78,7 @@ export async function boot(dataDir: string, reused?: { roomId: string; actorId: 
   if (!roomId) {
     const res = await app.inject({
       method: "POST", url: "/api/v1/rooms", headers,
-      payload: { mode: "solo", scenarioId: closedStacks.scenarioId },
+      payload: { mode: "solo", ...(scenarioId ? { scenarioId } : {}) },
     });
     expect(res.statusCode, res.body).toBe(200);
     ({ roomId, actorId } = res.json<{ roomId: string; actorId: string }>());
@@ -135,24 +147,22 @@ export function only(calls: Call[], npcId: string): Call {
   return list[0]!;
 }
 export function thisRound(prompt: string): string {
-  const start = prompt.indexOf("【这一轮】");
+  const start = prompt.lastIndexOf("【这一轮｜");
   expect(start, prompt).toBeGreaterThanOrEqual(0);
-  const rest = prompt.slice(start);
-  const end = rest.search(/\n玩家(在场|不在场)/);
-  return end < 0 ? rest : rest.slice(0, end);
+  return prompt.slice(start);
 }
 export function historySection(prompt: string): string {
-  const start = prompt.indexOf("【更早的对话】");
-  const end = prompt.indexOf("【这一轮】");
+  const start = prompt.lastIndexOf("【更早的对话｜");
+  const end = prompt.lastIndexOf("【这一轮｜");
   expect(start, prompt).toBeGreaterThanOrEqual(0);
-  expect(end).toBeGreaterThan(start);
+  expect(end, prompt).toBeGreaterThan(start);
   return prompt.slice(start, end);
 }
 export function memoryLines(prompt: string): string[] {
-  const start = prompt.indexOf("【当前地点】");
-  const end = prompt.indexOf("【更早的对话】");
+  const start = prompt.lastIndexOf("【记忆｜");
+  const end = prompt.lastIndexOf("【更早的对话｜");
   expect(start, prompt).toBeGreaterThanOrEqual(0);
-  expect(end).toBeGreaterThan(start);
+  expect(end, prompt).toBeGreaterThan(start);
   return prompt.slice(start, end).split("\n").filter((l) => l.startsWith("- ["));
 }
 export function count(text: string, needle: string): number {

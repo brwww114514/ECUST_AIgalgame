@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { MockLlm } from "../../../llm/src/mock.ts";
 import { loadConversationPolicy, loadModes } from "./delivery.ts";
-import { NpcAgent, buildNpcPrompt } from "./npc-agent.ts";
+import { NpcAgent, buildNpcMessages, buildNpcPrompt } from "./npc-agent.ts";
 import { createInitialState } from "../projection.ts";
 
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -79,21 +79,23 @@ describe("v2 NPC agent（每个 NPC 独立一次 LLM）", () => {
   });
 
   it("世界观：作者注进静态段、关键词条目按传入顺序成段", () => {
-    const prompt = buildNpcPrompt(
+    const messages = buildNpcMessages(
       { ...base, world: { authorNote: "白描克制，不替不在场的人说话", entries: ["图书馆 22:00 闭馆", "宿舍 23:30 熄灯"] } },
       modes,
       policy,
     );
-    expect(prompt).toContain("【作者注】白描克制");
-    expect(prompt).toContain("【世界设定·关键词触发】");
-    expect(prompt.indexOf("- 图书馆 22:00 闭馆")).toBeLessThan(prompt.indexOf("- 宿舍 23:30 熄灯"));
-    // 作者注在动态段之前；世界设定在静态段末尾（前缀仍可被 KV 缓存）
-    expect(prompt.indexOf("【作者注】")).toBeLessThan(prompt.indexOf("【你】"));
-    expect(prompt.indexOf("【世界设定·关键词触发】")).toBeLessThan(prompt.indexOf("【你】"));
+    const [rules, trusted] = [messages[0]!.content, messages[1]!.content];
+    // G2：作者注是固定规则的一部分；关键词条目随语境变化，放进动态可信段，稳定前缀只剩固定规则
+    expect(rules).toContain("【作者注】白描克制");
+    expect(rules).not.toContain("【世界设定·关键词触发】");
+    expect(trusted).toContain("【世界设定·关键词触发】");
+    expect(trusted.indexOf("- 图书馆 22:00 闭馆")).toBeLessThan(trusted.indexOf("- 宿舍 23:30 熄灯"));
+    expect(messages[0]!.role).toBe("system");
+    expect(messages[1]!.role).toBe("system");
     // 不传 world 时不出现这两段
-    const plain = buildNpcPrompt({ ...base }, modes, policy);
-    expect(plain).not.toContain("【作者注】");
-    expect(plain).not.toContain("【世界设定·关键词触发】");
+    const plain = buildNpcMessages({ ...base }, modes, policy);
+    expect(plain[0]!.content).not.toContain("【作者注】");
+    expect(plain[1]!.content).not.toContain("【世界设定·关键词触发】");
   });
 
   it("剧情：独立动态段、不与世界设定混在一起；deps.story 按 NPC 取视图", async () => {
@@ -115,9 +117,12 @@ describe("v2 NPC agent（每个 NPC 独立一次 LLM）", () => {
       expect(prompt).toContain(`【剧情·${title}】`);
     }
     expect(prompt).toContain("被问到时也不要确认或转述");
-    expect(prompt.indexOf("【剧情·基础】")).toBeGreaterThan(prompt.indexOf("- 世界条目"));
+    // G2：关键词条目在剧情段之后（动态可信段末尾），两者不混在一起
+    expect(prompt.indexOf("- 世界条目")).toBeGreaterThan(prompt.indexOf("【剧情·基础】"));
     expect(prompt.indexOf("只输出 JSON")).toBeLessThan(prompt.indexOf("【剧情·基础】"));
-    const worldBlock = prompt.slice(prompt.indexOf("【世界设定·关键词触发】"), prompt.indexOf("【剧情·基础】"));
+    // G2：世界设定在动态可信段末尾，与剧情段分开
+    expect(prompt.indexOf("【剧情·基础】")).toBeLessThan(prompt.indexOf("【世界设定·关键词触发】"));
+    const worldBlock = prompt.slice(prompt.indexOf("【世界设定·关键词触发】"), prompt.indexOf("【本轮情况】"));
     expect(worldBlock).not.toContain("副本被撕");
     expect(buildNpcPrompt({ ...base }, modes, policy)).not.toContain("【剧情·基础】");
     const withoutWithheld = buildNpcPrompt({ ...base, story: { ...story, withheld: [] } }, modes, policy);
@@ -133,7 +138,7 @@ describe("v2 NPC agent（每个 NPC 独立一次 LLM）", () => {
     expect(storyPrompt).not.toContain("一位的 ActorId");
 
     const llm = new MockLlm({ responses: [JSON.stringify({ kind: "silent", reason: "先观察" })] });
-    let captured = "";
+    let captured: ReturnType<typeof buildNpcMessages> = [];
     const agent = new NpcAgent({
       llm,
       modes,
@@ -143,13 +148,13 @@ describe("v2 NPC agent（每个 NPC 独立一次 LLM）", () => {
         expect(contextText).toContain("图书馆");
         return story;
       },
-      buildPrompt: (args) => {
-        captured = buildNpcPrompt(args, modes, policy);
+      buildMessages: (args) => {
+        captured = buildNpcMessages(args, modes, policy);
         return captured;
       },
     });
     await agent.decide({ ...base, loc: { locName: "图书馆" } });
-    expect(captured).toContain("【剧情·基础】");
+    expect(captured[1]!.content).toContain("【剧情·基础】");
   });
 
   it("memorySuppress 按来源整条过滤旧 seed/核对记忆，保留普通同词记忆", () => {
@@ -216,7 +221,7 @@ describe("v2 NPC agent（每个 NPC 独立一次 LLM）", () => {
     const r = await new NpcAgent({ llm, modes, policy }).decide({ ...base });
     expect(r.decision.kind).toBe("silent");
     const prompt = buildNpcPrompt({ ...base, memoryText: "私人记忆" }, modes, policy);
-    expect(prompt.indexOf("只输出 JSON")).toBeLessThan(prompt.indexOf("【这一轮】"));
+    expect(prompt.indexOf("只输出 JSON")).toBeLessThan(prompt.indexOf("【这一轮｜"));
     expect(prompt).toContain("私人记忆");
     expect(prompt).toContain("玩家在场");
   });

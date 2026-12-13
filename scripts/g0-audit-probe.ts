@@ -443,7 +443,8 @@ try {
     finding("restart-new-chat-call-count", `重启后新聊天模型调用 ${newCalls.length} 次，应为 1`);
   } else {
     const prompt = newCalls[0]!.prompt;
-    const match = /【更早的对话】\n([\s\S]*?)\n【这一轮】/.exec(prompt);
+    // G2 起两层数据块带「｜」标记：更早的对话在 user/assistant 消息里，这一轮在最后一条 user
+    const match = /【更早的对话｜[^\n]*\n([\s\S]*?)\n【这一轮｜/.exec(prompt);
     if (!match) {
       finding("restart-history-section-missing", "重启后新聊天 prompt 缺少“更早的对话/这一轮”边界，不能标 OK");
     } else if (match[1]!.includes("（没有更早的对话）")) {

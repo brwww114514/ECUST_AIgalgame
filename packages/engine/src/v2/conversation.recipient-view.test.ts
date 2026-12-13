@@ -93,7 +93,7 @@ async function collect(it: AsyncIterable<ConversationEvent>): Promise<Conversati
 }
 
 function promptsOf(llm: MockLlm, npcId: string, from = 0): string[] {
-  return llm.requests.slice(from).filter((r) => r.actorId === npcId).map((r) => r.messages[0]!.content);
+  return llm.requests.slice(from).filter((r) => r.actorId === npcId).map((r) => r.messages.map((m) => `${m.role}:\n${m.content}`).join("\n\n")); // 与生产请求同源：分层消息按 role 拼成一段
 }
 function lastPrompt(llm: MockLlm, npcId: string): string {
   const list = promptsOf(llm, npcId);
@@ -101,24 +101,22 @@ function lastPrompt(llm: MockLlm, npcId: string): string {
   return list[list.length - 1]!;
 }
 function historySection(prompt: string): string {
-  const start = prompt.indexOf("【更早的对话】");
-  const end = prompt.indexOf("【这一轮】");
+  const start = prompt.lastIndexOf("【更早的对话｜");
+  const end = prompt.lastIndexOf("【这一轮｜");
   expect(start, prompt).toBeGreaterThanOrEqual(0);
   expect(end, prompt).toBeGreaterThan(start);
   return prompt.slice(start, end);
 }
 function thisRound(prompt: string): string {
-  const start = prompt.indexOf("【这一轮】");
+  const start = prompt.lastIndexOf("【这一轮｜");
   expect(start, prompt).toBeGreaterThanOrEqual(0);
-  const rest = prompt.slice(start);
-  const end = rest.search(/\n玩家(在场|不在场)/);
-  return end < 0 ? rest : rest.slice(0, end);
+  return prompt.slice(start);
 }
 function memoryLines(prompt: string): string[] {
-  const start = prompt.indexOf("【当前地点】");
-  const end = prompt.indexOf("【更早的对话】");
+  const start = prompt.lastIndexOf("【记忆｜");
+  const end = prompt.lastIndexOf("【更早的对话｜");
   expect(start, prompt).toBeGreaterThanOrEqual(0);
-  expect(end).toBeGreaterThan(start);
+  expect(end, prompt).toBeGreaterThan(start);
   return prompt.slice(start, end).split("\n").filter((l) => l.startsWith("- ["));
 }
 function count(text: string, needle: string): number {
@@ -181,7 +179,7 @@ describe("G1b 称呼：接收者当时可知的称呼，生成时冻结", () => 
     // 马骁自己的历史：自己说的话指向玩家，用的是马骁对玩家的称呼。
     const maHistory = historySection(lastPrompt(llm, MA));
     expect(maHistory).toContain("第1轮 玩家 → 你（");
-    expect(maHistory).toContain("第1轮 你说 → 新同学（");
+    expect(maHistory).toContain("（第1轮，对 新同学 说）回你一句"); // G2：本人已提交的那句是 assistant
 
     // 第 3 轮：马骁离场——历史不能退化成裸 id。
     store.append(ROOM, [env(store.seq(ROOM) + 1, "scene.changed", { locId: GATE, presentIds: [PLR, LIN] })]);

@@ -13,8 +13,13 @@
 import type { Envelope, Plot, Proposal, WorldState } from "../../../packages/shared/src/index.ts";
 import { projectProposals, stripPlotSecrets } from "../../../packages/engine/src/v2/index.ts";
 
-/** 引擎内部属性：只给 tick/对话/调试用，任何玩家可读出口都必须剥掉。 */
-const ENGINE_INTERNAL_ATTRS = ["sim_lease"] as const;
+/**
+ * 不出站的内部属性：
+ * - sim_lease：NPC 动作租约，只给 tick/对话/调试用；
+ * - story_verify_receipt：显式核对回执（含请求指纹/作用域摘要），只给服务端重放用。
+ * 任何玩家可读出口都必须剥掉，不能只依赖 registry visibility。
+ */
+const ENGINE_INTERNAL_ATTRS = ["sim_lease", "story_verify_receipt"] as const;
 const INTERNAL_ATTR_SET = new Set<string>(ENGINE_INTERNAL_ATTRS);
 
 /**
@@ -29,8 +34,8 @@ export function projectProposalsForPlayer(proposals: readonly Proposal[]): Propo
       return !(typeof key === "string" && INTERNAL_ATTR_SET.has(key));
     }
     // 当前契约的 EntityUpdateArgs 只有 name/tags/status，不含 attrs；
-    // 这里防御未来给 entity.update 加 attrs patch 时把内部属性带出去。
-    if (p.op === "entity.update") {
+    // 这里防御未来给 entity.update 加 attrs patch，以及 entity.create 的 attrs 把内部属性带出去。
+    if (p.op === "entity.update" || p.op === "entity.create") {
       const attrs = (p.args as { attrs?: Record<string, unknown> }).attrs;
       if (attrs && Object.keys(attrs).some((k) => INTERNAL_ATTR_SET.has(k))) return false;
     }
@@ -45,6 +50,15 @@ function visibleMemory(env: Envelope, viewer: string | undefined): boolean {
   return viewer !== undefined && payload.ownerId === viewer;
 }
 
+/** 剥掉实体快照里的内部属性；没有可剥字段时返回 undefined，避免无意义复制。 */
+function stripEntityInternalAttrs<T extends { attrs: Record<string, unknown> }>(entity: T): T | undefined {
+  const keys = ENGINE_INTERNAL_ATTRS.filter((key) => key in entity.attrs);
+  if (keys.length === 0) return undefined;
+  const attrs = { ...entity.attrs };
+  for (const key of keys) delete attrs[key];
+  return { ...entity, attrs: attrs as T["attrs"] };
+}
+
 /** 单条事件裁剪：plot 事件剥 GM 字段，私忆按 owner 过滤；其余事件原样返回 */
 export function projectEventForPlayer(env: Envelope, viewer?: string): Envelope | undefined {
   // attr.changed 的 payload 带 key/to；sim_lease 是内部租约（下一步目标/剩余 tick），
@@ -52,6 +66,14 @@ export function projectEventForPlayer(env: Envelope, viewer?: string): Envelope 
   if (env.type === "attr.changed") {
     const key = (env.payload as { key?: unknown }).key;
     if (typeof key === "string" && INTERNAL_ATTR_SET.has(key)) return undefined;
+  }
+  // entity.created/updated 的 payload 带整份实体 attrs；与 /state 同口径剥掉内部属性。
+  if (env.type === "entity.created" || env.type === "entity.updated") {
+    const payload = env.payload as { entity?: { attrs?: Record<string, unknown> } };
+    if (payload.entity?.attrs) {
+      const clean = stripEntityInternalAttrs(payload.entity as { attrs: Record<string, unknown> });
+      if (clean) return { ...env, payload: { ...payload, entity: clean } };
+    }
   }
   if (env.type === "plot.upserted") {
     const payload = env.payload as { plot?: Plot };

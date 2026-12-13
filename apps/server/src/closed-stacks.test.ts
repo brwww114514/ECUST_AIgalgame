@@ -252,7 +252,9 @@ it("陈默只收到室友关系；证词、证据展示与私谈按角色可见�
     const t3Accepted = await verify({ step: t3.id, target: t3.doneOnTalk, text: "17:25 你借我的卡进了侧门", clientTurnId: "t3" });
     expect(t3Accepted.json().accepted, t3Accepted.body).toBe(true);
     const callsAfterT3 = judge.calls;
-    expect((await deps.store.events(roomId, 0)).map((event) => event.causedBy)).toContain(`verify_${roomId}_t3`);
+    // 回执 cause 改用独立命名空间，不再把 room/clientTurnId 裸拼成事件键。
+    expect((await deps.store.events(roomId, 0)).map((event) => event.causedBy)
+      .some((cause) => typeof cause === "string" && cause.startsWith("story.verify.v1:"))).toBe(true);
     const t3Replay = await verify({ step: t3.id, target: t3.doneOnTalk, text: "17:25 你借我的卡进了侧门", clientTurnId: "t3" });
     expect(t3Replay.statusCode, t3Replay.body).toBe(200);
     expect(t3Replay.json().replay).toBe(true);

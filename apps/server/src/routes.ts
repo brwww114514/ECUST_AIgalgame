@@ -42,7 +42,10 @@ import {
   EndingBody, InspectBody, VerifyBody, closedInvestigation, endingClosedStacks,
   hasClosedStacks, inspectClosedStacks,
 } from "../../../content/story/closed-stacks/closed-stacks.ts";
-import { verifyClosedStacks, type StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
+import { verifyClosedStacks, verifyFeedbackFacts, type StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
+import {
+  VERIFY_RECEIPT_ATTR, inspectVerifyReceipt, verifyCauseId, verifyReceiptProposal,
+} from "./story-verify-receipt.ts";
 import { closedEndings, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import type { RoomCapabilities } from "./room-capabilities.ts";
 import type { Arbiter } from "../../../packages/shared/src/contract/types.ts";
@@ -1128,13 +1131,35 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         if (!hasClosedStacks(player)) {
           return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
         }
-        const causeId = `verify_${roomId}_${parsed.data.clientTurnId}`;
-        const replay = (await store.events(roomId, 0)).some((event) => event.causedBy === causeId);
-        if (replay) {
+        const expectation = {
+          roomId,
+          actorId: player.id,
+          playerId: player.id,
+          entry: "verify" as const,
+          clientTurnId: parsed.data.clientTurnId,
+          step: parsed.data.step,
+          target: parsed.data.target,
+          text: parsed.data.text,
+        };
+        // 回执必须先于“当前步骤/地点/Jev 可用性”检查：提交成功后步骤会变化、Jev 也可能暂时缺席，
+        // 但这都不应让已提交的请求重新判定或重复发奖。
+        const replay = inspectVerifyReceipt(
+          await store.events(roomId, 0),
+          player.attrs[VERIFY_RECEIPT_ATTR],
+          expectation,
+        );
+        if (replay.kind === "conflict") {
+          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: replay.message });
+        }
+        if (replay.kind === "replay") {
           return maskNamesDeep({
-            ok: true, accepted: true, replay: true,
+            ok: true,
+            accepted: replay.accepted,
+            replay: true,
             investigation: closedInvestigation(player, state),
-            facts: ["这次核对已经提交过，进度以存档为准。"],
+            facts: replay.accepted
+              ? ["这次核对已经提交过，进度以存档为准。"]
+              : verifyFeedbackFacts(replay.feedback),
           }, unknownPlaceholders(state, deps.appearance));
         }
         if (!deps.storyJudge) {
@@ -1150,30 +1175,33 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             ok: false, code: out.code, retryable: out.retryable === true, message: out.message,
           });
         }
-        if (!out.accepted) {
-          return maskNamesDeep({
-            ok: true, accepted: false, investigation: closedInvestigation(player, state), facts: out.facts ?? [],
-          }, unknownPlaceholders(state, deps.appearance));
+        if (!out.accepted && !out.feedback) {
+          return reply.code(500).send({ ok: false, code: "E_MODULE_FAULT", message: "核对结果缺少反馈码。" });
         }
-        if (out.proposals?.length) {
-          const seq = expectedSeq ?? 0;
-          const result = await arbiter.apply(roomId, out.proposals, {
-            v: 1, id: causeId, roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
-            type: "tick", payload: { step: parsed.data.step, clientTurnId: parsed.data.clientTurnId },
-          }, expectedSeq === undefined ? {} : { expectedSeq });
-          if (!result.ok) {
-            const code = result.error?.code ?? "E_PRECONDITION";
-            return reply.code(code === "E_STORE_FAULT" ? 503 : 409).send({
-              ok: false, code, retryable: code !== "E_PRECONDITION",
-              message: "核对结果写入失败，进度未推进；请刷新后重试。",
-            });
-          }
-          // 与 conversation.step 的提交路径一致：只有真正 applied 的事件才进入 live memory。
-          for (const ev of result.events) deps.memory.ingest?.(ev);
+        const receipt = verifyReceiptProposal(expectation, {
+          accepted: out.accepted === true,
+          ...(out.accepted === true ? {} : { feedback: out.feedback }),
+        });
+        // 成功：剧情提案 + 回执同一批 atomic apply；语义拒绝：只写回执，不推进、不发奖、不写记忆。
+        const proposals = [...(out.proposals ?? []), receipt.proposal];
+        const seq = expectedSeq ?? 0;
+        const result = await arbiter.apply(roomId, proposals, {
+          v: 1, id: verifyCauseId(roomId, seq), roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
+          type: "tick", payload: { step: parsed.data.step, clientTurnId: parsed.data.clientTurnId },
+        }, expectedSeq === undefined ? {} : { expectedSeq });
+        if (!result.ok) {
+          const code = result.error?.code ?? "E_PRECONDITION";
+          return reply.code(code === "E_STORE_FAULT" ? 503 : 409).send({
+            ok: false, code, retryable: code !== "E_PRECONDITION",
+            message: "核对结果写入失败，进度未推进；请刷新后重试。",
+          });
         }
-        const after = out.proposals?.length ? await store.snapshot(roomId) : state;
+        // 与 conversation.step 的提交路径一致：只有真正 applied 的事件才进入 live memory。
+        // 拒绝批次只有回执，没有 memory.written；ingest 对它是 no-op，但仍按实际事件走。
+        for (const ev of result.events) deps.memory.ingest?.(ev);
+        const after = await store.snapshot(roomId);
         return maskNamesDeep({
-          ok: true, accepted: true,
+          ok: true, accepted: out.accepted === true,
           investigation: closedInvestigation(after.entities[player.id] ?? player, after),
           facts: out.facts ?? [],
         }, unknownPlaceholders(after, deps.appearance));

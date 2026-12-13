@@ -20,7 +20,7 @@ const Playtest = z.object({
 });
 const Script = z.object({
   scenarioId: text, title: text,
-  keys: z.object({ arc: text, step: text, route: text }),
+  keys: z.object({ arc: text, step: text, route: text, receipt: text }),
   briefing: z.object({ identity: text, situation: text, objective: text }),
   setting: z.object({
     worldId: text, summary: text,

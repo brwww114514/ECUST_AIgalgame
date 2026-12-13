@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Proposal } from "../../../packages/shared/src/contract/types.ts";
 import type { Envelope } from "../../../packages/shared/src/contract/types.ts";
-import { projectEventsForPlayer, projectProposalsForPlayer, projectTurnEventForPlayer } from "./outbound-secrets.ts";
+import {
+  projectEventsForPlayer, projectProposalsForPlayer, projectStateForPlayer, projectTurnEventForPlayer,
+} from "./outbound-secrets.ts";
 
 describe("projectProposalsForPlayer", () => {
   it("整条丢掉引擎内部属性写入，保留普通属性与公开记忆", () => {
@@ -66,5 +68,56 @@ describe("projectEventsForPlayer", () => {
     expect(out).toHaveLength(1);
     expect(JSON.stringify(out)).not.toContain("sim_lease");
     expect((out[0]?.payload as { ops?: unknown }).ops).toEqual([]);
+  });
+});
+
+describe("story_verify_receipt 出站脱敏", () => {
+  const receipt = "story_verify_receipt";
+
+  it("attr.set/attr.changed/state/turn.patch 的 ops 都不带私有回执", () => {
+    const proposal = {
+      op: "attr.set", args: { entityId: "plr_1", key: receipt, value: "SECRET" }, reason: "回执", by: "story.verify",
+    } as unknown as Proposal;
+    expect(projectProposalsForPlayer([proposal])).toEqual([]);
+    const created = {
+      op: "entity.create", args: {
+        id: "npc_x", kind: "npc", name: "测试", attrs: { [receipt]: "SECRET" },
+      }, reason: "创建", by: "test",
+    } as unknown as Proposal;
+    expect(projectProposalsForPlayer([created])).toEqual([]);
+
+    const event = {
+      roomId: "r1", seq: 4, ts: 1, actorId: "plr_1", type: "attr.changed",
+      payload: { entityId: "plr_1", key: receipt, from: null, to: "SECRET" },
+      causedBy: "story.verify.v1:r1:1:1",
+    } as unknown as Envelope;
+    expect(projectEventsForPlayer([event])).toEqual([]);
+    const createdEvent = {
+      roomId: "r1", seq: 5, ts: 1, actorId: "plr_1", type: "entity.created",
+      payload: {
+        entity: { id: "npc_x", kind: "npc", name: "测试", attrs: { [receipt]: "SECRET" } },
+      },
+    } as unknown as Envelope;
+    const projected = projectEventsForPlayer([createdEvent]);
+    expect(projected).toHaveLength(1);
+    expect(JSON.stringify(projected)).not.toContain("SECRET");
+
+    const state = {
+      entities: { plr_1: { id: "plr_1", kind: "plr", attrs: { [receipt]: "SECRET" } } },
+      plots: [],
+    };
+    const clean = projectStateForPlayer(state as never) as unknown as {
+      entities: { plr_1: { attrs: Record<string, unknown> } };
+    };
+    expect(clean.entities.plr_1!.attrs[receipt]).toBeUndefined();
+
+    const patch = {
+      type: "turn.patch",
+      state: { entities: { plr_1: { id: "plr_1", kind: "plr", attrs: { [receipt]: "SECRET" } } }, plots: [] },
+      ops: [proposal],
+    };
+    const out = projectTurnEventForPlayer(patch);
+    expect(JSON.stringify(out)).not.toContain("SECRET");
+    expect(out.ops).toEqual([]);
   });
 });

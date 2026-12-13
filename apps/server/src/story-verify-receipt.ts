@@ -1,0 +1,283 @@
+/**
+ * G3.2a《闭架》显式核对回执：只给服务端用的键派生、回执编解码与可信事件校验。
+ *
+ * 设计约束：
+ * - 键只依赖 room/actor/入口/clientTurnId，不依赖当前步骤，保证同 ID 改内容仍能命中旧键；
+ * - 指纹覆盖版本、作用域、解析后的 step、target（缺省显式 null）与 text；
+ * - 回执只存作用域摘要/键摘要/指纹/步骤/结果分类/反馈码，绝不存原话或模型输出；
+ * - 回执历史不另存，按需从追加式 EventLog 的 applied `attr.changed.to` 重建；
+ * - 事件必须同时满足房间、所有者、发起者、可信 cause、同批 step/memory 形状，绝不只看 coincidental id。
+ */
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { closedStacks, closedTasks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
+import type { Envelope, Proposal } from "../../../packages/shared/src/contract/types.ts";
+
+export const VERIFY_RECEIPT_ATTR = closedStacks.keys.receipt;
+export const VERIFY_RECEIPT_MAX = 512;
+export const VERIFY_RECEIPT_VERSION = 1;
+
+const KEY_NAMESPACE = "story.verify.receipt";
+/** 事件 cause 的独立命名空间；只用于标识“这是核对批次”，不含回执键/指纹。 */
+export const VERIFY_CAUSE_PREFIX = "story.verify.v1:";
+const HEX64 = /^[a-f0-9]{64}$/;
+const RECEIPT_STEP = z.string().trim().min(1).max(64);
+
+const ReceiptSchema = z.object({
+  v: z.literal(VERIFY_RECEIPT_VERSION),
+  k: z.string().regex(HEX64),
+  s: z.string().regex(HEX64),
+  fp: z.string().regex(HEX64),
+  step: RECEIPT_STEP,
+  r: z.enum(["accepted", "rejected"]),
+  fb: z.enum(["rejected", "incomplete"]).optional(),
+}).strict();
+
+export type VerifyReceipt = z.infer<typeof ReceiptSchema>;
+export type VerifyReceiptFeedback = "rejected" | "incomplete";
+
+export interface VerifyScope {
+  roomId: string;
+  actorId: string;
+  entry: "verify";
+}
+
+export interface VerifyExpectation extends VerifyScope {
+  playerId: string;
+  clientTurnId: string;
+  step: string;
+  target?: string;
+  text: string;
+}
+
+export interface VerifyKey {
+  /** “同一作用域 + clientTurnId”的固定长度键；回执里只存这个，不存 userId/clientTurnId 原文。 */
+  digest: string;
+  fingerprint: string;
+  scope: string;
+}
+
+function digest(parts: readonly unknown[]): string {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+
+/** 键与指纹都带独立命名空间和版本，避免与其它功能裸拼接碰撞。 */
+export function verifyKeyOf(expectation: VerifyExpectation): VerifyKey {
+  const keyDigest = digest([
+    KEY_NAMESPACE, "key", VERIFY_RECEIPT_VERSION, expectation.entry,
+    expectation.roomId, expectation.actorId, expectation.clientTurnId,
+  ]);
+  const fingerprint = digest([
+    KEY_NAMESPACE, "fp", VERIFY_RECEIPT_VERSION, expectation.entry,
+    expectation.roomId, expectation.actorId, expectation.step, expectation.target ?? null, expectation.text,
+  ]);
+  const scope = digest([
+    KEY_NAMESPACE, "scope", VERIFY_RECEIPT_VERSION, expectation.entry,
+    expectation.roomId, expectation.actorId,
+  ]);
+  return { digest: keyDigest, fingerprint, scope };
+}
+
+/** 核对批次的 cause：与回执键分离，避免私有键摘要经由 event.causedBy 出站。 */
+export function verifyCauseId(roomId: string, seq: number, now = Date.now()): string {
+  return `${VERIFY_CAUSE_PREFIX}${roomId}:${seq}:${now}`;
+}
+
+function isVerifyCause(cause: unknown): cause is string {
+  return typeof cause === "string" && cause.startsWith(VERIFY_CAUSE_PREFIX);
+}
+
+export function encodeVerifyReceipt(receipt: VerifyReceipt): string {
+  const raw = JSON.stringify(receipt);
+  if (raw.length > VERIFY_RECEIPT_MAX) {
+    throw new Error(`核对回执超过 ${VERIFY_RECEIPT_MAX} 字符`);
+  }
+  return raw;
+}
+
+export function decodeVerifyReceipt(raw: unknown): { ok: true; receipt: VerifyReceipt } | { ok: false } {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > VERIFY_RECEIPT_MAX) return { ok: false };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false };
+  }
+  const result = ReceiptSchema.safeParse(parsed);
+  if (!result.success) return { ok: false };
+  const receipt = result.data;
+  // 结果类别与反馈码必须自洽，防止“accepted 带拒绝码”或“rejected 无码”被当成可重放回执。
+  if (receipt.r === "accepted" && receipt.fb !== undefined) return { ok: false };
+  if (receipt.r === "rejected" && receipt.fb === undefined) return { ok: false };
+  return { ok: true, receipt };
+}
+
+export function verifyReceiptProposal(
+  expectation: VerifyExpectation,
+  outcome: { accepted: boolean; feedback?: VerifyReceiptFeedback },
+): { key: VerifyKey; value: string; proposal: Proposal } {
+  const key = verifyKeyOf(expectation);
+  if (!outcome.accepted && !outcome.feedback) throw new Error("拒绝回执缺少固定反馈码");
+  const value = encodeVerifyReceipt({
+    v: VERIFY_RECEIPT_VERSION,
+    k: key.digest,
+    s: key.scope,
+    fp: key.fingerprint,
+    step: expectation.step,
+    r: outcome.accepted ? "accepted" : "rejected",
+    ...(outcome.accepted ? {} : { fb: outcome.feedback! }),
+  });
+  return {
+    key,
+    value,
+    proposal: {
+      op: "attr.set",
+      args: { entityId: expectation.playerId, key: VERIFY_RECEIPT_ATTR, value },
+      by: "story.verify",
+      reason: "核对回执",
+    },
+  };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function payloadOf(event: Envelope): Record<string, unknown> | undefined {
+  return asRecord(event.payload);
+}
+
+function isReceiptEvent(event: Envelope, playerId: string): boolean {
+  if (event.type !== "attr.changed") return false;
+  const payload = payloadOf(event);
+  return payload?.key === VERIFY_RECEIPT_ATTR && payload.entityId === playerId;
+}
+
+function isStepAdvance(event: Envelope, playerId: string, from: string, to: string | undefined): boolean {
+  if (!to || event.type !== "attr.changed") return false;
+  const payload = payloadOf(event);
+  return payload?.key === closedStacks.keys.step &&
+    payload.entityId === playerId &&
+    payload.from === from &&
+    payload.to === to;
+}
+
+function nextStepOf(step: string): string | undefined {
+  const index = closedTasks.findIndex((task) => task.id === step);
+  return index >= 0 ? closedTasks[index + 1]?.id : undefined;
+}
+
+function stateReceiptConflict(raw: unknown, expectation: VerifyExpectation, key: VerifyKey): string | undefined {
+  if (typeof raw !== "string" || raw === "") return undefined;
+  const decoded = decodeVerifyReceipt(raw);
+  if (!decoded.ok) {
+    // 回执损坏但还能看出是同一个键：不能重判，也不能假装成功。
+    return raw.includes(key.digest)
+      ? "核对回执已损坏，不能重放；请刷新后使用新的 clientTurnId。"
+      : undefined;
+  }
+  if (decoded.receipt.k !== key.digest) return undefined;
+  if (decoded.receipt.s !== key.scope || decoded.receipt.fp !== key.fingerprint || decoded.receipt.step !== expectation.step) {
+    return "同一 clientTurnId 的核对请求内容与已提交回执不一致，请刷新后使用新的 clientTurnId。";
+  }
+  return "核对回执事件缺失，不能证明已经提交；请刷新后重试。";
+}
+
+export type VerifyReceiptLookup =
+  | { kind: "none" }
+  | { kind: "replay"; accepted: true }
+  | { kind: "replay"; accepted: false; feedback: VerifyReceiptFeedback }
+  | { kind: "conflict"; message: string };
+
+/**
+ * 在锁内、当前步骤/Jev 可用性检查之前调用。
+ * 命中同一键的回执 → 重放；同键但指纹/批次/形状矛盾 → 409；旧 cause 无法证明指纹 → 409；否则走正常判定。
+ */
+export function inspectVerifyReceipt(
+  events: readonly Envelope[],
+  currentReceipt: unknown,
+  expectation: VerifyExpectation,
+): VerifyReceiptLookup {
+  const key = verifyKeyOf(expectation);
+  // 只按回执值里的键摘要匹配，不把 causedBy 当键（causedBy 会随普通事件出站）。
+  const matches: Array<{ event: Envelope; receipt: VerifyReceipt }> = [];
+  for (const event of events) {
+    if (!isReceiptEvent(event, expectation.playerId)) continue;
+    const payload = payloadOf(event);
+    if (!payload || typeof payload.to !== "string") continue;
+    const decoded = decodeVerifyReceipt(payload.to);
+    if (!decoded.ok) {
+      if (payload.to.includes(key.digest)) {
+        return { kind: "conflict", message: "核对回执无法校验，不能重放；请刷新后使用新的 clientTurnId。" };
+      }
+      continue;
+    }
+    if (decoded.receipt.k === key.digest) matches.push({ event, receipt: decoded.receipt });
+  }
+
+  if (matches.length === 0) {
+    const legacyCause = `verify_${expectation.roomId}_${expectation.clientTurnId}`;
+    if (events.some((event) => event.causedBy === legacyCause && event.actorId === expectation.actorId)) {
+      // 旧实现只有 verify_<room>_<id>，没有角色分区与请求指纹；不能猜它是同一请求，也不能重判。
+      return {
+        kind: "conflict",
+        message: "这次核对可能已经提交过，但旧记录无法校验请求一致；请刷新后重试。",
+      };
+    }
+    const fromState = stateReceiptConflict(currentReceipt, expectation, key);
+    return fromState ? { kind: "conflict", message: fromState } : { kind: "none" };
+  }
+
+  if (matches.length !== 1) {
+    return { kind: "conflict", message: "核对回执缺失或矛盾，请刷新后重试。" };
+  }
+  const { event, receipt } = matches[0]!;
+  if (event.roomId !== expectation.roomId || event.actorId !== expectation.actorId) {
+    return { kind: "conflict", message: "核对回执不属于当前房间或角色，不能重放。" };
+  }
+  if (!isVerifyCause(event.causedBy)) {
+    return { kind: "conflict", message: "核对回执不是由显式核对批次写入，不能重放。" };
+  }
+  const same = events.filter((entry) => entry.causedBy === event.causedBy);
+  // 回执必须是本批最后一条：后续若还有同 cause 写入，说明批次形状不可信。
+  if (same[same.length - 1] !== event) {
+    return { kind: "conflict", message: "核对回执批次形状异常，不能重放。" };
+  }
+  const payload = payloadOf(event);
+  if (!payload || payload.entityId !== expectation.playerId || payload.key !== VERIFY_RECEIPT_ATTR) {
+    return { kind: "conflict", message: "核对回执事件形状异常，不能重放。" };
+  }
+  if (typeof payload.to !== "string") {
+    return { kind: "conflict", message: "核对回执值不是字符串，不能重放。" };
+  }
+  if (receipt.k !== key.digest || receipt.s !== key.scope || receipt.fp !== key.fingerprint || receipt.step !== expectation.step) {
+    return {
+      kind: "conflict",
+      message: "同一 clientTurnId 的核对请求内容与已提交记录不一致，请刷新后使用新的 clientTurnId。",
+    };
+  }
+
+  const others = same.filter((entry) => entry !== event);
+  if (receipt.r === "accepted") {
+    const next = nextStepOf(receipt.step);
+    const advanced = others.some((entry) =>
+      entry.actorId === expectation.actorId && isStepAdvance(entry, expectation.playerId, receipt.step, next));
+    const remembered = others.some((entry) => {
+      const body = payloadOf(entry);
+      return entry.actorId === expectation.actorId &&
+        entry.type === "memory.written" && body?.ownerId === expectation.playerId;
+    });
+    if (!advanced || !remembered) {
+      return { kind: "conflict", message: "核对回执与真实提交批次不一致，不能重放。" };
+    }
+    return { kind: "replay", accepted: true };
+  }
+
+  if (others.length > 0) {
+    return { kind: "conflict", message: "拒绝回执批次含其他写入，不能重放。" };
+  }
+  if (!receipt.fb) {
+    return { kind: "conflict", message: "拒绝回执缺少反馈码，不能重放。" };
+  }
+  return { kind: "replay", accepted: false, feedback: receipt.fb };
+}

@@ -20,9 +20,22 @@ export interface VerifyDeps {
   judge?: StoryJudge;
 }
 
+/** 语义拒绝的两类安全反馈；只作为固定码持久化，绝不把文案写进回执。 */
+export type VerifyFeedback = "rejected" | "incomplete";
+
+export const VERIFY_FEEDBACK_FACTS: Readonly<Record<VerifyFeedback, string>> = {
+  rejected: "这次核对没有通过：证据和说法还对不上。",
+  incomplete: "还差一些必需事实：把时间、地点、证据和对方的说法说全。",
+};
+
+export function verifyFeedbackFacts(feedback: VerifyFeedback): string[] {
+  return [VERIFY_FEEDBACK_FACTS[feedback]];
+}
+
 export interface VerifyResult {
   ok: boolean;
   accepted?: boolean;
+  feedback?: VerifyFeedback;
   code?: string;
   message?: string;
   retryable?: boolean;
@@ -256,10 +269,10 @@ export async function verifyClosedStacks(
     return fail("E_JEV_FORMAT", "核对服务返回了无法校验的结果，进度未推进；可以重试。", true);
   }
   if (verdict.choice !== "accept" || verdict.acceptProbability < ACCEPT_MIN) {
-    return { ok: true, accepted: false, facts: ["这次核对没有通过：证据和说法还对不上。"], proposals: [] };
+    return { ok: true, accepted: false, feedback: "rejected", facts: verifyFeedbackFacts("rejected"), proposals: [] };
   }
   if (complete < NUOL_MIN) {
-    return { ok: true, accepted: false, facts: ["还差一些必需事实：把时间、地点、证据和对方的说法说全。", ...(task.choiceReplies ? [] : [])], proposals: [] };
+    return { ok: true, accepted: false, feedback: "incomplete", facts: verifyFeedbackFacts("incomplete"), proposals: [] };
   }
   return {
     ok: true,

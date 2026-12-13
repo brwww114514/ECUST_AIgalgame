@@ -265,6 +265,15 @@
       "visibility": "secret",
       "display": { "label": "已交证词", "hidden": true },
       "desc": "该 NPC 已正式交付的证词 ID，逗号分隔；用于换场/重启后按原可见性恢复"
+    },
+    {
+      "key": "story_verify_receipt",
+      "type": "string",
+      "scope": ["plr"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "核对回执", "hidden": true },
+      "desc": "《闭架》显式核对最后一次回执（版本化紧凑 JSON，≤512 字符）；只由剧情服务端写入，任何出站投影都会剥离"
     }
   ]
 }

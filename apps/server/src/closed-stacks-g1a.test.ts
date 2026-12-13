@@ -578,7 +578,7 @@ it("G1a 阶段边界：早期不泄题、解锁后旧限制移除、角色普通
   }
 }, 60_000);
 
-it("G1a 记忆：拒绝/写入失败不写，接受只 ingest 已提交事件，重放不重复，重启一致", async () => {
+it("G1a 记忆：拒绝只写回执且剧情零变动，写入失败不写，接受只 ingest 已提交事件，重放不重复，重启一致", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "galgame-g1a-mem-"));
   let f = await boot(dataDir);
   try {
@@ -587,11 +587,24 @@ it("G1a 记忆：拒绝/写入失败不写，接受只 ingest 已提交事件，
     f.deps.storyJudge = { decide: async () => ({ answers: {
       verdict: { choice: "reject", probabilities: { accept: 0 } }, complete: 0,
     } }) };
+    const beforeReject = await f.deps.store.events(f.roomId, 0);
+    const beforeRejectIds = new Set(beforeReject.map((entry) => entry.id));
     const reject = await verify(f, {
       step: "t1", target: "npc_closed_lin", text: NATURAL.t1!, clientTurnId: "g1a-reject",
     });
     expect(reject.json().accepted).toBe(false);
     expect(f.deps.memory.all(f.roomId)).toHaveLength(0);
+    const rejectEvents = (await f.deps.store.events(f.roomId, 0)).filter((entry) => !beforeRejectIds.has(entry.id));
+    expect(rejectEvents.filter((entry) => entry.type === "memory.written")).toHaveLength(0);
+    expect(rejectEvents.filter((entry) => {
+      const payload = entry.payload as { key?: unknown };
+      return entry.type === "attr.changed" && payload.key === "story_step";
+    })).toHaveLength(0);
+    // 语义拒绝必须留下可重放回执；它不推进剧情、不发记忆/证词。
+    expect(rejectEvents.filter((entry) => {
+      const payload = entry.payload as { key?: unknown };
+      return entry.type === "attr.changed" && payload.key === "story_verify_receipt";
+    })).toHaveLength(1);
 
     f.deps.storyJudge = accept();
     const beforeFail = await f.deps.store.events(f.roomId, 0);

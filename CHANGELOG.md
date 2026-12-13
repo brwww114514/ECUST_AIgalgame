@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 — 闭架 G3.2a（显式核对回执与重放）
+
+- `/story/verify` 的幂等从“任意同 cause 即成功”改为**私有回执 + 请求指纹**：键按入口/房间/认证角色/`clientTurnId` 分区，指纹覆盖版本、作用域、`step`、`target`（缺省 null）与 `text`。同 ID 同请求才 `replay:true`；同 ID 改原文/目标/步骤返回 409 `E_PRECONDITION`，零 Jev、零写入；同文本换新 ID 是新动作。
+- 成功批次把剧情提案与回执放在同一次 Arbiter atomic apply；判定不通过/必需事实不全两类语义拒绝只写回执，不推进剧情、不写记忆、不发奖励。重放返回原 `accepted` 与固定反馈码语义，`investigation` 按当前权威状态重算，不重发奖励/证词/记忆。
+- 新增私有玩家属性 `story_verify_receipt`（secret/hidden，≤512 字符，只存版本/作用域摘要/键摘要/指纹/步骤/结果类别/反馈码）；最后一张覆盖，历史从 EventLog 的 applied `attr.changed.to` 重建。无回执旧档正常；旧 `verify_<room>_<id>` 成功缺指纹时 409 安全阻断。
+- 前置失败、未配置、超时、坏格式、存储失败不写语义回执，保留原错误码；提交成功但响应丢失可重放，提交前上游已调用但落库失败允许重试，可能重复计费。
+- 出站统一剥离回执：`/state`、`/events`、`turn.patch.state/ops`、map/travel、conversation 投影与调试快照不返回回执值/键摘要/指纹；事件 cause 改用独立 `story.verify.v1:` 命名空间，不携带私有键。
+- 验证：新增 G3.2a 真实 createApp/FileStore/Arbiter 成功、两类拒绝、覆盖后历史重放、重启、改请求 409、并发忙锁、跨房/权限、前置/技术/存储/seq 失败、旧 cause、伪造/坏回执与出站脱敏用例；G0 strict 的 `same-id-reject-replay` 转绿。13 op、`CONTRACT_VERSION 4.0.0`、Jev 调用时机、审核、SSE、玩法与时钟不变。
+
 ## 未发布 — 闭架 V2 G2（消息分层 / 简化回复协议 / 陈默样板）
 
 - 陈默的预演许可仅解除同一证词关联的回避限制。直问和旁听按当轮投递分别渲染。本人历史用 JSON 记录已提交的发言、动作、模式、收件人称呼和轮次。格式错误重试仅补充格式指令，沿用原有次数与预算。

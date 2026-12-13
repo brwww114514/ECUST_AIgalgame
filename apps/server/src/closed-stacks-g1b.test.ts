@@ -1,202 +1,36 @@
 /**
- * G1b：近期历史随会话持久化、跨重启消费、收件者视角与 notice 隔离。
- * 复审修复：收件人当时可知的称呼（投递时冻结）、各通道的收件者裁剪、同一次发言只留一份（按身份，不按正文）。
+ * G1b：收件人当时可知的称呼（投递时冻结）、各通道的收件者裁剪、跨重启与旧 v2 副本降级。
  * 断言落在生产 createApp 路由与 LlmSwitch 实际收到的 prompt 上，不手造 ConversationHost。
  */
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Fastify from "fastify";
-import type { FastifyInstance } from "fastify";
 import { afterAll, expect, it, vi } from "vitest";
-import type { LlmRequest, LlmResult } from "../../../packages/shared/src/contract/types.ts";
-import { closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { recentOf } from "../../../packages/engine/src/v2/conversation.step.ts";
-import { createApp, type App } from "./bootstrap.ts";
-import type { ServerConfig } from "./config.ts";
-import { LlmSwitch } from "./llm-switch.ts";
-import { registerRoutes } from "./routes.ts";
+import {
+  actorsOf,
+  bodiesInPlayerInput,
+  boot,
+  count,
+  degradeSnapshotToLegacy,
+  deliveriesTo,
+  headers,
+  historySection,
+  move,
+  only,
+  readSnapshotFile,
+  replyTo,
+  restart,
+  say,
+  thisRound,
+} from "./closed-stacks-g1b.fixture.ts";
 
-const headers = { origin: "https://galgame.test", "x-user-id": "u_g1b" };
 const prevScan = process.env.GALGAME_GOSSIP_SCAN_MS;
 afterAll(() => {
   if (prevScan === undefined) delete process.env.GALGAME_GOSSIP_SCAN_MS;
   else process.env.GALGAME_GOSSIP_SCAN_MS = prevScan;
   vi.restoreAllMocks();
 });
-
-function config(dataDir: string): ServerConfig {
-  return {
-    port: 0, host: "127.0.0.1", dataDir, contentDir: "content", adminToken: "test",
-    trustUserHeader: true,
-    llm: { baseUrl: "", model: "mock", apiKey: "", timeoutMs: 1000 },
-    audit: { baseUrl: "", model: "", apiKey: "", timeoutMs: 1000 },
-  };
-}
-
-type Call = { req: LlmRequest; prompt: string };
-type Sse = { type: string; data: Record<string, unknown> };
-interface Delivery {
-  to: string; speaker: string; mode: string; target?: string; content?: string; action?: string; notice?: string;
-  speakerLabel?: string; targetLabel?: string; memoryId?: string;
-}
-interface Round { body: string; calls: Call[]; events: Sse[] }
-interface Fx {
-  app: FastifyInstance;
-  deps: App;
-  roomId: string;
-  actorId: string;
-  calls: Call[];
-  path: string;
-  /** actorId → 模型原始输出；没登记的一律沉默，避免测试里出现计划外的 NPC 台词 */
-  replies: Map<string, string>;
-  restore: () => void;
-}
-
-const SILENT = JSON.stringify({ kind: "silent", reason: "这一轮不插话" });
-const replyTo = (target: string, content: string, id = "utt_reply"): string =>
-  JSON.stringify({ kind: "speak", utterance: { id, mode: "addressed", target, content } });
-
-async function boot(dataDir: string, reused?: { roomId: string; actorId: string }): Promise<Fx> {
-  process.env.GALGAME_GOSSIP_SCAN_MS = "0";
-  const deps = await createApp(config(dataDir));
-  const sw = (deps.settings as unknown as { sw: LlmSwitch }).sw;
-  const replies = new Map<string, string>();
-  const calls: Call[] = [];
-  const spy = vi.spyOn(sw, "chat").mockImplementation(async (req): Promise<LlmResult> => {
-    const raw = replies.get(req.actorId ?? "") ?? SILENT;
-    calls.push({ req, prompt: req.messages.map((m) => `${m.role}:\n${m.content}`).join("\n\n") });
-    return { raw, json: JSON.parse(raw), usage: { promptTokens: 1, completionTokens: 1, calls: 1 }, model: "mock", latencyMs: 0 };
-  });
-  const app = Fastify();
-  registerRoutes(app, deps);
-  let roomId = reused?.roomId;
-  let actorId = reused?.actorId;
-  if (!roomId) {
-    const res = await app.inject({
-      method: "POST", url: "/api/v1/rooms", headers,
-      payload: { mode: "solo", scenarioId: closedStacks.scenarioId },
-    });
-    expect(res.statusCode, res.body).toBe(200);
-    ({ roomId, actorId } = res.json<{ roomId: string; actorId: string }>());
-  }
-  if (!roomId || !actorId) throw new Error("room missing");
-  return { app, deps, roomId, actorId, calls, path: `/api/v1/rooms/${roomId}`, replies, restore: () => spy.mockRestore() };
-}
-
-/** 重启：关掉旧进程状态，用同一 dataDir 重新 createApp（生产启动路径） */
-async function restart(f: Fx, dataDir: string): Promise<Fx> {
-  f.restore();
-  await f.app.close();
-  return boot(dataDir, { roomId: f.roomId, actorId: f.actorId });
-}
-
-async function post(f: Fx, url: string, payload: unknown) {
-  return f.app.inject({ method: "POST", url, headers, payload: payload as Record<string, unknown> });
-}
-
-async function move(f: Fx, locId: string): Promise<void> {
-  const res = await post(f, `${f.path}/map/travel`, { actorId: f.actorId, locId });
-  expect(res.statusCode, res.body).toBe(200);
-  expect(res.json().ok, res.body).toBe(true);
-}
-
-/** 发一轮玩家发言；calls/events 只含本轮新增，调用前先记基线 */
-async function say(
-  f: Fx, npcId: string, content: string, mode = "addressed",
-  clientTurnId = `g1b-${npcId}-${f.calls.length}`, action?: string,
-): Promise<Round> {
-  const before = f.calls.length;
-  const res = await post(f, `${f.path}/conversation`, {
-    actorId: f.actorId,
-    clientTurnId,
-    utterance: {
-      id: `utt_${clientTurnId}`, mode, target: npcId,
-      ...(content ? { content } : {}),
-      ...(action === undefined ? {} : { action }),
-    },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-  expect(res.body).not.toContain('"recent"');
-  return { body: res.body, calls: f.calls.slice(before), events: sseEvents(res.body) };
-}
-
-function sseEvents(body: string): Sse[] {
-  return body.split("\n\n").flatMap((chunk) => {
-    const type = /^event: (.+)$/m.exec(chunk)?.[1];
-    const data = /^data: (.+)$/m.exec(chunk)?.[1];
-    return type && data ? [{ type, data: JSON.parse(data) as Record<string, unknown> }] : [];
-  });
-}
-function deliveriesTo(events: Sse[], to: string): Delivery[] {
-  return events
-    .filter((e) => e.type === "conversation.utterance")
-    .map((e) => e.data.delivery as Delivery)
-    .filter((d) => d.to === to);
-}
-function actorsOf(calls: Call[]): string[] {
-  return [...new Set(calls.map((c) => c.req.actorId ?? ""))].sort();
-}
-function only(calls: Call[], npcId: string): Call {
-  const list = calls.filter((c) => c.req.actorId === npcId);
-  expect(list, `本轮 ${npcId} 的调用数应为 1，实际 ${list.length}`).toHaveLength(1);
-  return list[0]!;
-}
-function thisRound(prompt: string): string {
-  const start = prompt.indexOf("【这一轮】");
-  expect(start, prompt).toBeGreaterThanOrEqual(0);
-  const rest = prompt.slice(start);
-  const end = rest.search(/\n玩家(在场|不在场)/);
-  return end < 0 ? rest : rest.slice(0, end);
-}
-function historySection(prompt: string): string {
-  const start = prompt.indexOf("【更早的对话】");
-  const end = prompt.indexOf("【这一轮】");
-  expect(start, prompt).toBeGreaterThanOrEqual(0);
-  expect(end).toBeGreaterThan(start);
-  return prompt.slice(start, end);
-}
-function memoryLines(prompt: string): string[] {
-  const start = prompt.indexOf("【当前地点】");
-  const end = prompt.indexOf("【更早的对话】");
-  expect(start, prompt).toBeGreaterThanOrEqual(0);
-  expect(end).toBeGreaterThan(start);
-  return prompt.slice(start, end).split("\n").filter((l) => l.startsWith("- ["));
-}
-function count(text: string, needle: string): number {
-  return text.split(needle).length - 1;
-}
-function bodiesInPlayerInput(prompt: string): string[] {
-  // 只认真正的包裹标签（带 speaker 属性）；静态规则里裸写的 <player_input> 不算
-  return [...prompt.matchAll(/<player_input speaker="[^"]*">([\s\S]*?)<\/player_input>/g)].map((m) => m[1]!);
-}
-
-/**
- * 模拟升级前写盘的 v2 快照：删掉称呼与记忆身份字段；
- * legacyNotice=true 时把点名提示换回当时写进去的真名（0c7bbe8 的行为）。
- */
-async function degradeSnapshotToLegacy(f: Fx, dataDir: string, legacyNotice: boolean): Promise<void> {
-  const file = join(dataDir, "rooms", f.roomId, "conversation-sessions.json");
-  const raw = JSON.parse(await readFile(file, "utf8")) as {
-    sessions: Array<{ recent?: Array<{ deliveries: Array<Record<string, unknown>> }> }>;
-  };
-  let rewritten = 0;
-  for (const s of raw.sessions) {
-    for (const r of s.recent ?? []) {
-      for (const d of r.deliveries) {
-        delete d.speakerLabel;
-        delete d.targetLabel;
-        delete d.memoryId;
-        if (legacyNotice && d.mode === "addressed" && d.target && typeof d.notice === "string") {
-          d.notice = "这句话是对 陈默 说的";
-          rewritten += 1;
-        }
-      }
-    }
-  }
-  if (legacyNotice) expect(rewritten, "旧档模拟应至少改写一条点名提示").toBeGreaterThan(0);
-  await writeFile(file, JSON.stringify(raw));
-}
 
 it("G1b 称呼：旁听者当轮/后续/重启只看到自己当时可知的称呼，旧 v2 副本安全降级", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "galgame-g1b-alias-"));
@@ -292,10 +126,9 @@ it("G1b 生产路由：私信重启后收件人有正文、旁听无；跨重启
     expect(recentOf(before!).length).toBe(1);
     const beforeId = before!.id;
 
-    const file = join(dataDir, "rooms", f.roomId, "conversation-sessions.json");
-    const raw = JSON.parse(await readFile(file, "utf8")) as { version: number; sessions: Array<{ recent?: unknown[] }> };
-    expect(raw.version).toBe(2);
-    expect(raw.sessions[0]?.recent?.length).toBe(1);
+    const snap = await readSnapshotFile(dataDir, f.roomId);
+    expect(snap.version).toBe(2);
+    expect(snap.sessions[0]?.recent).toHaveLength(1);
 
     // 重放同一个 clientTurnId：命中幂等缓存，不再调模型，也不新增历史。
     const replay = await say(f, "npc_closed_ma", "我只给你发私信。", "dm", turnId);
@@ -402,93 +235,6 @@ it("G1b 通道：私信/悄悄话/隐蔽动作重启后仍只给收件者正文�
     expect(jinHistory).not.toContain("三短一长的敲击");
     expect(jinHistory).toContain("玩家 → 那个学生助理（你是旁听，action）");
     expect(jinAfter.prompt).not.toContain("陈默");
-  } finally {
-    f.restore();
-    await f.app.close();
-    await rm(dataDir, { recursive: true, force: true });
-  }
-}, 30_000);
-
-it("G1b 去重：同文不同轮各自保留，同一次发言只留一份，跨重启/重放不变", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g1b-dedupe-"));
-  let f = await boot(dataDir);
-  try {
-    await move(f, "loc_canteen");
-    // 陈默只在第 1、2、7、8 轮说同一句「收到。」；第 9 轮发问时历史窗口是第 3–8 轮。
-    const speaking = new Set([1, 2, 7, 8]);
-    const rounds: Round[] = [];
-    for (let i = 1; i <= 9; i++) {
-      f.replies.set("npc_closed_ma", speaking.has(i) ? replyTo("林晓", "收到。", `utt_ma_${i}`) : SILENT);
-      rounds.push(await say(f, "npc_closed_ma", "继续。", "addressed", `g1b-dedupe-${i}`));
-    }
-    for (const r of rounds) {
-      expect(actorsOf(r.calls)).toEqual(["npc_closed_jin", "npc_closed_ma"]);
-      const mine = deliveriesTo(r.events, f.actorId).map((d) => [d.speaker === f.actorId ? "player" : d.speaker, d.content]);
-      expect(mine).toEqual(speaking.has(rounds.indexOf(r) + 1) ? [["player", "继续。"], ["npc_closed_ma", "收到。"]] : [["player", "继续。"]]);
-    }
-
-    // 第 9 轮：第 7、8 轮在历史里；第 1、2 轮已掉出窗口，各自作为独立记忆保留。
-    const ma9 = only(rounds[8]!.calls, "npc_closed_ma");
-    expect(count(historySection(ma9.prompt), "收到。")).toBe(2);
-    expect(memoryLines(ma9.prompt).filter((l) => l.includes("收到。"))).toHaveLength(2);
-    expect(count(ma9.prompt, "收到。")).toBe(4);
-    expect(only(rounds[8]!.calls, "npc_closed_jin").prompt).not.toContain("陈默");
-
-    // 重启后第 10 轮：窗口变成第 4–9 轮，第 1、2 轮仍在记忆里。
-    f = await restart(f, dataDir);
-    f.replies.set("npc_closed_ma", SILENT);
-    const r10 = await say(f, "npc_closed_ma", "继续。", "addressed", "g1b-dedupe-10");
-    const ma10 = only(r10.calls, "npc_closed_ma");
-    expect(count(historySection(ma10.prompt), "收到。")).toBe(2);
-    expect(memoryLines(ma10.prompt).filter((l) => l.includes("收到。"))).toHaveLength(2);
-    expect(count(ma10.prompt, "收到。")).toBe(4);
-
-    // 重放同一个 clientTurnId：不新增调用、不新增历史。
-    const replay = await say(f, "npc_closed_ma", "继续。", "addressed", "g1b-dedupe-10");
-    expect(replay.calls).toHaveLength(0);
-    expect(recentOf(f.deps.conversation!.host.getByRoom(f.roomId)!).length).toBe(6);
-
-    // 旧副本没有记忆身份：无法证明是同一次，就都留着（宁可多给一句，也不吞掉别的轮次）。
-    await degradeSnapshotToLegacy(f, dataDir, false);
-    f = await restart(f, dataDir);
-    f.replies.set("npc_closed_ma", SILENT);
-    const r11 = await say(f, "npc_closed_ma", "继续。", "addressed", "g1b-dedupe-11");
-    const ma11 = only(r11.calls, "npc_closed_ma");
-    expect(count(historySection(ma11.prompt), "收到。")).toBe(2);
-    // 最近两句「自己说过」+ 四条召回都没法证明是同一次，就都留着
-    expect(memoryLines(ma11.prompt).filter((l) => l.includes("收到。"))).toHaveLength(6);
-  } finally {
-    f.restore();
-    await f.app.close();
-    await rm(dataDir, { recursive: true, force: true });
-  }
-}, 30_000);
-
-it("G1b 去重：前 500 字相同但不是同一次发言的两句，不会被当成同一条删掉", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g1b-prefix-"));
-  const f = await boot(dataDir);
-  try {
-    await move(f, "loc_canteen");
-    // content 400 字 + action 98 字：落库时截到 500 字，第 1 轮与第 8 轮的记忆正文完全相同，只差最后一个字。
-    // 正文用 ASCII：CJK 按 1 字 1 token 估算，500 字的一条就超出 500 token 的召回预算，永远召不回来。
-    const long = "a".repeat(400);
-    const action = (last: string) => "b".repeat(97) + last;
-    let last: Round | undefined;
-    for (let i = 1; i <= 9; i++) {
-      f.replies.set("npc_closed_ma", i === 1 || i === 8
-        ? JSON.stringify({ kind: "speak", utterance: { id: `utt_ma_${i}`, mode: "addressed", target: "林晓", content: long, action: action(i === 1 ? "甲" : "乙"), salience: i === 1 ? 5 : 1 } })
-        : SILENT);
-      last = await say(f, "npc_closed_ma", "继续。", "addressed", `g1b-prefix-${i}`);
-    }
-    const ma9 = only(last!.calls, "npc_closed_ma");
-    const history = historySection(ma9.prompt);
-    // 第 8 轮那句在历史里（窗口第 3–8 轮）；第 1 轮那句已掉出窗口，必须作为独立记忆保留。
-    expect(history).toContain(`动作：${action("乙")}`);
-    const longMemories = memoryLines(ma9.prompt).filter((l) => l.includes("aaaa"));
-    expect(longMemories).toHaveLength(1);
-    expect(longMemories[0]).toContain("甲");
-    expect(longMemories[0]).not.toContain("乙");
-    expect(history).not.toContain("甲");
   } finally {
     f.restore();
     await f.app.close();

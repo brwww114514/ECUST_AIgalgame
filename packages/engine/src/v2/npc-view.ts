@@ -71,6 +71,8 @@ export interface NpcStoryView {
   authoritative?: readonly StoryLine[];
   /** 本轮的行为边界：按当前已提交状态给出的直问/旁听差异与披露阶段；不含答案。 */
   stance?: readonly StoryLine[];
+  /** 本轮许可（仅剧本视角、仅纯函数预演输入可产生）：必说/可说事实，独立于已交付权威段。 */
+  permit?: { required: readonly StoryLine[]; allowed: readonly StoryLine[] };
   /** 旧档 seed/已核对证词的结构化过滤规则；只按来源整条过滤，不做任意子串黑名单。 */
   memorySuppress?: MemorySuppression;
 }
@@ -243,5 +245,15 @@ export function storyPromptLines(story: NpcStoryView): string[] {
   }
   block("你亲历并共同核验的", story.witnessed);
   block("本轮行为边界", story.stance ?? []);
+  if (story.permit) {
+    lines.push(
+      "【剧情·本轮许可（脚本真源）】",
+      "本轮你有明确许可：下面必须说清的事实按原文说（不扩写、不增删细节）；这只是本轮许可，不等于已经对玩家交付过。",
+      ...story.permit.required.map(storyRow),
+    );
+    if (story.permit.allowed.length > 0) {
+      lines.push("可说（有据可查）：", ...story.permit.allowed.map(storyRow));
+    }
+  }
   return lines;
 }

@@ -91,6 +91,8 @@ const PersonaMode = z.object({
   label: text,
   when: z.object({
     testimonyDelivered: z.boolean().optional(),
+    /** 精确匹配本人交付的证词 id（不按“有任意证词”判断）。 */
+    testimonyId: text.optional(),
     evidenceShown: text.optional(),
     currentTaskTarget: z.boolean().optional(),
     previewPermit: z.boolean().optional(),

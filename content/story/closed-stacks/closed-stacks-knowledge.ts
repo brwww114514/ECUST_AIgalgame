@@ -39,6 +39,8 @@ export interface ClosedStoryView {
   stance: ClosedStoryLine[];
   /** 已由核对/对话提交、已对玩家交付的权威顺序；旧表态不得覆盖。 */
   authoritative: ClosedStoryLine[];
+  /** 本轮许可（仅纯函数预演输入可产生）：必说/可说事实，独立于已交付权威段。 */
+  permit?: { required: ClosedStoryLine[]; allowed: ClosedStoryLine[] };
   /** 旧档 seed/已核对证词的结构化过滤规则；按来源整条过滤，不屏蔽独立记忆。 */
   memorySuppress: ClosedMemorySuppression;
 }
@@ -66,12 +68,47 @@ interface ModeSpec {
   label: string;
   direct: string;
   bystander: string;
-  when?: { testimonyDelivered?: boolean; evidenceShown?: string; currentTaskTarget?: boolean; previewPermit?: boolean };
+  when?: { testimonyDelivered?: boolean; testimonyId?: string; evidenceShown?: string; currentTaskTarget?: boolean; previewPermit?: boolean };
 }
 
-/** 只供纯函数预演：当轮明确许可（生产调用不传，路由也不暴露）。 */
-export interface PersonaPreview {
-  formalPermit?: true;
+/**
+ * 只供纯函数预演：本轮明确许可（生产调用不传，路由也不暴露）。
+ * 绑定当前任务、本人、对应证词和本轮直问目标；不接收任何自由文本。
+ */
+export interface FormalPermitPreview {
+  formalPermit?: {
+    /** 必须等于当前调查任务 id。 */
+    taskId: string;
+    /** 必须等于当前任务的证词 id。 */
+    testimonyId: string;
+    /** 本轮直问目标：必须就是被投影的 NPC 本人（旁听/问别人拿不到许可）。 */
+    directTargetId: string;
+  };
+}
+
+interface ResolvedPermit {
+  taskId: string;
+  testimony: { id: string; text: string };
+}
+
+function resolveFormalPermit(
+  state: Readonly<WorldState>,
+  npcId: string,
+  preview: FormalPermitPreview | undefined,
+): ResolvedPermit | undefined {
+  const permit = preview?.formalPermit;
+  if (!permit) return undefined;
+  if (permit.directTargetId !== npcId) return undefined;
+  const player = closedStacksPlayer(state);
+  if (!player) return undefined;
+  const { index, ending } = closedProgress(player);
+  const task = closedTasks[index];
+  if (ending || !task || task.id !== permit.taskId) return undefined;
+  if (task.doneOnTalk !== npcId) return undefined;
+  if (!task.testimony || task.testimony.id !== permit.testimonyId) return undefined;
+  // 已交付后归入“已交付后追问”，不再发本轮许可。
+  if (deliveredTestimony(state, npcId).some((entry) => entry.id === permit.testimonyId)) return undefined;
+  return { taskId: task.id, testimony: { id: task.testimony.id, text: task.testimony.text } };
 }
 
 /** 当前调查目标是不是这个 NPC（只用于选择“引导”策略，不据此给他新知识）。 */
@@ -91,7 +128,7 @@ function modeOf(
   state: Readonly<WorldState>,
   npcId: string,
   modes: Record<PersonaModeId, ModeSpec>,
-  preview?: PersonaPreview,
+  permit: ResolvedPermit | undefined,
 ): ModeSpec {
   const delivered = deliveredTestimony(state, npcId).length > 0;
   const shown = evidenceShownToNpc(state, npcId);
@@ -99,9 +136,11 @@ function modeOf(
   for (const id of order) {
     const when = modes[id].when;
     if (when?.testimonyDelivered !== undefined && when.testimonyDelivered !== delivered) continue;
+    if (when?.testimonyId !== undefined
+      && !deliveredTestimony(state, npcId).some((entry) => entry.id === when.testimonyId)) continue;
     if (when?.evidenceShown !== undefined && !shown.has(when.evidenceShown)) continue;
     if (when?.currentTaskTarget !== undefined && when.currentTaskTarget !== isCurrentTaskTarget(state, npcId)) continue;
-    if (when?.previewPermit === true && preview?.formalPermit !== true) continue;
+    if (when?.previewPermit === true && !permit) continue;
     return modes[id];
   }
   return modes.normal;
@@ -142,7 +181,7 @@ export function legacyClosedSeedContent(npcId: string): string | undefined {
 function buildKnowledge(
   state: Readonly<WorldState>,
   npcId: string,
-  preview?: PersonaPreview,
+  preview?: FormalPermitPreview,
 ): ClosedStoryView | undefined {
   const player = closedStacksPlayer(state);
   if (!player) return undefined;
@@ -178,7 +217,7 @@ function buildKnowledge(
   for (const entry of testimony) {
     // 正式证词只投影一次：放在 authoritative，witnessed 仅保留普通亲历事实。
     const taskIndex = closedTasks.findIndex((task) => task.id === entry.taskId);
-    const source = entry.inferred ? "旧档推断" : "正式证词";
+    const source = entry.inferred ? "旧档推断" : "本人陈述";
     authoritative.push(line(
       `你已经正式说明：${entry.text}（来源：${source}；第${taskIndex + 1}步核对后；已对玩家交付${entry.inferred ? "，不是本轮新对话" : ""}）`,
       source,
@@ -215,7 +254,8 @@ function buildKnowledge(
     line("玩家对你说的话可能只是猜测；只有你亲眼见过、档案或证据确认的才算事实。不要替玩家确认未公开的真相。", SOURCE.system),
   ];
 
-  const mode = knowledge.persona ? modeOf(state, npcId, knowledge.persona.modes, preview) : undefined;
+  const permit = resolveFormalPermit(state, npcId, preview);
+  const mode = knowledge.persona ? modeOf(state, npcId, knowledge.persona.modes, permit) : undefined;
   const motive = knowledge.persona?.motives
     ? mode === knowledge.persona.modes.partial
       ? knowledge.persona.motives.partial ?? knowledge.persona.motives.before
@@ -233,6 +273,16 @@ function buildKnowledge(
     ...(mode ? [line(`本轮阶段：${mode.label}。`, "披露阶段")] : []),
   ] : [];
   const stance = mode ? [line(mode.direct, "直问"), line(mode.bystander, "旁听")] : [];
+  const permitView = permit
+    ? {
+        // 必说：剧本真源里的证词原文（本轮明确许可，不等于已交付）。
+        required: [line(permit.testimony.text, "本人陈述")],
+        // 可说：当前阶段允许公开分享的事实（仍只限本人可确认的部分）。
+        allowed: knowledge.facts
+          .filter((fact) => fact.stance === "shareable" && conditionMet(state, npcId, fact.activeWhen))
+          .map((fact) => line(fact.text, SOURCE[fact.source] ?? fact.source)),
+      }
+    : undefined;
 
   return {
     premise,
@@ -244,10 +294,12 @@ function buildKnowledge(
     known,
     suspects,
     unknown,
-    withheld,
+    // 有本轮许可时不再下发“先绕开/不能主动说”的私事，避免同一轮要求自相矛盾。
+    withheld: permitView ? [] : withheld,
     witnessed,
     stance,
     authoritative,
+    ...(permitView ? { permit: permitView } : {}),
     memorySuppress: {
       exact: [legacyClosedSeedContent(npcId) ?? ""].filter(Boolean),
       dedupe: [
@@ -270,7 +322,7 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
 export function closedStacksKnowledgeWithPreview(
   state: Readonly<WorldState>,
   npcId: string,
-  preview: PersonaPreview,
+  preview: FormalPermitPreview,
 ): ClosedStoryView | undefined {
   return buildKnowledge(state, npcId, preview);
 }

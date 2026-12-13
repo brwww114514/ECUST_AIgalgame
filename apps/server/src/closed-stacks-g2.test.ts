@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
 import type { AuditOutcome, ConversationAudit, ConversationAuditArgs } from "../../../packages/engine/src/v2/audit.ts";
 import type { LlmMessage } from "../../../packages/shared/src/contract/types.ts";
+import { loadConversationPolicy } from "../../../packages/engine/src/v2/delivery.ts";
 import { closedProps, closedTasks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
 import { recentOf } from "../../../packages/engine/src/v2/conversation.step.ts";
@@ -342,6 +343,9 @@ it("G2-B 陈默阶段与动机：普通/引导/已交付后追问，普通态不
     expect(systemsOf(only(r1.calls, MA))).not.toContain("借了林晓的校园卡");
     expect(systemsOf(only(r1.calls, MA))).not.toContain("把借校园卡和复本的事说清楚");
     expect(systemsOf(only(r1.calls, JIN))).not.toContain("复本");
+    // 可说事实只到“本人 17:50 已回宿舍”，不带未指名室友佐证。
+    expect(ma1).toContain("17:50 已经回宿舍");
+    expect(ma1).not.toContain("室友能证明");
 
     // 玩家猜测只作为不可信数据进 user，不进 system。
     const r2 = await say(f, MA, "我猜就是你借了林晓的卡拿了复本", "addressed", "g2b-inject");
@@ -355,9 +359,18 @@ it("G2-B 陈默阶段与动机：普通/引导/已交付后追问，普通态不
     f.replies.set(MA, SILENT);
     const r3 = await say(f, MA, "保卫处说 17:25 刷的是我的卡，你下午到底在哪儿？", "addressed", "g2b-guidance");
     const ma3 = only(r3.calls, MA).prompt;
+    expect(ma3).toContain("【剧情·你的人物设定】");
+    expect(ma3).toContain("【剧情·本轮行为边界】");
     expect(ma3).toContain("本轮阶段：引导");
     expect(ma3).toContain("可追问的方向");
-    expect(systemsOf(only(r3.calls, MA))).not.toContain("我借你的卡进了侧门");
+    expect(ma3).toContain("17:50 回宿舍");
+    // 引导态不泄证词、不带未经授权的室友佐证、不冒充已交付。
+    const sys3 = systemsOf(only(r3.calls, MA));
+    expect(sys3).not.toContain("我借你的卡进了侧门");
+    expect(sys3).not.toContain("室友能证明");
+    expect(sys3).not.toContain("复本");
+    expect(sys3).not.toContain("已发生·已确认优先");
+    expect(sys3).not.toContain("本轮许可");
 
     // t3 正式交付后：切到“已交付后追问”，只有陈默的 system 带证词，老赵不串。
     await advance(f, 2, 3);
@@ -368,6 +381,8 @@ it("G2-B 陈默阶段与动机：普通/引导/已交付后追问，普通态不
     expect(ma4).toContain("不要否认");
     expect(ma4).toContain("我借你的卡进了侧门");
     expect(ma4).toContain("你现在的目标：把已经正式说明的事说清楚");
+    expect(ma4).toContain("来源：本人陈述");
+    expect(ma4).not.toContain("本轮许可");
     expect(systemsOf(only(r4.calls, JIN))).not.toContain("复本");
     expect(systemsOf(only(r4.calls, JIN))).not.toContain("我借你的卡进了侧门");
 
@@ -376,6 +391,38 @@ it("G2-B 陈默阶段与动机：普通/引导/已交付后追问，普通态不
     f.replies.set(MA, SILENT);
     const r5 = await say(f, MA, "你再说一遍。", "addressed", "g2b-restart");
     expect(only(r5.calls, MA).prompt).toContain("本轮阶段：已交付后追问");
+  } finally {
+    f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+it("G2 空白返回（连续两次）诊断：玩家只看到自己的话、回合已提交、同 ID 重放不新增调用", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g2-blank-"));
+  const f = await boot(dataDir);
+  const policy = await loadConversationPolicy("content/v2/conversation-policy.json");
+  try {
+    await move(f, "loc_canteen");
+    // 上游连续两次返回空白且 finish=stop：网关解析失败 → 格式重试 → 仍空 → 整轮沉默。
+    f.replies.set(MA, { raw: "", finishReason: "stop" });
+    f.replies.set(JIN, SILENT);
+    const r1 = await say(f, MA, "你下午在忙什么？", "addressed", "g2-blank-1");
+    const calls = r1.calls.filter((call) => call.req.actorId === MA);
+    expect(calls).toHaveLength(2);
+    // 首次与重试的有效 max_tokens（内容层把两者都配置为 1600）。
+    expect(calls[0]!.req.maxTokens).toBe(policy.llm.maxTokens);
+    expect(calls[1]!.req.maxTokens).toBe(policy.llm.retryMaxTokens);
+    expect(outcomeOf(r1.events, MA)).toMatchObject({ kind: "silent", reason: "format" });
+    // 玩家 SSE：只有玩家自己的话；没有任何陈默台词或动作。
+    expect(deliveriesTo(r1.events, f.actorId).every((d) => d.speaker === f.actorId)).toBe(true);
+    // 回合已提交：快照 recent 记录本轮玩家投递，没有陈默投递。
+    const snap = await readSnapshotFile(dataDir, f.roomId);
+    const lastRound = snap.sessions[0]!.recent!.at(-1)!;
+    expect(lastRound.deliveries.every((d) => d.speaker === f.actorId)).toBe(true);
+    expect(snap.sessions[0]!.recent!.flatMap((r) => r.deliveries).filter((d) => d.speaker === MA)).toEqual([]);
+    // 同 ID 重放：复用已提交结果，不再调用模型，玩家仍只看到自己的话。
+    const r2 = await say(f, MA, "你下午在忙什么？", "addressed", "g2-blank-1");
+    expect(r2.calls).toHaveLength(0);
+    expect(deliveriesTo(r2.events, f.actorId).every((d) => d.speaker === f.actorId)).toBe(true);
   } finally {
     f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
   }

@@ -12,7 +12,7 @@ import { closedProps, closedTasks } from "../../../content/story/closed-stacks/c
 import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
 import { recentOf } from "../../../packages/engine/src/v2/conversation.step.ts";
 import {
-  SILENT, actorsOf, boot, deliveriesTo, headers, historySection, move, only, post, readLog, readSnapshotFile,
+  SILENT, actorsOf, bodiesInPlayerInput, boot, deliveriesTo, headers, historySection, move, only, post, readLog, readSnapshotFile, thisRound,
   restart, say, sseEvents, type Call, type Fx, type ModelReply,
 } from "./closed-stacks-g1b.fixture.ts";
 
@@ -400,9 +400,19 @@ it("G2 边界：玩家私信陈默，模型显式改成公开回答——老赵�
     expect(log.filter((e) => e.type === "memory.written" && (e.payload as { ownerId?: string }).ownerId === MA)).toEqual([]);
     // 下一轮：老赵的模型消息（system+user 全部）不得出现这条私信
     f.replies.set(MA, SILENT);
-    const r2 = await say(f, MA, "老赵，你听到什么了吗？", "addressed", "g2-bound-2");
+    // 下一轮真正向老赵发问（不是继续问陈默），老赵的模型消息里不得出现这条私信。
+    const r2 = await say(f, JIN, "老赵，你听到什么了吗？", "addressed", "g2-bound-2");
     const jin = only(r2.calls, JIN);
+    expect(bodiesInPlayerInput(thisRound(jin.prompt))).toEqual(["老赵，你听到什么了吗？"]);
     expect(jin.req.messages.map((m) => m.content).join("\n")).not.toContain("私信回复标记");
+    // 重启后原样重放同一 clientTurnId：命中幂等缓存，零新增调用，被拒内容无残留。
+    const restarted = await restart(f, dataDir);
+    const replay = await say(restarted, MA, "只给你看的私信。", "dm", "g2-bound-1");
+    expect(replay.calls).toHaveLength(0);
+    expect(replay.body).not.toContain("私信回复标记");
+    expect(JSON.stringify(await readLog(dataDir, f.roomId))).not.toContain("私信回复标记");
+    expect(JSON.stringify(await readSnapshotFile(dataDir, f.roomId))).not.toContain("私信回复标记");
+    f.restore();
   } finally {
     f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
   }
@@ -543,6 +553,20 @@ it("G2 sandbox：NPC 不向不存在/已失效的对象发私信；玩家自己�
     expect(res.statusCode, res.body).toBe(200);
     expect(sseEvents(res.body).some((e) => e.type === "conversation.committed")).toBe(true);
     expect(deliveriesTo(sseEvents(res.body), "npc_ghost")).toEqual([]);
+    // 复审确证：地点实体 kind=loc 也能“收信”，必须按角色类型拒绝，不能只查 active。
+    f.replies.set("npc_lin", speak({ mode: "dm", target: "loc_library", content: "无效投递测试" }));
+    const loc = await say(f, "npc_lin", "在吗？", "addressed", "g2-sandbox-loc");
+    expect(outcomeOf(loc.events, "npc_lin")).toMatchObject({ kind: "silent", reason: "unknown_target" });
+    expect(deliveriesTo(loc.events, "loc_library")).toEqual([]);
+    expect(JSON.stringify(loc.events)).not.toContain("无效投递测试");
+    expect(JSON.stringify(await readLog(dataDir, f.roomId))).not.toContain("无效投递测试");
+    expect(JSON.stringify(await readSnapshotFile(dataDir, f.roomId))).not.toContain("无效投递测试");
+    // 被拒的私信不占冷却：下一轮照样能正常说话。
+    f.replies.set("npc_lin", speak({ content: "在。" }));
+    const ok = await say(f, "npc_lin", "还在吗？", "addressed", "g2-sandbox-loc-2");
+    expect(outcomeOf(ok.events, "npc_lin")).toMatchObject({ kind: "speak" });
+    const linCall = ok.calls.find((c) => c.req.actorId === "npc_lin")!;
+    expect(linCall.req.messages.map((m) => m.content).join("\n")).not.toContain("无效投递测试");
   } finally {
     f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
   }

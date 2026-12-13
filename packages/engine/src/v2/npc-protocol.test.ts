@@ -295,6 +295,13 @@ describe("G2 A：非公开输入只能沿用同一方式回原说话人", () => 
     expect(alive.r.decision.kind).toBe("speak");
   });
 
+  it("非角色实体（地点/物品）不能收 NPC 私信", async () => {
+    const s = state(); s.room.scene.presentIds = [PLR, LIN];
+    s.entities["loc_library"] = { id: "loc_library", kind: "loc", name: "图书馆", attrs: {}, tags: [], origin: "seed", canon: true, status: "active", createdAt: 0, updatedAt: 0 };
+    const r = await decide(speak({ mode: "dm", target: "loc_library", content: "喂？" }), { deliveries: [direct()], state: s, present });
+    expect(r.r.decision).toMatchObject({ kind: "silent", reason: "unknown_target" });
+  });
+
   it("存在但已失效（墓碑）的对象不能发私信", async () => {
     const s = state(); s.room.scene.presentIds = [PLR, LIN];
     s.entities[MA] = { id: MA, kind: "npc", name: "马骁", attrs: {}, tags: [], origin: "seed", canon: true, status: "tombstoned", createdAt: 0, updatedAt: 0 };

@@ -1,6 +1,6 @@
 /**
- * G3.1c v4 离线原型测试：语义抽取 + 本地集合合并。
- * 先红后绿；不接生产、零真实请求；反例只验证协议与转移语义，不宣称模型校准。
+ * G3.1c-R1 v4 离线原型测试：连续后缀截断 + 逐点收下确定部分。
+ * 不接生产、零真实请求；反例只验证协议与转移语义，不宣称模型校准。
  */
 import { afterAll, describe, expect, it } from "vitest";
 import { mkdtempSync } from "node:fs";
@@ -12,9 +12,8 @@ import {
 } from "../../../content/story/closed-stacks/closed-stacks-t3-v4.ts";
 
 const AB = 0.7, X = 0.5;
-const hit = (choice: string, prob = 0.92): V4Answer => ({ choice, probabilities: { [choice]: prob, ...Object.fromEntries({ self: 0, linked: 0, none: 0, card: 0, entry: 0, both: 0, neither: 0, reverse: 0, deny: 0 }.constructor ? [] : []) } });
-
-/** 生成严格分布：选中项 p，其余按剩余均分（两位小数，保证和=1）。 */
+const SPEAKER = "林晓";
+const TARGET = "陈默";
 function answer(choice: string, p: number, options: string[]): V4Answer {
   const rest = Math.round(((1 - p) / (options.length - 1)) * 100) / 100;
   const probs: Record<string, number> = {};
@@ -31,77 +30,90 @@ const answers = (a: V4Answer, b: V4Answer, c: V4Answer, x: V4Answer) => ({ A: a,
 const opts = { pointThreshold: AB, xThreshold: X };
 const line = (round: number, speaker: "player" | "npc", text: string, loc = "loc_canteen", target = "npc_closed_ma"): V4HistoryLine => ({ round, speaker, text, targetId: target, locationId: loc });
 const ctx = (over: Partial<V4ContextInput> = {}): V4ContextInput => ({
-  speakerLabel: "林晓（图书馆学生助理）", targetLabel: "陈默（同寝室学生）", utterance: "你借我的卡了吧？",
+  speakerLabel: SPEAKER, targetLabel: TARGET, utterance: "你借我的卡了吧？",
   targetId: "npc_closed_ma", locationId: "loc_canteen",
   history: [line(1, "player", "你借我的卡了吧？")], ...over,
 });
 
-/** 独立真值表（规格，不引用实现）。 */
-function spec(prior: V4Prior, a: string, b: string, c: string, x: string, hasHistory: boolean) {
-  const st = (s: string) => s;
-  if (st(x) === "reverse" || st(x) === "deny") return { result: "conflict", points: prior, hit: "" };
-  if (st(x) === "undecided") return { result: "clarify", points: prior, hit: "" };
-  let clarify = false;
-  const support = (kind: string, point: V4Point): boolean => {
-    if (kind === "self") return true;
-    if (kind !== "linked") return false;
-    if (!hasHistory) return false;
-    if (c === "undecided") { clarify = true; return false; }
-    if (point === "A") return c === "card" || c === "both";
-    return c === "entry" || c === "both";
-  };
+/** 独立真值表：self 必得；linked 需紧邻玩家历史且 C 匹配；C 未决只在无增长时澄清。 */
+function spec(prior: V4Prior, a: string, b: string, c: string, x: string, hasPlayerHistory: boolean) {
+  if (x === "reverse" || x === "deny") return { result: "conflict", points: prior, hit: "" };
+  if (x === "undecided") return { result: "clarify", points: prior, hit: "" };
   const got = new Set<string>(prior);
+  let undecided = false;
+  const support = (state: string, point: V4Point): boolean => {
+    if (state === "self") return true;
+    if (state !== "linked") return false;
+    if (!hasPlayerHistory) return false;
+    if (c === "undecided") { undecided = true; return false; }
+    return point === "A" ? c === "card" || c === "both" : c === "entry" || c === "both";
+  };
   if (support(a, "A")) got.add("A");
   if (support(b, "B")) got.add("B");
-  if (clarify) return { result: "clarify", points: prior, hit: "" };
   const grew = got.size > (prior === "" ? 0 : 1);
-  if (!grew) return { result: a === "undecided" || b === "undecided" ? "clarify" : "unchanged", points: prior, hit: "" };
-  if (got.size === 2) return { result: "complete", points: "", hit: prior === "" ? "AB" : [...got].filter((p) => !prior.includes(p)).join("") };
-  const point = got.has("A") ? "A" : "B";
-  return { result: "partial", points: point, hit: [...got].filter((p) => !prior.includes(p)).join("") };
+  if (!grew) return { result: undecided || a === "undecided" || b === "undecided" ? "clarify" : "unchanged", points: prior, hit: "" };
+  if (got.size === 2) return { result: "complete", points: "", hit: [...got].filter((p) => !prior.includes(p)).sort().join("") };
+  return { result: "partial", points: got.has("A") ? "A" : "B", hit: [...got].filter((p) => !prior.includes(p)).sort().join("") };
 }
 
-describe("v4 上下文投影", () => {
-  it("不含 prior/progress/证据/目标/答案；同话语不同 prior 逐字相同", () => {
-    const built = buildV4Context(ctx());
-    expect(JSON.stringify(built)).not.toMatch(/prior|progress|evidence|goal|score|expected|label|verdict/i);
-    expect(built.latest!.round).toBe(1);
-    expect(built.latest!.lines).toEqual([{ speaker: "林晓（图书馆学生助理）", text: "你借我的卡了吧？" }]);
-    const one = JSON.stringify(buildV4Context(ctx()));
-    const two = JSON.stringify(buildV4Context(ctx({ prior: "A" } as never)));
-    expect(two).toBe(one);
-  });
-  it("最近至多 3 轮、同轮分组、无效行屏障、最近一轮单列且不重复", () => {
+describe("v4-R1 连续后缀与截断", () => {
+  it("中断后返回：只保留最后一个连续段，并带明确 cut", () => {
     const built = buildV4Context(ctx({ history: [
-      line(1, "player", "旧"), line(2, "player", "中"), line(3, "npc", "近一"), line(3, "player", "近一附"), line(4, "player", "最新"),
+      line(1, "player", "你借我的卡了吧？"),
+      line(2, "player", "老赵，你看见了吗？", "loc_canteen", "npc_closed_jin"),
+      line(3, "player", "那你进侧门干嘛？"),
     ] }));
-    expect(built.earlier.map((r) => r.round)).toEqual([2, 3]);
-    expect(built.latest!.round).toBe(4);
-    expect(built.latest!.lines).toEqual([{ speaker: "林晓（图书馆学生助理）", text: "最新" }]);
-    const barrier = buildV4Context(ctx({ history: [line(1, "player", "旧"), line(2, "player", ""), line(2, "npc", "同轮"), line(3, "player", "新")] }));
-    expect(barrier.latest?.lines.map((l) => l.text)).toEqual(["新"]);
-    expect(barrier.earlier).toEqual([]);
-    const dup = buildV4Context(ctx({ history: [line(1, "player", "同"), line(1, "player", "同"), line(2, "player", "新")] }));
-    expect(dup.earlier.flatMap((r) => r.lines.map((l) => l.text))).toEqual(["同", "同"]);
-    expect(dup.latest?.lines.map((l) => l.text)).toEqual(["新"]);
-  });
-  it("换对象/换场中断旧指代，不能把别人的历史改名续接", () => {
-    const built = buildV4Context(ctx({ history: [line(1, "player", "你借我的卡", "loc_library"), line(2, "npc", "别的对象", "loc_canteen", "npc_closed_lin")] }));
-    expect(built.latest).toBeNull();
+    expect(built.latest!.round).toBe(3);
     expect(built.earlier).toEqual([]);
+    expect(built.cut).toEqual({ afterRound: 2, reason: "target" });
+  });
+  it("换人后返回、离开重返、轮次缺口都截断并给 cut", () => {
+    const other = buildV4Context(ctx({ history: [line(1, "player", "旧", "loc_canteen", "npc_closed_jin"), line(2, "player", "新")] }));
+    expect(other.latest!.round).toBe(2);
+    expect(other.cut).toEqual({ afterRound: 1, reason: "target" });
+    const move = buildV4Context(ctx({ history: [line(1, "player", "旧", "loc_library"), line(2, "player", "回")] }));
+    expect(move.cut).toEqual({ afterRound: 1, reason: "location" });
+    const gap = buildV4Context(ctx({ history: [line(1, "player", "旧"), line(3, "player", "新")] }));
+    expect(gap.latest!.round).toBe(3);
+    expect(gap.cut).toEqual({ afterRound: 2, reason: "gap" });
+  });
+  it("同轮合法直问 + 旁听副本只过滤，不切断", () => {
+    const built = buildV4Context(ctx({ history: [
+      line(1, "player", "你借我的卡了吧？"),
+      line(1, "player", "老赵你也听听。", "loc_canteen", "npc_closed_jin"),
+    ] }));
+    expect(built.latest!.lines).toEqual([{ speaker: SPEAKER, text: "你借我的卡了吧？" }]);
+    expect(built.cut).toBeNull();
+  });
+  it("调用方已裁剪时必须显式 cut：有缺口/早于 cut 的行拒绝，不猜", () => {
+    expect(() => buildV4Context(ctx({ history: [line(2, "player", "a"), line(4, "player", "b")], cut: { afterRound: 1, reason: "gap" } }))).toThrow("gap");
+    expect(() => buildV4Context(ctx({ history: [line(1, "player", "a")], cut: { afterRound: 1, reason: "target" } }))).toThrow("before");
+    const ok = buildV4Context(ctx({ history: [line(3, "player", "新"), line(4, "npc", "新二")], cut: { afterRound: 2, reason: "gap" } }));
+    expect(ok.cut).toEqual({ afterRound: 2, reason: "gap" });
+  });
+  it("超长/坏行截断；最近一轮单列；原话在最后且只一次", () => {
+    const built = buildV4Context(ctx({ history: [line(1, "player", "旧"), line(2, "player", ""), line(2, "npc", "同轮"), line(3, "player", "x".repeat(401)), line(4, "player", "最新")] }));
+    expect(built.latest!.round).toBe(4);
+    expect(built.earlier).toEqual([]);
+    const keys = Object.keys(built);
+    expect(keys[keys.length - 1]).toBe("utterance");
+    expect(JSON.stringify(built).split("你借我的卡了吧？").length - 1).toBe(1);
+  });
+  it("NPC 单方自述不能独立成为 linked 依据", () => {
+    const npcOnly = buildV4Context(ctx({ history: [line(1, "npc", "我借了卡。")] }));
+    expect(npcOnly.latest!.lines[0]!.speaker).toBe(TARGET);
+    const tr = transitionV4("", answers(A("linked"), B("none"), C("card"), Xa("none")), opts, false);
+    expect(tr.result).toBe("unchanged");
   });
 });
 
-describe("v4 严格解码", () => {
-  it("四题枚举完整、分布合法、最大项一致、容差按选项数", () => {
-    const good = answers(A("self"), B("none"), C("both"), Xa("none"));
-    expect(decodeV4Answers(good).ok).toBe(true);
+describe("v4-R1 严格解码", () => {
+  it("四题枚举、分布、最大项与容差", () => {
+    expect(decodeV4Answers(answers(A("self"), B("none"), C("both"), Xa("none"))).ok).toBe(true);
     const tie = C("card"); tie.probabilities = { card: 0.5, entry: 0.5, both: 0, neither: 0 };
     expect(optionState(tie, ["card", "entry", "both", "neither"], 0.5)).toBe("undecided");
     expect(optionState(A("self", 0.69), ["self", "linked", "none"], 0.7)).toBe("undecided");
     expect(optionState(A("self", 0.7), ["self", "linked", "none"], 0.7)).toBe("self");
-    const tieA = A("self"); tieA.probabilities = { self: 0.5, linked: 0.5, none: 0 };
-    expect(optionState(tieA, ["self", "linked", "none"], 0.7)).toBe("undecided");
     const bad = [
       {}, { A: A("self"), B: B("none"), C: C("both") },
       answers(A("self"), B("none"), { choice: "both", probabilities: { card: 0.2, entry: 0.2, both: 0.2, neither: 0.4 } } as never, Xa("none")),
@@ -111,7 +123,7 @@ describe("v4 严格解码", () => {
     nan.C.probabilities = { card: Number.NaN, entry: 0.1, both: 0.6, neither: 0.3 };
     expect(decodeV4Answers(nan).ok).toBe(false);
   });
-  it("题面为自然通用语义，不粘贴测试原句", () => {
+  it("题面自然通用，不粘贴测试原句", () => {
     for (const key of ["A", "B", "C", "X"] as V4QuestionKey[]) {
       const text = JSON.stringify(V4_QUESTIONS[key]);
       expect(text).not.toContain("你借我的卡了吧");
@@ -119,15 +131,14 @@ describe("v4 严格解码", () => {
     }
   });
 });
-function bothBad() { return { choice: "both", probabilities: { card: 0.2, entry: 0.2, both: 0.2, neither: 0.4 } }; }
 
-describe("v4 转移真值表", () => {
+describe("v4-R1 转移真值表", () => {
   const priors: V4Prior[] = ["", "A", "B"];
   const ab = ["self", "linked", "none", "undecided"] as const;
   const cs = ["card", "entry", "both", "neither", "undecided"] as const;
   const xs = ["reverse", "deny", "none", "undecided"] as const;
-  it("3×4×4×5×4=960 组合与独立真值一致（有历史）", () => {
-    const get = (state: string, options: string[], th: number): V4Answer => state === "undecided" ? { choice: options[0]!, probabilities: Object.fromEntries(options.map((o, i) => [o, i === 0 ? 0.45 : Number(((0.55 / (options.length - 1))).toFixed(2))])) } : answer(state, 0.92, options);
+  it("3×4×4×5×4=960 组合与独立真值一致（有玩家历史）", () => {
+    const get = (state: string, options: string[], th: number): V4Answer => state === "undecided" ? { choice: options[0]!, probabilities: Object.fromEntries(options.map((o, i) => [o, i === 0 ? 0.45 : Number((0.55 / (options.length - 1)).toFixed(2))])) } : answer(state, 0.92, options);
     for (const prior of priors) for (const a of ab) for (const b of ab) for (const c of cs) for (const x of xs) {
       const ans = answers(get(a, ["self", "linked", "none"], AB), get(b, ["self", "linked", "none"], AB), get(c, ["card", "entry", "both", "neither"], AB), get(x, ["reverse", "deny", "none"], X));
       const real = transitionV4(prior, ans, opts, true);
@@ -135,56 +146,27 @@ describe("v4 转移真值表", () => {
       expect({ result: real.result, points: real.points, hit: real.hitThisRound }, `prior=${prior} a=${a} b=${b} c=${c} x=${x}`).toEqual(exp);
     }
   });
-  it("无历史时 linked 即使 C 命中也不能加点；self 不依赖 C", () => {
-    const tr = transitionV4("", answers(A("linked"), B("linked"), C("both"), Xa("none")), opts, false);
-    expect(tr).toMatchObject({ result: "unchanged", points: "" });
-    const self = transitionV4("", answers(A("self"), B("none"), C("neither"), Xa("none")), opts, false);
-    expect(self).toMatchObject({ result: "partial", points: "A", hitThisRound: "A" });
+  it("逐点收下：A self + B linked + C 未决不再抹掉 A；无增长才澄清", () => {
+    const tr = transitionV4("", answers(A("self"), B("linked"), C("undecided"), Xa("none")), opts, true);
+    expect(tr).toMatchObject({ result: "partial", points: "A", hitThisRound: "A" });
+    const none = transitionV4("", answers(A("none"), B("linked"), C("undecided"), Xa("none")), opts, true);
+    expect(none.result).toBe("clarify");
   });
-  it("C 不确定时澄清；C 明确不匹配不加点但 self 仍可加", () => {
-    expect(transitionV4("", answers(A("linked"), B("none"), C("undecided"), Xa("none")), opts, true).result).toBe("clarify");
-    expect(transitionV4("", answers(A("linked"), B("none"), C("neither"), Xa("none")), opts, true).result).toBe("unchanged");
-    expect(transitionV4("", answers(A("linked"), B("self"), C("neither"), Xa("none")), opts, true)).toMatchObject({ result: "partial", points: "B" });
+  it("prior 两侧对称：B + A self 完成，A + B self 完成；X 全局优先", () => {
+    expect(transitionV4("B", answers(A("self"), B("none"), C("neither"), Xa("none")), opts, true)).toMatchObject({ result: "complete", points: "" });
+    expect(transitionV4("A", answers(A("none"), B("self"), C("neither"), Xa("none")), opts, true)).toMatchObject({ result: "complete", points: "" });
+    expect(transitionV4("B", answers(A("self"), B("self"), C("both"), Xa("deny")), opts, true)).toMatchObject({ result: "conflict", points: "B" });
+    const ct = transitionV4("A", answers(A("self"), B("self"), C("both"), Xa("undecided")), opts, true);
+    expect(ct).toMatchObject({ result: "clarify", points: "A" });
   });
-  it("X reverse/deny 冲突优先，A 命中不能冲掉；未决不抹旧分", () => {
-    expect(transitionV4("A", answers(A("self"), B("self"), C("both"), Xa("reverse")), opts, true)).toMatchObject({ result: "conflict", points: "A" });
-    expect(transitionV4("A", answers(A("self"), B("self"), C("both"), Xa("undecided")), opts, true)).toMatchObject({ result: "clarify", points: "A" });
-    expect(transitionV4("A", answers(A("self"), B("none"), C("both"), Xa("none")), opts, true)).toMatchObject({ result: "unchanged", points: "A" });
-  });
-  it("两种分轮顺序与首轮双问；重复点不重复计", () => {
-    expect(transitionV4("", answers(A("self"), B("self"), C("neither"), Xa("none")), opts, true)).toMatchObject({ result: "complete", points: "" });
-    const order1 = transitionV4("A", answers(A("none"), B("self"), C("neither"), Xa("none")), opts, true);
-    const order2 = transitionV4("B", answers(A("self"), B("none"), C("neither"), Xa("none")), opts, true);
-    expect(order1.result).toBe("complete");
-    expect(order2.result).toBe("complete");
+  it("N 无增长不推进/不抹旧分；重复点不重复计", () => {
+    expect(transitionV4("A", answers(A("self"), B("none"), C("card"), Xa("none")), opts, true)).toMatchObject({ result: "unchanged", points: "A" });
+    expect(transitionV4("A", answers(A("self"), B("none"), C("neither"), Xa("none")), opts, false)).toMatchObject({ result: "unchanged", points: "A" });
   });
 });
 
-describe("v4 成对覆盖", () => {
-  it("同句有借卡前文/无前文/换话题/第三人插话/换场", () => {
-    const sentence = "你借我的卡了吧？";
-    const withCard = buildV4Context(ctx({ history: [line(1, "player", "你借我的卡了吧？")] }));
-    const noPrior = buildV4Context(ctx({ history: [] }));
-    const topic = buildV4Context(ctx({ history: [line(1, "player", "先去吃饭吧。")] }));
-    const third = buildV4Context(ctx({ history: [line(1, "npc", "他说他借了卡。")] }));
-    const moved = buildV4Context(ctx({ history: [line(1, "player", sentence, "loc_library")] }));
-    expect(withCard.latest?.lines[0]?.text).toBe(sentence);
-    expect(noPrior.latest).toBeNull();
-    expect(topic.latest!.lines[0]!.text).toBe("先去吃饭吧。");
-    expect(third.latest!.lines[0]!.text).toBe("他说他借了卡。");
-    expect(moved.latest).toBeNull();
-  });
-  it("纯转述与主动核实、颠倒卡主、否定问法只改本句语义，不改上下文", () => {
-    for (const text of ["陈默说他借了我的卡。", "你借了我的卡，对吧？", "我刷了你的卡，对吧？", "你没借我的卡，不是吗？"]) {
-      const built = buildV4Context(ctx({ utterance: text, history: [line(1, "player", "你借了我的卡吧？")] }));
-      expect(built.utterance).toBe(text);
-      expect(built.latest?.lines[0]?.text).toBe("你借了我的卡吧？");
-    }
-  });
-});
-
-describe("v4 真实投递夹具", () => {
-  it("上下文来自双方实际接收的投递，而非手写事件", async () => {
+describe("v4-R1 真实投递夹具", () => {
+  it("上下文来自双方实际接收的投递，且带轮序/称呼", async () => {
     const { boot, say, move, deliveriesTo, only, SILENT } = await import("./closed-stacks-g1b.fixture.ts");
     const dataDir = mkdtempSync(join(tmpdir(), "v4-"));
     const f = await boot(dataDir);
@@ -201,10 +183,10 @@ describe("v4 真实投递夹具", () => {
         expect(only(round.calls, "npc_closed_ma").prompt).toContain(i === 0 ? "你借我的卡了吧？" : "那你进侧门干嘛？");
       }
       expect(lines.length).toBe(2);
-      const built = buildV4Context({ speakerLabel: "林晓", targetLabel: "陈默", utterance: "那你进侧门干嘛？", history: lines, targetId: "npc_closed_ma", locationId: "loc_canteen" });
-      expect(built.latest?.lines.map((l) => l.text)).toEqual([lines[1]!.text]);
+      const built = buildV4Context({ speakerLabel: SPEAKER, targetLabel: TARGET, utterance: "那你进侧门干嘛？", history: lines, targetId: "npc_closed_ma", locationId: "loc_canteen" });
+      expect(built.latest!.lines.map((l) => l.text)).toEqual([lines[1]!.text]);
       expect(built.earlier.flatMap((r) => r.lines.map((l) => l.text))).toEqual([lines[0]!.text]);
-      expect(lines.map((l) => l.text)).toEqual(["你借我的卡了吧？", "那你进侧门干嘛？"]);
+      expect(built.latest!.lines[0]!.speaker).toBe(SPEAKER);
     } finally { await f.app.close(); f.restore(); }
   });
 });

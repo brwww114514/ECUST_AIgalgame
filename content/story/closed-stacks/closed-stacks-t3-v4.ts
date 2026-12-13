@@ -75,6 +75,8 @@ export interface V4ContextInput {
   history: ReadonlyArray<V4HistoryLine>;
   targetId: string;
   locationId: string;
+  /** 调用方已裁剪时显式给出缺口/切换，避免从筛过的行反推。 */
+  cut?: V4Cut;
 }
 
 export interface V4Round {
@@ -82,53 +84,84 @@ export interface V4Round {
   lines: Array<{ speaker: string; text: string }>;
 }
 
+export type V4CutReason = "target" | "location" | "gap" | "invalid";
+export interface V4Cut { afterRound: number; reason: V4CutReason; }
+
 export interface V4Context {
   speaker: string;
   target: string;
-  utterance: string;
   latest: V4Round | null;
   earlier: V4Round[];
+  /** 明确轮序缺口/切换标记；真实入口只给裁剪记录时必须携带，不得从筛过的行猜。 */
+  cut: V4Cut | null;
+  /** 当前原话放最后且只出现一次。 */
+  utterance: string;
 }
 
-/** 只接收调用方投影后的可见记录；按当前对象/场景过滤，防止改名续接旧话题。 */
+/** 只接收调用方投影后的双方可见记录；先建连续后缀，再在对象/场景/轮次缺口处截断。 */
 export function buildV4Context(input: V4ContextInput): V4Context {
   const utterance = input.utterance.trim();
   if (utterance.length === 0) throw new Error("empty utterance");
-  const sameScene = input.history.filter((line) => line.targetId === input.targetId && line.locationId === input.locationId);
-  const rounds = foldRounds(sameScene);
-  const window = rounds.slice(-V4_MAX_HISTORY_ROUNDS);
+  const all = input.history.slice().sort((a, b) => a.round - b.round);
+  const rounds = [...new Set(all.map((line) => line.round))].sort((a, b) => a - b);
+  if (input.cut) validateCut(input.cut, rounds);
+  const invalidRounds = rounds.filter((round) => all.some((line) => line.round === round && !validLine(line)));
+  const barrier = invalidRounds.length > 0 ? Math.max(...invalidRounds) : -1;
+  const cut = input.cut ?? (barrier >= 0 ? { afterRound: barrier, reason: "invalid" as V4CutReason } : undefined);
+  const usable = cut ? all.filter((line) => line.round > cut.afterRound) : all;
+  const usableRounds = rounds.filter((round) => !cut || round > cut.afterRound);
+  const segments = splitSuffix(usableRounds, usable, input.targetId, input.locationId, cut);
+  const window = segments.rounds.slice(-V4_MAX_HISTORY_ROUNDS);
   const latest = window.length > 0 ? window[window.length - 1]! : null;
   return {
     speaker: input.speakerLabel.trim(),
     target: input.targetLabel.trim(),
-    utterance,
     latest: latest ? { round: latest.round, lines: latest.lines.map((l) => ({ speaker: speakerOf(l.speaker, input), text: l.text })) } : null,
     earlier: window.slice(0, -1).map((r) => ({ round: r.round, lines: r.lines.map((l) => ({ speaker: speakerOf(l.speaker, input), text: l.text })) })),
+    cut: segments.cut,
+    utterance,
   };
+}
+
+function validLine(line: V4HistoryLine): boolean {
+  return (line.speaker === "player" || line.speaker === "npc") &&
+    typeof line.text === "string" && line.text.trim().length > 0 && line.text.trim().length <= V4_MAX_LINE_CHARS &&
+    Number.isInteger(line.round) && line.round >= 0;
+}
+
+function validateCut(cut: V4Cut, rounds: number[]): void {
+  if (!Number.isInteger(cut.afterRound) || cut.afterRound < 0) throw new Error("bad cut");
+  if (!["target", "location", "gap", "invalid"].includes(cut.reason)) throw new Error("bad cut reason");
+  if (rounds.some((round) => round <= cut.afterRound)) throw new Error("history has rounds before/at cut");
+  if (rounds.some((round, i) => i > 0 && round !== rounds[i - 1]! + 1)) throw new Error("history has a gap after cut");
+}
+
+/** 同一轮里只保留当前对象的行（旁听副本过滤）；遇到只含他人的轮次/场景变化/轮次缺口即截断。 */
+function splitSuffix(rounds: number[], all: V4HistoryLine[], targetId: string, locationId: string, cut?: V4Cut) {
+  if (rounds.length === 0) return { rounds: [] as V4Round[], cut: cut ?? null };
+  const matching = (line: V4HistoryLine) => line.targetId === targetId && line.locationId === locationId;
+  const kept: V4Round[] = [];
+  let reason: V4CutReason | null = cut?.reason ?? null;
+  let afterRound = cut?.afterRound ?? -1;
+  for (let i = rounds.length - 1; i >= 0; i -= 1) {
+    const round = rounds[i]!;
+    const lines = all.filter((line) => line.round === round);
+    const own = lines.filter(matching);
+    if (own.length === 0) {
+      reason = reason ?? (lines.some((line) => line.targetId !== targetId) ? "target" : "location");
+      afterRound = Math.max(afterRound, round);
+      break;
+    }
+    if (kept.length > 0 && kept[0]!.round !== round + 1) { reason = reason ?? "gap"; afterRound = Math.max(afterRound, kept[0]!.round - 1); break; }
+    kept.unshift({ round, lines: own.map((l) => ({ speaker: l.speaker, text: l.text.trim() })) });
+  }
+  if (kept.length === 0) return { rounds: [] as V4Round[], cut: cut ?? (reason ? { afterRound, reason } : null) };
+  if (kept[0]!.round > 0 && afterRound < 0) { /* 连续后缀从最早可见轮开始，不伪造缺口 */ }
+  return { rounds: kept, cut: cut ?? (reason ? { afterRound, reason } : null) };
 }
 
 function speakerOf(speaker: string, input: V4ContextInput): string {
   return speaker === "player" ? input.speakerLabel.trim() : input.targetLabel.trim();
-}
-
-function foldRounds(lines: ReadonlyArray<V4HistoryLine>): V4Round[] {
-  const valid = (line: V4HistoryLine): boolean =>
-    (line.speaker === "player" || line.speaker === "npc") &&
-    typeof line.text === "string" && line.text.trim().length > 0 && line.text.trim().length <= V4_MAX_LINE_CHARS &&
-    Number.isInteger(line.round) && line.round >= 0;
-  const byRound = new Map<number, V4Round>();
-  for (const line of lines) {
-    const round = byRound.get(line.round) ?? { round: line.round, lines: [] };
-    round.lines.push({ speaker: line.speaker, text: line.text.trim() });
-    byRound.set(line.round, round);
-  }
-  const sorted = [...byRound.values()].sort((a, b) => a.round - b.round);
-  let barrier = -1;
-  for (const round of sorted) {
-    const bad = lines.filter((l) => l.round === round.round && !valid(l));
-    if (bad.length > 0) barrier = Math.max(barrier, round.round);
-  }
-  return sorted.filter((round) => round.round > barrier && round.lines.every((l) => l.text.length > 0 && l.text.length <= V4_MAX_LINE_CHARS));
 }
 
 export interface V4Answer {
@@ -202,8 +235,8 @@ export interface V4Transition {
   hitThisRound: "" | "A" | "B" | "AB";
 }
 
-/** X 优先；linked 依赖紧邻有效历史与 C 依据；self 不依赖 C；重复点不重复计。 */
-export function transitionV4(prior: V4Prior, answers: Record<V4QuestionKey, V4Answer>, calibration: V4Calibration, hasHistory: boolean): V4Transition {
+/** X 优先；linked 依赖紧邻玩家历史与 C 依据；逐点收下确定部分，只有无增长才澄清。 */
+export function transitionV4(prior: V4Prior, answers: Record<V4QuestionKey, V4Answer>, calibration: V4Calibration, hasPlayerHistory: boolean): V4Transition {
   if (prior !== "" && prior !== "A" && prior !== "B") throw new Error("bad prior");
   const x = optionState(answers.X, V4_X_OPTIONS, calibration.xThreshold);
   if (x === "reverse" || x === "deny") return { result: "conflict", points: prior, hitThisRound: "" };
@@ -211,23 +244,22 @@ export function transitionV4(prior: V4Prior, answers: Record<V4QuestionKey, V4An
   const a = optionState(answers.A, V4_AB_OPTIONS, calibration.pointThreshold);
   const b = optionState(answers.B, V4_AB_OPTIONS, calibration.pointThreshold);
   const c = optionState(answers.C, V4_C_OPTIONS, calibration.pointThreshold);
-  let clarify = false;
+  const got = new Set<string>(prior);
+  let undecided = false;
   const support = (state: string, point: V4Point): boolean => {
     if (state === "self") return true;
     if (state !== "linked") return false;
-    if (!hasHistory) return false;
-    if (c === "undecided") { clarify = true; return false; }
+    if (!hasPlayerHistory) return false;
+    if (c === "undecided") { undecided = true; return false; }
     if (point === "A") return c === "card" || c === "both";
     return c === "entry" || c === "both";
   };
-  const got = new Set<string>(prior);
   if (support(a, "A")) got.add("A");
   if (support(b, "B")) got.add("B");
-  if (clarify) return { result: "clarify", points: prior, hitThisRound: "" };
   const grew = got.size > (prior === "" ? 0 : 1);
   if (!grew) {
-    const undecided = a === "undecided" || b === "undecided";
-    return { result: undecided ? "clarify" : "unchanged", points: prior, hitThisRound: "" };
+    const onlyUndecided = undecided || a === "undecided" || b === "undecided";
+    return { result: onlyUndecided ? "clarify" : "unchanged", points: prior, hitThisRound: "" };
   }
   const hit = [...got].filter((p) => !prior.includes(p)).sort().join("") as "A" | "B" | "AB";
   if (got.size === 2) return { result: "complete", points: "", hitThisRound: hit };

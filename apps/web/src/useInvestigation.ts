@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { fetchStoryView, submitInvestigation, type Investigation, type InvestigationAction } from "./story-api.ts";
+import {
+  endStory, fetchStoryView, inspectStory, verifyStory,
+  type EndingChoice, type Investigation,
+} from "./story-api.ts";
 
 export function useInvestigation(roomId: string, enabled: boolean) {
   const connection = useRef<AbortController | null>(null);
@@ -33,14 +36,17 @@ export function useInvestigation(roomId: string, enabled: boolean) {
     };
   }, [roomId, enabled]);
 
-  async function submit(action: InvestigationAction): Promise<boolean> {
+  async function run(action: (signal: AbortSignal, step: string) => Promise<{
+    investigation: Investigation; facts: string[]; accepted?: boolean;
+    ending?: { id: string; label: string; reply: string };
+  }>): Promise<boolean> {
     const signal = connection.current?.signal;
     if (!signal || !view?.current || submitting.current) return false;
     submitting.current = true;
     setPending(true);
     setError("");
     try {
-      const result = await submitInvestigation(roomId, view.step, action, signal);
+      const result = await action(signal, view.step);
       if (signal.aborted) return false;
       setView(result.investigation);
       setFacts(result.facts);
@@ -59,6 +65,18 @@ export function useInvestigation(roomId: string, enabled: boolean) {
     }
   }
 
+  function inspect(propId: string): Promise<boolean> {
+    return run((signal, step) => inspectStory(roomId, step, propId, signal));
+  }
+
+  function verify(text: string, target?: string): Promise<boolean> {
+    return run((signal, step) => verifyStory(roomId, step, text, target, signal));
+  }
+
+  function ending(choice: EndingChoice["id"]): Promise<boolean> {
+    return run((signal) => endStory(roomId, choice, signal));
+  }
+
   function reload() {
     const signal = connection.current?.signal;
     if (!signal) return;
@@ -68,5 +86,5 @@ export function useInvestigation(roomId: string, enabled: boolean) {
     });
   }
 
-  return { view, facts, error, pending, submit, reload };
+  return { view, facts, error, pending, inspect, verify, ending, reload };
 }

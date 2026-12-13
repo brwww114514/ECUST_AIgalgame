@@ -77,12 +77,14 @@ export function resolveJevKey(keyFile?: string): string | undefined {
 
 export class OpenRouterDecisionsClient implements JevClient {
   private readonly model: string;
+  private readonly endpoint: string;
   private readonly timeoutMs: number;
   private readonly keyFile?: string;
   private readonly fetchImpl: typeof fetch;
 
-  constructor(opts: { model?: string; timeoutMs?: number; keyFile?: string; fetchImpl?: typeof fetch } = {}) {
+  constructor(opts: { model?: string; endpoint?: string; timeoutMs?: number; keyFile?: string; fetchImpl?: typeof fetch } = {}) {
     this.model = opts.model ?? DEFAULT_JEV_MODEL;
+    this.endpoint = opts.endpoint ?? JEV_ENDPOINT;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_JEV_TIMEOUT_MS;
     this.keyFile = opts.keyFile;
     this.fetchImpl = opts.fetchImpl ?? fetch;
@@ -93,7 +95,7 @@ export class OpenRouterDecisionsClient implements JevClient {
     if (!key) throw new JevCallError("no_key", "未配置 OPENROUTER_API_KEY");
     let response: Response;
     try {
-      response = await this.fetchImpl(JEV_ENDPOINT, {
+      response = await this.fetchImpl(this.endpoint, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${key}`,

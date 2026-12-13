@@ -10,6 +10,9 @@
     "deduction_facts",
     "deduction_solved",
     "deduction_verdict",
-    "deduction_board"
+    "deduction_board",
+    "story_evidence",
+    "story_known_evidence",
+    "story_testimony"
   ]
 }

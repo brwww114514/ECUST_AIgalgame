@@ -27,7 +27,7 @@ import { validateUtteranceDraft } from "./conversation-api.ts";
 import type { UtteranceDraft, UtteranceModeInfo } from "./conversation-api.ts";
 import InvestigationHud from "./InvestigationHud.tsx";
 import { useInvestigation } from "./useInvestigation.ts";
-import { CLOSED_STACKS_SCENARIO } from "./story-api.ts";
+import { CLOSED_STACKS_SCENARIO, type EndingChoice } from "./story-api.ts";
 import { npcArtId, phaseLabel } from "./ui.ts";
 import type { Line, LineKind } from "./ui.ts";
 
@@ -184,6 +184,9 @@ export default function ChatPanel({
   /** v2 demo：当前说话类型（mode）与动作文本（action）；仅在 v2Modes 提供时显示 */
   const [mode, setMode] = useState("broadcast");
   const [action, setAction] = useState("");
+  /** 调查房：输入框切到"核对证据"，与普通 NPC 对话共用同一个输入框。 */
+  const [verifyMode, setVerifyMode] = useState(false);
+  const [endingChoice, setEndingChoice] = useState<EndingChoice["id"] | null>(null);
   // 进房后用户尚未选择说话类型/输入内容时，不提前弹校验提示（避免一进房就报"请填写说话内容或动作"）
   const [v2Touched, setV2Touched] = useState(false);
   const isInvestigation = heroId === CLOSED_STACKS_SCENARIO;
@@ -391,7 +394,8 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
   }, [map, inside]);
 
   // v2 demo：当前说话类型与本地校验（规则对齐引擎 delivery.ts，避免用户第一次点就吃 E_SCHEMA_INVALID）
-  const v2Active = !isInvestigation && Boolean(v2Modes && v2Modes.length > 0 && onSendUtterance);
+  // v2 接管玩家主动对话；调查面板只负责查看/核对/结局，不再用 v2Active 兼管调查。
+  const v2Active = Boolean(v2Modes && v2Modes.length > 0 && onSendUtterance);
   const panelRows = Object.values(panels ?? {})[0] ?? [];
   const stats = hudStats(panelRows); // v2 也扣行动点（#153 复审 P1），必须显示
   const currentMode = v2Modes?.find((m) => m.id === mode);
@@ -401,7 +405,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
   // 他们真的走到了一起，你才听得到；隔着半个校园不会凭空开聊。
   // 冷却 75s，服务端的 maxAutoRounds 还会再限一次。
   useEffect(() => {
-    if (!onAutoRound || !v2Active || !state) return;
+    if (!onAutoRound || !v2Active || isInvestigation || !state) return;
     const timer = window.setInterval(() => {
       if (busy) return;
       if (nearby === null || nearby.length < 2) return;
@@ -427,7 +431,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
       onAutoRound();
     }, AUTO_CHAT_SCAN_MS);
     return () => window.clearInterval(timer);
-  }, [onAutoRound, v2Active, state, busy, nearby, map]);
+  }, [onAutoRound, v2Active, isInvestigation, state, busy, nearby, map]);
   const draft = {
     mode,
     ...(talking ? { target: talking.id } : {}),
@@ -435,7 +439,8 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
     ...(action ? { action } : {}),
   };
   const v2Check = v2Active && v2Modes ? validateUtteranceDraft(draft, v2Modes) : { ok: true };
-  const submitDisabled = dockBusy || !state || (isInvestigation
+  const verifyActive = isInvestigation && verifyMode;
+  const submitDisabled = dockBusy || !state || (verifyActive
     ? !input.trim() || !investigation.view?.current
     : !v2Check.ok);
 
@@ -558,7 +563,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             onExit={() => setInside(null)}
             onNearbyChange={setNearby}
             props={investigation.view?.current?.props.filter((prop) => prop.locId === inside)}
-            onInspect={(propId) => void investigation.submit({ propId })}
+            onInspect={(propId) => void investigation.inspect(propId)}
           />
         ) : (
           <CampusMap
@@ -604,7 +609,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
               </div>
             </div>
           )}
-          {stats.map((r) => (
+          {!isInvestigation && stats.map((r) => (
             <span className="hud-stat" key={r.label}>
               <i>{r.label}</i>
               <b>
@@ -756,6 +761,53 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
         </div>
 
         {investigation.view && <InvestigationHud view={investigation.view} />}
+        {investigation.view?.verify && (
+          <div className="investigation-verify" role="status">
+            {investigation.view.verify.ready
+              ? "证据已经齐了：点“核对证据”，把你掌握的事实完整说出来。"
+              : `还缺：${investigation.view.verify.missing.map((entry) => entry.name).join("、") || "当前场景/在场条件"}`}
+          </div>
+        )}
+        {investigation.view?.evidence && investigation.view.evidence.length > 0 && (
+          <details className="investigation-evidence">
+            <summary>已取得的证据（{investigation.view.evidence.length}）</summary>
+            <ul>
+              {investigation.view.evidence.map((entry) => (
+                <li key={entry.id}><strong>{entry.name}</strong>：{entry.text}</li>
+              ))}
+            </ul>
+          </details>
+        )}
+        {investigation.view?.endings && investigation.view.endings.length > 0 && (
+          <div className="investigation-endings" role="group" aria-label="结局选择">
+            {investigation.view.endings.map((entry) => (
+              <button
+                key={entry.id}
+                type="button"
+                className={`btn${endingChoice === entry.id ? " active" : ""}`}
+                aria-pressed={endingChoice === entry.id}
+                onClick={() => setEndingChoice(entry.id)}
+                disabled={dockBusy}
+              >
+                {entry.label}
+              </button>
+            ))}
+            {endingChoice && (
+              <button
+                type="button"
+                className="btn primary"
+                disabled={dockBusy}
+                onClick={() => {
+                  void investigation.ending(endingChoice).then((ok) => {
+                    if (ok) setEndingChoice(null);
+                  });
+                }}
+              >
+                确认：{investigation.view.endings.find((entry) => entry.id === endingChoice)?.confirm}
+              </button>
+            )}
+          </div>
+        )}
         {investigation.error && (
           <div className="err" role="alert">
             <span>{investigation.error}</span>
@@ -826,7 +878,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                 disabled={busy || !state}
               />
             )}
-            {onAutoRound && (
+            {onAutoRound && !isInvestigation && (
               <button
                 type="button"
                 className="btn ghost v2-auto-round"
@@ -862,10 +914,10 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
           className="composer"
           onSubmit={(e) => {
             e.preventDefault();
-            if (isInvestigation) {
+            if (verifyActive) {
               if (submitDisabled) return;
               const target = talking?.id ?? investigation.view?.current?.target;
-              void investigation.submit({ text: input, ...(target ? { target } : {}) }).then((ok) => {
+              void investigation.verify(input, target).then((ok) => {
                 if (ok) onInput("");
               });
               return;
@@ -917,8 +969,12 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                 setV2Touched(true);
               }}
               placeholder={
-                isInvestigation
-                  ? "输入你要调查或告诉对方的事实…"
+                verifyActive
+                  ? "把要核对的事实说全：时间、地点、证据、对方的说法…"
+                  : isInvestigation
+                  ? talking
+                    ? `对${talkingName}说话，或点“核对证据”提交结论…`
+                    : "输入你要调查或告诉对方的事实；核对结论请点“核对证据”…"
                   : v2Active
                   ? talking
                     ? `对${talkingName}说…（自然语言）`
@@ -927,11 +983,23 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                     ? `对${talkingName}说…`
                     : "你要做什么？（也可以直接用 WASD 走动）"
               }
-              disabled={dockBusy || !state || (isInvestigation && !investigation.view?.current)}
+              disabled={dockBusy || !state}
             />
           )}
+          {isInvestigation && (
+            <button
+              type="button"
+              className={`btn verify-toggle${verifyActive ? " active" : ""}`}
+              aria-pressed={verifyActive}
+              title="显式提交证据核对；普通聊天不会触发判定"
+              onClick={() => setVerifyMode((value) => !value)}
+              disabled={dockBusy || !investigation.view?.current}
+            >
+              核对证据
+            </button>
+          )}
           <button type="submit" disabled={submitDisabled}>
-            行动
+            {verifyActive ? "提交核对" : "行动"}
           </button>
         </form>
         </div>

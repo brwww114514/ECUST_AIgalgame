@@ -9,6 +9,8 @@ services:
     init: true
     user: "1000:1000"
     env_file: .env
+    environment:
+      GALGAME_GOSSIP_SCAN_MS: "${GALGAME_GOSSIP_SCAN_MS:-0}"
     ports:
       - "127.0.0.1:8787:8787"
     volumes:

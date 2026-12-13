@@ -11,6 +11,28 @@ export interface StoryProp {
   locId: string;
 }
 
+export interface EvidenceView {
+  id: string;
+  name: string;
+  text: string;
+  source: string;
+  showTo: string[];
+}
+
+export interface VerifyView {
+  ready: boolean;
+  missing: { id: string; name: string }[];
+  target?: string;
+  atLocation?: boolean;
+  targetPresent?: boolean;
+}
+
+export interface EndingChoice {
+  id: "police" | "principal" | "broker" | "keep";
+  label: string;
+  confirm: string;
+}
+
 export interface Investigation {
   step: string;
   completed: number;
@@ -19,10 +41,16 @@ export interface Investigation {
   current: {
     title: string; detail: string; location: string; locId: string; clue: string; target?: string; props: StoryProp[];
   } | null;
+  evidence: EvidenceView[];
+  verify: VerifyView | null;
+  endings: EndingChoice[];
   journal: string[];
 }
 
-export type InvestigationAction = { text: string; target?: string } | { propId: string };
+export type InvestigationAction =
+  | { kind: "inspect"; propId: string }
+  | { kind: "verify"; text: string; target?: string; clientTurnId: string }
+  | { kind: "ending"; choice: EndingChoice["id"]; confirm: true; clientTurnId: string };
 
 export interface StoryView {
   ok: true;
@@ -31,6 +59,14 @@ export interface StoryView {
   step: string;
   route: string;
   investigation: Investigation;
+}
+
+export interface StorySubmit {
+  investigation: Investigation;
+  facts: string[];
+  accepted?: boolean;
+  ending?: { id: string; label: string; reply: string };
+  replay?: boolean;
 }
 
 export function storyPath(roomId: string): string {
@@ -48,13 +84,46 @@ export async function fetchStoryView(roomId: string, signal?: AbortSignal): Prom
   return body;
 }
 
-export async function submitInvestigation(roomId: string, step: string, action: InvestigationAction, signal: AbortSignal) {
-  const res = await apiFetch(storyPath(roomId), {
+function turnId(): string {
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === "function") return cryptoObj.randomUUID();
+  return `verify_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function postStory(roomId: string, suffix: string, payload: object, signal: AbortSignal): Promise<StorySubmit> {
+  const res = await apiFetch(`${storyPath(roomId)}${suffix}`, {
     method: "POST",
     headers: jsonHeaders,
-    body: JSON.stringify({ step, ...action }),
+    body: JSON.stringify(payload),
     signal,
   });
-  if (!res.ok) throw await httpErrorFrom(res, "调查");
-  return (await res.json()) as { investigation: Investigation; facts: string[] };
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { code?: string; message?: string; retryable?: boolean };
+    throw new GameError(body.code ?? "E_MODULE_FAULT", body.message ?? "调查暂时无法提交。", body.retryable);
+  }
+  const body = (await res.json()) as StorySubmit | { ok?: false; code?: string; message?: string };
+  if ((body as { ok?: boolean }).ok === false) {
+    const fail = body as { code?: string; message?: string };
+    throw new GameError(fail.code ?? "E_MODULE_FAULT", fail.message ?? "调查暂时无法提交。");
+  }
+  return body as StorySubmit;
+}
+
+export function inspectStory(roomId: string, step: string, propId: string, signal: AbortSignal) {
+  return postStory(roomId, "/inspect", { step, propId }, signal);
+}
+
+export function verifyStory(
+  roomId: string,
+  step: string,
+  text: string,
+  target: string | undefined,
+  signal: AbortSignal,
+  clientTurnId = turnId(),
+) {
+  return postStory(roomId, "/verify", { step, text, ...(target ? { target } : {}), clientTurnId }, signal);
+}
+
+export function endStory(roomId: string, choice: EndingChoice["id"], signal: AbortSignal, clientTurnId = turnId()) {
+  return postStory(roomId, "/ending", { choice, confirm: true, clientTurnId }, signal);
 }

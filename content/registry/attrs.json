@@ -238,6 +238,33 @@
       "default": "",
       "visibility": "public",
       "display": { "label": "推理板", "hidden": true }
+    },
+    {
+      "key": "story_evidence",
+      "type": "string",
+      "scope": ["plr"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "已获证据", "hidden": true },
+      "desc": "《闭架》玩家已取得的证据 ID，逗号分隔；只由剧情服务端写入"
+    },
+    {
+      "key": "story_known_evidence",
+      "type": "string",
+      "scope": ["npc"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "已见证据", "hidden": true },
+      "desc": "该 NPC 被玩家出示过的证据 ID，逗号分隔；逐 NPC 可见性，不跨角色共享"
+    },
+    {
+      "key": "story_testimony",
+      "type": "string",
+      "scope": ["npc"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "已交证词", "hidden": true },
+      "desc": "该 NPC 已正式交付的证词 ID，逗号分隔；用于换场/重启后按原可见性恢复"
     }
   ]
 }

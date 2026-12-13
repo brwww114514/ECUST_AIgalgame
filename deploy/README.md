@@ -38,8 +38,8 @@ GALGAME_TRUST_PROXY=1
 # CSRF Origin 白名单，必须等于浏览器地址栏的源（IP 部署写 https://<公网IP>）；AUTH_REQUIRED=1 必填
 GALGAME_PUBLIC_ORIGIN=https://<公网IP>
 GALGAME_RESET_TTL_MIN=15
-# dev/v2 八卦后台波次间隔（毫秒）：默认 30000；设 0 关闭定时器（详见 §7）
-GALGAME_GOSSIP_SCAN_MS=30000
+# 试玩部署关闭 NPC 后台私信回复和转述（详见 §7）
+GALGAME_GOSSIP_SCAN_MS=0
 # 可选：模型/审核；不配则离线叙述、NoopAudit
 # GALGAME_LLM_BASE_URL=...
 # GALGAME_LLM_MODEL=...
@@ -145,13 +145,13 @@ curl -k -X POST https://<公网IP>/api/v1/rooms \
 
 ## 7. gossip 后台波次与策略文件（dev/v2 微信私信）
 
-单进程启动时会拉起一个八卦波次定时器，让 NPC 在玩家离线时也能互相回私信（接线见 `apps/server/src/bootstrap.ts:334-365`）。运维需要知道以下事实：
+启用后台波次后，服务端定期检查 NPC 的未处理来信，玩家离线时也可触发 NPC 回复或转述。试玩部署默认关闭这个定时器。
 
 ### 7.1 环境变量 `GALGAME_GOSSIP_SCAN_MS`
 
-- `apps/server/src/bootstrap.ts:350` 读 `Number(process.env.GALGAME_GOSSIP_SCAN_MS ?? 30_000)`：**默认 30000ms**；仅当值 `> 0` 才创建 `setInterval`（`:351`）。
-- **设 `GALGAME_GOSSIP_SCAN_MS=0` 即关闭后台波次**：不再自动跑 `gossip.step()`；玩家主动发私信的 HTTP/SSE 路由不受影响。
-- 定时器 `unref()`（`:364`），每轮遍历 `store.listRooms()`、跳过 world 房间、逐房 `await gossip.step(roomId)`（`:355-358`）。单轮抛错只打 `[gossip] 定时波次失败：...`（`:360`），下一轮继续，不会退出进程。
+- Docker Compose 在变量未设置或为空时传入 `0`，玩家仍可通过收件箱发送和读取私信。直接启动服务且未设置此变量时，服务端默认使用 30000 毫秒。
+- 更新已有部署时，把部署目录的 `.env` 中此项设成 `0`，再用 `docker compose up -d app` 应用配置。已有的正数配置会覆盖 Compose 默认值。
+- 需要启用时可设为 `30000`。定时器每轮遍历房间、跳过 world 房间并调用 `gossip.step(roomId)`，房间处理失败会记录告警。
 
 ### 7.2 策略文件位置与坏 JSON 的 fail-closed 行为
 

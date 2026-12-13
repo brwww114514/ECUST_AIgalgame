@@ -1,0 +1,203 @@
+{
+  "schemaVersion": 1,
+  "evidence": [
+    {
+      "id": "ev_work_id",
+      "name": "周文英的工作证",
+      "text": "工作证：周文英，五十二岁，闭架库管理员。发现时间是今晚 20:10。",
+      "from": { "kind": "prop", "propId": "lib_stretcher" },
+      "showTo": ["npc_closed_lin"]
+    },
+    {
+      "id": "ev_keyboard",
+      "name": "钥匙板缺钩",
+      "text": "钥匙板上少了一个钩子，标签还留着：闭架库备用。",
+      "from": { "kind": "prop", "propId": "lib_keyboard" },
+      "showTo": ["npc_closed_lin"]
+    },
+    {
+      "id": "ev_lin_keys",
+      "name": "老馆员确认钥匙去向",
+      "text": "老馆员确认：周文英今晚值班；闭架库只有两把钥匙，一把在她身上，一把在古籍部。",
+      "from": { "kind": "testimony", "stepId": "t1" },
+      "showTo": ["npc_closed_lin"]
+    },
+    {
+      "id": "ev_second_key",
+      "name": "另一把钥匙在古籍部",
+      "text": "另一把闭架库钥匙在古籍部老师那里；那把钥匙不该在案发时段被用。",
+      "from": { "kind": "testimony", "stepId": "t2" },
+      "showTo": ["npc_closed_ma", "npc_closed_bai"]
+    },
+    {
+      "id": "ev_card_record",
+      "name": "17:25 侧门刷卡记录",
+      "text": "保卫处记录：17:25 一张学生助理校园卡刷开图书馆侧门。",
+      "from": { "kind": "testimony", "stepId": "t2" },
+      "showTo": ["npc_closed_ma"]
+    },
+    {
+      "id": "ev_chen_statement",
+      "name": "陈默的借卡陈述",
+      "text": "陈默承认：借林晓的卡 17:25 进侧门拿复本，正本还在架上；17:50 已回宿舍。",
+      "from": { "kind": "testimony", "stepId": "t3" },
+      "showTo": ["npc_closed_bai"]
+    },
+    {
+      "id": "ev_door_lock",
+      "name": "闭架库门锁划痕",
+      "text": "锁孔里有新鲜黄铜划痕；周文英口袋里的钥匙是书柜钥匙，不是门钥匙。",
+      "from": { "kind": "prop", "propId": "lib_doorlock" },
+      "showTo": ["npc_closed_bai"]
+    },
+    {
+      "id": "ev_forensic",
+      "name": "法医判断",
+      "text": "法医：后脑从后上方一击，几秒内失去意识；她不可能自己锁门。",
+      "from": { "kind": "testimony", "stepId": "t4" },
+      "showTo": ["npc_closed_yan", "npc_closed_bai"]
+    },
+    {
+      "id": "ev_key_machine",
+      "name": "旧钥匙机登记",
+      "text": "旧钥匙机登记本：10 月 12 日配过闭架库钥匙；字迹是古籍部老师的。",
+      "from": { "kind": "prop", "propId": "lib_keymachine" },
+      "showTo": ["npc_closed_yan", "npc_closed_bai"]
+    },
+    {
+      "id": "ev_yan_key",
+      "name": "顾青私配钥匙",
+      "text": "顾青承认 10 月 12 日私配过闭架库钥匙，为的是不留下部门钥匙的进出登记。",
+      "from": { "kind": "testimony", "stepId": "t5" },
+      "showTo": ["npc_closed_bai", "npc_closed_yan"]
+    },
+    {
+      "id": "ev_1985_list",
+      "name": "1985 年捐赠清单",
+      "text": "1985 年清单列了十二种书，馆里只登记十一种；第十二行墨色更深，扉页没有捐赠小方印。",
+      "from": { "kind": "prop", "propId": "info_archive" },
+      "showTo": ["npc_closed_zhou", "npc_closed_yan"]
+    },
+    {
+      "id": "ev_donation_gap",
+      "name": "1985 年清单缺口",
+      "text": "少的那本《四库全书总目》不是捐来的，是后来补进去的；旧书市场有人见过。",
+      "from": { "kind": "testimony", "stepId": "t6" },
+      "showTo": ["npc_closed_jin", "npc_closed_yan"]
+    },
+    {
+      "id": "ev_old_books",
+      "name": "旧书商收赃记录",
+      "text": "老赵收过一套馆藏章齐全的《四库全书总目》，卖书人穿旧西装；账本最后一笔停在 10 月 20 日。",
+      "from": { "kind": "testimony", "stepId": "t7" },
+      "showTo": ["npc_closed_lu", "npc_closed_zhou"]
+    },
+    {
+      "id": "ev_guard_sighting",
+      "name": "保安 18:10 目击",
+      "text": "老孙 18:10 看见一个穿旧西装的人推着书车从闭架库方向出来。",
+      "from": { "kind": "testimony", "stepId": "t8" },
+      "showTo": ["npc_closed_zhou", "npc_closed_bai"]
+    },
+    {
+      "id": "ev_director_timeline",
+      "name": "馆长时间线",
+      "text": "陆廷 17:55 签字，18:15 还在校外饭店，18:20 才到图书馆后门。",
+      "from": { "kind": "testimony", "stepId": "t9" },
+      "showTo": ["npc_closed_bai", "npc_closed_zhou"]
+    },
+    {
+      "id": "ev_ledger",
+      "name": "周文英的账本与铁皮盒",
+      "text": "床头书柜里有铁皮盒、现金、收据和旧照片；账本最后一笔停在 10 月 20 日。",
+      "from": { "kind": "prop", "propId": "dorm_bookcase" },
+      "showTo": ["npc_closed_bai"]
+    },
+    {
+      "id": "ev_ledger_found",
+      "name": "已取出的账本",
+      "text": "书柜钥匙打开了周文英床头的书柜，账本和铁皮盒已经取出。",
+      "from": { "kind": "testimony", "stepId": "t10" },
+      "showTo": ["npc_closed_bai"]
+    },
+    {
+      "id": "ev_forensic_ledger",
+      "name": "刑警核对账本",
+      "text": "账本最后一笔是 10 月 20 日，之后没有交易；铁皮盒里的收据和现金对得上。",
+      "from": { "kind": "testimony", "stepId": "t11" },
+      "showTo": ["npc_closed_bai"]
+    },
+    {
+      "id": "ev_cart",
+      "name": "书车物证",
+      "text": "书车夹层里有黄铜屑，车沿上有一小片干了的暗红痕迹。",
+      "from": { "kind": "testimony", "stepId": "t11" },
+      "showTo": ["npc_closed_bai"]
+    },
+    {
+      "id": "ev_fingerprint",
+      "name": "物证比对结果",
+      "text": "书车夹层有黄铜屑，铜书压上有两个人的指纹；门钥匙在古籍部，钥匙机登记是同一个人的字。",
+      "from": { "kind": "testimony", "stepId": "t12" },
+      "showTo": ["npc_closed_yan", "npc_closed_bai"]
+    },
+    {
+      "id": "ev_hollow_book",
+      "name": "掏空的《四库全书总目》",
+      "text": "《四库全书总目》书脊是新粘的，书页被掏空；扉页没有 1985 年捐赠小方印。",
+      "from": { "kind": "prop", "propId": "cls_book" },
+      "showTo": ["npc_closed_yan"]
+    },
+    {
+      "id": "ev_confrontation",
+      "name": "顾青的自卫说法",
+      "text": "顾青不承认杀人，反称周文英先拿铜书压砸他；法医报告写着没有防御伤，从后上方一击。",
+      "from": { "kind": "testimony", "stepId": "t13" },
+      "showTo": ["npc_closed_bai"]
+    },
+    {
+      "id": "ev_closed_chain",
+      "name": "闭合的证据链",
+      "text": "指纹、门钥匙、钥匙机记录对上了；古籍部老师要求见律师，证据链已经闭合。",
+      "from": { "kind": "testimony", "stepId": "t14" },
+      "showTo": ["npc_closed_bai"]
+    },
+    {
+      "id": "ev_roster",
+      "name": "名册与账本",
+      "text": "名册、账本和物证都在你手里；活动中心的彩排声从门缝里漏出来。",
+      "from": { "kind": "prop", "propId": "act_roster" },
+      "showTo": ["npc_closed_bai", "npc_closed_zhou", "npc_closed_jin"]
+    }
+  ],
+  "endings": [
+    {
+      "id": "police",
+      "route": "1",
+      "label": "交给刑警老许",
+      "confirm": "确认把名册交给刑警？",
+      "reply": "你把名册交给刑警。他收下，说会按证据走，不会让学校把它锁进抽屉。"
+    },
+    {
+      "id": "principal",
+      "route": "2",
+      "label": "交给馆长陆廷",
+      "confirm": "确认把名册交给馆长？",
+      "reply": "馆长接过名册，先锁进抽屉，说学校会处理。你看见他把钥匙转了两圈。"
+    },
+    {
+      "id": "broker",
+      "route": "3",
+      "label": "交给旧书商老赵",
+      "confirm": "确认把名册交给旧书商？",
+      "reply": "旧书商把名册塞进旧书堆，说这东西比书值钱。他答应不卖，但没答应不复印。"
+    },
+    {
+      "id": "keep",
+      "route": "4",
+      "label": "自己留下",
+      "confirm": "确认自己留下名册？",
+      "reply": "你把名册带回宿舍，夹进自己的历史课本。明天学校更名，你还会去上课。"
+    }
+  ]
+}

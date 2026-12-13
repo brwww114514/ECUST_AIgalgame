@@ -73,8 +73,12 @@ import { DeductionService } from "./deduction.service.ts";
 import { guardLlm, loadProtectedKeys, protectedKeysProvider } from "./proposal-guard.ts";
 import { installDeductionAudit } from "./deduction.audit.ts";
 import type { AppDeps } from "./routes.ts";
-import { closedProfiles, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
-import { closedStacksKnowledge, startClosedStacks } from "../../../content/story/closed-stacks/closed-stacks.ts";
+import { closedKnowledgeById, closedProfiles, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
+import { startClosedStacks } from "../../../content/story/closed-stacks/closed-stacks.ts";
+import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
+import { DEFAULT_JEV_TIMEOUT_MS, OpenRouterDecisionsClient, type JevQuestions } from "./jev-client.ts";
+import { roomCapabilities } from "./room-capabilities.ts";
+import type { StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
 import { isStoreFault } from "./store-fault.ts";
 import { prepareDurableDirectory } from "../../../packages/engine/src/store-write.ts";
 import { scanRoomJobs } from "./room-jobs.ts";
@@ -238,6 +242,12 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
   // 现实锚定：识别"我全知全能"这类诱导性发言并修饰回世界内（缺文件则只带基础世界规则）
   const reality = resolveRealityPolicy(await readOptionalJson(path.join(contentDir, "registry", "reality.json")));
   const simPolicy = await loadSimPolicy(contentDir);
+  // 行动点是通用沙盒能力；剧本/房间可声明关闭（《闭架》试玩）。函数形式让引擎按当前状态解析，
+  // 避免在引擎里写剧本特判。
+  const actionPolicyFor = (state: Readonly<WorldState>) =>
+    simPolicy && simPolicy.actionCostPerTurn > 0 && roomCapabilities(state).actionPoints
+      ? { attrKey: simPolicy.actionAttr, costPerTurn: simPolicy.actionCostPerTurn }
+      : undefined;
 
   // 初始状态必须有真实地点：world.json 可以省略 startLocId，此时用第一个地点，
   // 否则 createInitialState 会退回占位值 loc_campus_gate，房间一出生就"在不存在的地方"
@@ -358,6 +368,16 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
           }),
         )
       : new NoopAudit();
+  // 《闭架》显式核对用通用 Jev 客户端；key 仍只从 env/文件读，未配置时调用会失败回“可重试”。
+  const jevTimeout = Number(process.env.GALGAME_JEV_TIMEOUT_MS ?? DEFAULT_JEV_TIMEOUT_MS);
+  const jevEndpoint = process.env.GALGAME_JEV_ENDPOINT?.trim();
+  const jev = new OpenRouterDecisionsClient({
+    ...(jevEndpoint ? { endpoint: jevEndpoint } : {}),
+    timeoutMs: Number.isFinite(jevTimeout) && jevTimeout > 0 ? jevTimeout : DEFAULT_JEV_TIMEOUT_MS,
+  });
+  const storyJudge: StoryJudge = {
+    decide: (context, questions) => jev.decide(context, questions as JevQuestions),
+  };
 
   // 世界印象：用户投影（data/users/<id>/impressions.json），不写世界状态
   const impressions = new FileImpressions(path.join(path.resolve(cfg.dataDir), "users"), {
@@ -407,9 +427,7 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     : undefined;
   const rawTurn = new DefaultTurn({
     store, arbiter, registry, modules, memory, llm: guardedLlm, audit, auditPolicy, reality, impressions,
-    ...(simPolicy && simPolicy.actionCostPerTurn > 0
-      ? { actionPolicy: { attrKey: simPolicy.actionAttr, costPerTurn: simPolicy.actionCostPerTurn } }
-      : {}),
+    actionPolicy: actionPolicyFor,
     ...(worldInfoFor ? { worldInfo: worldInfoFor } : {}),
   });
   const turn = withTurnRecording(rawTurn, { history, saves, store, now });
@@ -556,10 +574,8 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     }),
     audit: conversationAudit,
     budget: talkBudget,
-    // #153 复审 P1：行动点必须在默认路径（v2 会话）上也生效
-    ...(simPolicy && simPolicy.actionCostPerTurn > 0
-      ? { actionPolicy: { attrKey: simPolicy.actionAttr, costPerTurn: simPolicy.actionCostPerTurn } }
-      : {}),
+    // #153 复审 P1：行动点必须在默认路径（v2 会话）上也生效；剧本房间可关闭。
+    actionPolicy: actionPolicyFor,
     now,
   });
 
@@ -650,7 +666,15 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     policy: simPolicy?.clock ?? { enabled: false, intervalMs: 60_000, ticksPerBeat: 1, maxTick: 24 },
     isBusy: (roomId) => background.isBusy(roomId) || roomActivity.isBusy(roomId),
     acquire: (roomId) => roomActivity.tryAcquire(roomId),
-    skipRoom: (roomId) => roomActivity.idleSince(roomId, 30 * 60_000),
+    skipRoom: (roomId) => {
+      if (roomActivity.idleSince(roomId, 30 * 60_000)) return true;
+      // 剧本/房间声明 autoClock=false：试玩由玩家推进，后台 tick 不代替玩家走剧情。
+      try {
+        return !roomCapabilities(store.state(roomId)).autoClock;
+      } catch {
+        return false;
+      }
+    },
     ...(npcDecision ? { beforeTick: (roomId: string) => npcDecision.run(roomId) } : {}),
   });
   if (process.env.GALGAME_DEBUG_SIM === "1") {
@@ -743,6 +767,8 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     },
     /** dev/v2 群聊回合宿主（HTTP 接线见 routes.ts；#90 快照保存需要 dataDir 定位房间文件） */
     ...(simPolicy?.autoChat ? { autoChat: simPolicy.autoChat } : {}),
+    roomCapabilities,
+    storyJudge,
     conversation: { host: conversation, modes: conversationModes, dataDir: dataRoot },
     deduction,
     turn,
@@ -881,6 +907,10 @@ publicOrigin: cfg.publicOrigin,
       // 注意：memory.write 只允许写"自己的"记忆（引擎按 cause.actorId 校验），
       // 所以每个 NPC 用**自己的 actorId** 单独提交一条，不能在同一个 system 批次里代写。
       for (const npc of roomWorld.npcs) {
+        const closedProfile = isClosedStacks ? closedKnowledgeById.get(npc.id) : undefined;
+        const introduction = closedProfile
+          ? `${closedProfile.identity}\n${closedProfile.relationship}\n今晚是十月二十八日 20:10 左右，地点在图书馆。玩家是来查案的林晓；你对她说的话可能是猜测，不要替她确认你没见过的真相。`
+          : "你还不认识这位新同学：之前没有见过他，也不知道他叫什么名字。他若来搭话，先弄清他是谁。";
         const memCause = {
           v: 1 as const,
           id: `evt_boot_${roomId}_mem_${npc.id}`,
@@ -898,9 +928,9 @@ publicOrigin: cfg.publicOrigin,
               op: "memory.write",
               args: {
                 ownerId: npc.id,
-                content: "你还不认识这位新同学：之前没有见过他，也不知道他叫什么名字。他若来搭话，先弄清他是谁。",
-                tags: ["认识", "新同学"],
-                salience: 3,
+                content: introduction,
+                tags: closedProfile ? ["认识", "同一所学校", "闭架"] : ["认识", "新同学"],
+                salience: closedProfile ? 8 : 3,
                 visibility: "private",
                 about: [actorId],
                 // 有账号时带上 userId：私忆按账号隔离（否则会混进别的账号的档案）

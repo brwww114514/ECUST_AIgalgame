@@ -38,8 +38,13 @@ import { parseCommitEvidence } from "@galgame/engine";
 import type { TurnCommitEvidence } from "@galgame/engine";
 import { registerDebugRoutes } from "./debug.routes.ts";
 import type { DebugGate } from "./debug.ts";
-import { closedInvestigation, hasClosedStacks, investigateClosedStacks, InvestigationBody } from "../../../content/story/closed-stacks/closed-stacks.ts";
-import { closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
+import {
+  EndingBody, InspectBody, VerifyBody, closedInvestigation, endingClosedStacks,
+  hasClosedStacks, inspectClosedStacks,
+} from "../../../content/story/closed-stacks/closed-stacks.ts";
+import { verifyClosedStacks, type StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
+import { closedEndings, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
+import type { RoomCapabilities } from "./room-capabilities.ts";
 import type { Arbiter } from "../../../packages/shared/src/contract/types.ts";
 
 export interface AppDeps {
@@ -76,6 +81,10 @@ export interface AppDeps {
   ambient?: { recent(roomId: string, locId?: string): unknown[]; stop?: () => void };
   /** NPC 自由对话：玩家回合写完后，同一条流里让在场 NPC 自己再聊 autoTurns 轮 */
   autoChat?: { turns: number; minPresentNpcs: number };
+  /** 房间能力（由剧本声明）：关闭行动点/自动续聊/自动时钟 */
+  roomCapabilities?: (state: Readonly<WorldState>) => RoomCapabilities;
+  /** 《闭架》显式核对判定；未注入时接口返回可重试的 E_JEV_UNAVAILABLE */
+  storyJudge?: StoryJudge;
   /** 管理员令牌；canonize 端点用它鉴权（地图端点由 MapService 自己校验） */
   adminToken?: string;
   /** 令牌校验 + 失败限流（registerRoutes 未提供时按 adminToken 新建；测试可注入独立实例） */
@@ -658,6 +667,12 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
       const access = await guardRoom(req, reply, deps, roomId, userIdOf, { actorId, body: { userId: body.userId } });
       if (!access) return reply;
       if (actionsPaused(reply)) return reply;
+      // 房间能力独立关闭自动续聊时，显式 auto 回合也不能绕过；玩家主动发言不受影响。
+      if (body.auto && deps.roomCapabilities?.(access.state).autoChat === false) {
+        return reply.code(409).send({
+          ok: false, code: "E_PRECONDITION", message: "这个房间由玩家主动推进，NPC 不会自动续聊。",
+        });
+      }
 
       // #104：与 v1 /turns 共用同一 TurnLedger 计量。按逻辑请求预留，拒绝必须在 SSE 头之前，
       // 未登录（本地无 auth/无 userId）不结算额度；成功后 committed，失败/提前 EOF 按状态机回收。
@@ -892,7 +907,9 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         for (const ev of visible) sseWrite(reply.raw, ev.type, maskNamesDeep(ev, placeholders));
         // NPC 自由对话：玩家这批事件已经写出去，再让在场 NPC 自己接着聊几轮（auto 回合）。
         // 放在写完之后，是为了不让玩家多等一轮 LLM；每轮用当前状态重算占位名再脱敏。
-        const autoTurns = committed && !body.auto ? deps.autoChat?.turns ?? 0 : 0;
+        // 房间能力可独立关闭自动续聊：关闭时玩家仍可主动与任意在场 NPC 对话。
+        const canAutoChat = deps.roomCapabilities?.(finalState).autoChat !== false;
+        const autoTurns = committed && !body.auto && canAutoChat ? deps.autoChat?.turns ?? 0 : 0;
         if (autoTurns > 0) {
           const presentNpcs = finalState.room.scene.presentIds.filter((id) => finalState.entities[id]?.kind === "npc");
           if (presentNpcs.length >= (deps.autoChat?.minPresentNpcs ?? 2)) {
@@ -1026,17 +1043,18 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
       return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
     }
     deps.roomActivity?.touch(roomId);
-    const investigation = closedInvestigation(player);
+    const investigation = closedInvestigation(player, state);
     return maskNamesDeep({
       ok: true, roomId, arcId: closedStacks.scenarioId, step: investigation.step,
       route: String(player.attrs[closedStacks.keys.route] ?? ""), investigation,
     }, unknownPlaceholders(state, deps.appearance));
   });
 
-  app.post("/api/v1/rooms/:roomId/story", async (req, reply) => {
+  /** 查看道具：只记录玩家实际检查过的证据，不推进、不调 Jev。 */
+  app.post("/api/v1/rooms/:roomId/story/inspect", async (req, reply) => {
     const { roomId } = req.params as { roomId: string };
     if (!(await roomGate(roomId, reply))) return reply;
-    const parsed = InvestigationBody.safeParse(req.body);
+    const parsed = InspectBody.safeParse(req.body);
     if (!parsed.success) return schemaError(zodMessage(parsed.error));
     const access = await guardRoom(req, reply, deps, roomId, userIdOf);
     if (!access || actionsPaused(reply)) return reply;
@@ -1053,15 +1071,15 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         if (!hasClosedStacks(player)) {
           return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
         }
-        const out = investigateClosedStacks(state, player, parsed.data);
+        const out = inspectClosedStacks(state, player, parsed.data);
         if (!out.ok) {
           return reply.code(409).send({ ok: false, code: out.error?.code, message: out.error?.message });
         }
         if (out.proposals.length) {
           const seq = expectedSeq ?? 0;
           const result = await arbiter.apply(roomId, out.proposals, {
-            v: 1, id: `evt_story_${roomId}_${seq + 1}`, roomId, seq: seq + 1,
-            ts: Date.now(), actorId: player.id, type: "tick", payload: {},
+            v: 1, id: `evt_story_inspect_${roomId}_${seq + 1}`, roomId, seq: seq + 1,
+            ts: Date.now(), actorId: player.id, type: "tick", payload: { propId: parsed.data.propId },
           }, expectedSeq === undefined ? {} : { expectedSeq });
           if (!result.ok) {
             const code = result.error?.code ?? "E_PRECONDITION";
@@ -1071,8 +1089,141 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
           }
         }
         const after = out.proposals.length ? await store.snapshot(roomId) : state;
+        const afterPlayer = after.entities[player.id];
         return maskNamesDeep({
-          ok: true, investigation: closedInvestigation(after.entities[player.id]!), facts: out.facts ?? [],
+          ok: true, investigation: closedInvestigation(afterPlayer ?? player, after), facts: out.facts ?? [],
+        }, unknownPlaceholders(after, deps.appearance));
+      } finally {
+        leave();
+      }
+    });
+  });
+
+  /**
+   * 显式“核对证据”：先做成员/步骤/地点/在场/证据可见性校验，再至多一次 Jev 调用。
+   * clientTurnId 兼作幂等键：同一请求重放直接返回当前权威进度，不重复判定/计费。
+   */
+  app.post("/api/v1/rooms/:roomId/story/verify", async (req, reply) => {
+    const { roomId } = req.params as { roomId: string };
+    if (!(await roomGate(roomId, reply))) return reply;
+    const parsed = VerifyBody.safeParse(req.body);
+    if (!parsed.success) return schemaError(zodMessage(parsed.error));
+    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+    if (!access || actionsPaused(reply)) return reply;
+    const arbiter = deps.arbiter;
+    if (!arbiter) return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "剧情服务暂不可用。" });
+    return safe(reply, async () => {
+      const leave = deps.roomActivity ? deps.roomActivity.tryAcquire(roomId) : () => {};
+      if (!leave) return reply.code(409).send({ ok: false, code: "E_TURN_BUSY", message: "房间正在处理另一个行动。" });
+      try {
+        const store = deps.store as Store & { load?: (roomId: string) => Promise<number> };
+        const expectedSeq = await store.load?.(roomId);
+        const state = await store.snapshot(roomId);
+        const player = state.entities[playerOf(state, access.userId) ?? ""];
+        if (!hasClosedStacks(player)) {
+          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
+        }
+        const causeId = `verify_${roomId}_${parsed.data.clientTurnId}`;
+        const replay = (await store.events(roomId, 0)).some((event) => event.causedBy === causeId);
+        if (replay) {
+          return maskNamesDeep({
+            ok: true, accepted: true, replay: true,
+            investigation: closedInvestigation(player, state),
+            facts: ["这次核对已经提交过，进度以存档为准。"],
+          }, unknownPlaceholders(state, deps.appearance));
+        }
+        if (!deps.storyJudge) {
+          return reply.code(503).send({
+            ok: false, code: "E_JEV_UNAVAILABLE", retryable: true,
+            message: "核对服务未配置，暂时无法判定；可以继续聊天。",
+          });
+        }
+        const out = await verifyClosedStacks(state, player, parsed.data, { judge: deps.storyJudge });
+        if (!out.ok) {
+          const status = out.code === "E_JEV_TIMEOUT" ? 504 : out.code === "E_JEV_UNAVAILABLE" ? 503 : 409;
+          return reply.code(status).send({
+            ok: false, code: out.code, retryable: out.retryable === true, message: out.message,
+          });
+        }
+        if (!out.accepted) {
+          return maskNamesDeep({
+            ok: true, accepted: false, investigation: closedInvestigation(player, state), facts: out.facts ?? [],
+          }, unknownPlaceholders(state, deps.appearance));
+        }
+        if (out.proposals?.length) {
+          const seq = expectedSeq ?? 0;
+          const result = await arbiter.apply(roomId, out.proposals, {
+            v: 1, id: causeId, roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
+            type: "tick", payload: { step: parsed.data.step, clientTurnId: parsed.data.clientTurnId },
+          }, expectedSeq === undefined ? {} : { expectedSeq });
+          if (!result.ok) {
+            const code = result.error?.code ?? "E_PRECONDITION";
+            return reply.code(code === "E_STORE_FAULT" ? 503 : 409).send({
+              ok: false, code, retryable: code !== "E_PRECONDITION",
+              message: "核对结果写入失败，进度未推进；请刷新后重试。",
+            });
+          }
+        }
+        const after = out.proposals?.length ? await store.snapshot(roomId) : state;
+        return maskNamesDeep({
+          ok: true, accepted: true,
+          investigation: closedInvestigation(after.entities[player.id] ?? player, after),
+          facts: out.facts ?? [],
+        }, unknownPlaceholders(after, deps.appearance));
+      } finally {
+        leave();
+      }
+    });
+  });
+
+  /** 四个结局的显式确认：服务端核对选项、地点和证据，不做子串猜测。 */
+  app.post("/api/v1/rooms/:roomId/story/ending", async (req, reply) => {
+    const { roomId } = req.params as { roomId: string };
+    if (!(await roomGate(roomId, reply))) return reply;
+    const parsed = EndingBody.safeParse(req.body);
+    if (!parsed.success) return schemaError(zodMessage(parsed.error));
+    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+    if (!access || actionsPaused(reply)) return reply;
+    const arbiter = deps.arbiter;
+    if (!arbiter) return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "剧情服务暂不可用。" });
+    return safe(reply, async () => {
+      const leave = deps.roomActivity ? deps.roomActivity.tryAcquire(roomId) : () => {};
+      if (!leave) return reply.code(409).send({ ok: false, code: "E_TURN_BUSY", message: "房间正在处理另一个行动。" });
+      try {
+        const store = deps.store as Store & { load?: (roomId: string) => Promise<number> };
+        const expectedSeq = await store.load?.(roomId);
+        const state = await store.snapshot(roomId);
+        const player = state.entities[playerOf(state, access.userId) ?? ""];
+        if (!hasClosedStacks(player)) {
+          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
+        }
+        const causeId = `ending_${roomId}_${parsed.data.clientTurnId}`;
+        const replay = (await store.events(roomId, 0)).some((event) => event.causedBy === causeId);
+        if (replay) {
+          const investigation = closedInvestigation(player, state);
+          return maskNamesDeep({ ok: true, replay: true, investigation }, unknownPlaceholders(state, deps.appearance));
+        }
+        const out = endingClosedStacks(state, player, parsed.data);
+        if (!out.ok) {
+          return reply.code(409).send({ ok: false, code: out.error?.code, message: out.error?.message });
+        }
+        const seq = expectedSeq ?? 0;
+        const result = await arbiter.apply(roomId, out.proposals, {
+          v: 1, id: causeId, roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
+          type: "tick", payload: { choice: parsed.data.choice, clientTurnId: parsed.data.clientTurnId },
+        }, expectedSeq === undefined ? {} : { expectedSeq });
+        if (!result.ok) {
+          const code = result.error?.code ?? "E_PRECONDITION";
+          return reply.code(code === "E_STORE_FAULT" ? 503 : 409).send({
+            ok: false, code, retryable: code !== "E_PRECONDITION",
+            message: "结局写入失败，进度未推进；请刷新后重试。",
+          });
+        }
+        const after = await store.snapshot(roomId);
+        const chosen = closedEndings.find(({ id }) => id === parsed.data.choice);
+        return maskNamesDeep({
+          ok: true, ending: chosen ? { id: chosen.id, label: chosen.label, reply: chosen.reply } : undefined,
+          investigation: closedInvestigation(after.entities[player.id] ?? player, after),
         }, unknownPlaceholders(after, deps.appearance));
       } finally {
         leave();

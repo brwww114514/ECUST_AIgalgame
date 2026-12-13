@@ -28,3 +28,8 @@
 
 - 修复 `2026-12-11.1` 回归：`storyPromptLines` 的【剧情·你知道但不能主动说】段补回固定约束“这些内容只影响你的反应；被问到时也不要确认或转述。若档案已经公开，只谈玩家能核验的那份档案。”，位于标题之后、条目之前；无 withheld 时不出现该段。
 - `CONVERSATION_PROMPT_VERSION` `2026-12-11.1` → `2026-12-11.2`。
+
+## 2026-12-12（《闭架》逐 NPC 剧情视图接入，不 bump）
+
+- `NpcAgent` 的 `story` 动态段改由 `content/story/closed-stacks/closed-stacks-knowledge.ts` 提供：只输出单个 NPC 合法知道的 premise/profile/known/suspects/unknown/withheld/witnessed，`secret` 永不注入，已解锁证词与已出示证据按原可见性恢复。
+- 静态协议段与 `storyPromptLines` 模板未改，`CONVERSATION_PROMPT_VERSION` 保持 `2026-12-11.2`；版本号只跟踪提示词前缀，不因内容数据随存档变化而 bump。

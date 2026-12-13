@@ -6,11 +6,13 @@ export const jsonHeaders = { "content-type": "application/json" };
 /** 游戏层拒绝：HTTP 200 + `{ok:false, code, message}`（见 docs/06 §4） */
 export class GameError extends Error {
   readonly code: string;
+  readonly retryable?: boolean;
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, retryable?: boolean) {
     super(message);
     this.name = "GameError";
     this.code = code;
+    this.retryable = retryable;
   }
 }
 

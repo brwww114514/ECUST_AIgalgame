@@ -150,8 +150,9 @@ async function playerStep(ctx: StepCtx): Promise<PlayerResult> {
     return { aborted: true };
   }
   // 行动点：与 v1 同源（`TurnActionPolicy`）。旧存档没有该属性 → 不扣也不拦。
-  const cost = deps.actionPolicy?.costPerTurn ?? 0;
-  const actionKey = deps.actionPolicy?.attrKey;
+  const actionPolicy = typeof deps.actionPolicy === "function" ? deps.actionPolicy(ctx.state) : deps.actionPolicy;
+  const cost = actionPolicy?.costPerTurn ?? 0;
+  const actionKey = actionPolicy?.attrKey;
   if (cost > 0 && actionKey && ctx.kindOf(utterance.speaker) === "plr") {
     const points = ctx.state.entities[utterance.speaker]?.attrs?.[actionKey];
     if (typeof points === "number") {

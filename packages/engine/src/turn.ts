@@ -89,8 +89,12 @@ export interface TurnDeps {
     authorNote?: string;
     entries: readonly string[];
   };
-  /** 行动点策略；不注入 = 不扣点、不拦截（测试/旧存档兼容） */
-  actionPolicy?: TurnActionPolicy;
+  /**
+   * 行动点策略；不注入 = 不扣点、不拦截（测试/旧存档兼容）。
+   * 传函数时按每次 run 的当前房间状态解析——剧本/房间能力可以关闭某个房间的行动点，
+   * 而不必改引擎或写死房间 id。
+   */
+  actionPolicy?: TurnActionPolicy | ((state: WorldState) => TurnActionPolicy | undefined);
 }
 
 export class DefaultTurn implements Turn {
@@ -223,7 +227,9 @@ export class DefaultTurn implements Turn {
 
     // 行动点：只对"实体已经有这个属性"的玩家生效（老存档缺属性不拦）；归零必须休息，
     // 休息入口是地图 tick（advance=true），由服务端按同一份策略回满。
-    const actionPolicy = this.deps.actionPolicy;
+    const actionPolicy = typeof this.deps.actionPolicy === "function"
+      ? this.deps.actionPolicy(state0)
+      : this.deps.actionPolicy;
     const actionKey = actionPolicy?.attrKey;
     const actionCost = actionPolicy?.costPerTurn ?? 0;
     const actionNow = actionKey ? state0.entities[req.actorId]?.attrs[actionKey] : undefined;

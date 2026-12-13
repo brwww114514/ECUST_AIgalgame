@@ -26,7 +26,7 @@ const Script = z.object({
     worldId: text, summary: text,
     rules: z.array(z.object({ id: text, text })),
     locs: z.array(named.extend({ exits: notes })).min(1),
-    npcs: z.array(named.extend({ role: text, traits: notes, goal: text, locId: text })),
+    npcs: z.array(named.extend({ role: text, traits: notes, goal: text, motive: text.optional(), locId: text })),
     facts: z.array(z.object({ id: text, text })),
     playtest: Playtest,
     sceneNotes: z.record(text),
@@ -87,14 +87,21 @@ const SceneView = z.object({ label: text, text });
  * 角色样板：性格/关系/语气/压力 + 直问与旁听的行为边界。
  * 只写可核验的行为描述，不写示范台词；directBefore/After 按“本人是否已正式交付证词”切换。
  */
+const PersonaStage = z.object({
+  id: text,
+  label: text,
+  when: z.object({ testimonyDelivered: z.boolean().optional(), evidenceShown: text.optional() }).strict().optional(),
+  direct: text,
+  bystander: text,
+}).strict();
 const Persona = z.object({
   traits: z.array(text).min(1),
   bond: text,
   tone: text,
   stress: text,
-  directBefore: text,
-  directAfter: text,
-  bystander: text,
+  /** 按可信输入排序：先命中的阶段生效（正式 > 部分 > 普通）。 */
+  stages: z.array(PersonaStage).min(1),
+  motives: z.object({ before: text, partial: text.optional(), after: text.optional() }).strict().optional(),
 }).strict();
 const Knowledge = z.object({
   npcId: text, identity: text, relationship: text,

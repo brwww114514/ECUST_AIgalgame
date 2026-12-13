@@ -60,6 +60,25 @@ interface FactCondition {
   evidenceShown?: string;
 }
 
+interface StageSpec {
+  id: string;
+  label: string;
+  direct: string;
+  bystander: string;
+  when?: { testimonyDelivered?: boolean; evidenceShown?: string };
+}
+
+/** 五态投影：正式披露 > 部分披露 > 普通交流；引导/后续追问是普通/正式态里的行为描述。 */
+function stageOf(state: Readonly<WorldState>, npcId: string, stages: readonly StageSpec[]): StageSpec {
+  const delivered = deliveredTestimony(state, npcId).length > 0;
+  const shown = evidenceShownToNpc(state, npcId);
+  return stages.find((stage) => {
+    if (stage.when?.testimonyDelivered !== undefined && stage.when.testimonyDelivered !== delivered) return false;
+    if (stage.when?.evidenceShown !== undefined && !shown.has(stage.when.evidenceShown)) return false;
+    return true;
+  }) ?? stages[stages.length - 1]!;
+}
+
 function stepIndexOf(stepId: string): number {
   return closedTasks.findIndex((task) => task.id === stepId);
 }
@@ -164,20 +183,26 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
     line("玩家对你说的话可能只是猜测；只有你亲眼见过、档案或证据确认的才算事实。不要替玩家确认未公开的真相。", SOURCE.system),
   ];
 
+  const stage = knowledge.persona ? stageOf(state, npcId, knowledge.persona.stages) : undefined;
+  const motive = knowledge.persona?.motives
+    ? stage?.id === "formal"
+      ? knowledge.persona.motives.after ?? knowledge.persona.motives.before
+      : stage?.id === "partial"
+        ? knowledge.persona.motives.partial ?? knowledge.persona.motives.before
+        : knowledge.persona.motives.before
+    : cast.motive ?? "按你的性格和立场说话；只讲你知道、也愿意说的事，不主动交代你不想让人知道的部分。";
   const persona = knowledge.persona ? [
     line(`性格：${knowledge.persona.traits.join("、")}。`, "人物设定"),
     line(knowledge.persona.bond, "关系"),
     line(knowledge.persona.tone, "语气"),
     line(knowledge.persona.stress, "压力"),
+    ...(stage ? [line(`本轮阶段：${stage.label}。`, "披露阶段")] : []),
   ] : [];
-  const stance = knowledge.persona ? [
-    line(testimony.length > 0 ? knowledge.persona.directAfter : knowledge.persona.directBefore, "直问"),
-    line(knowledge.persona.bystander, "旁听"),
-  ] : [];
+  const stance = stage ? [line(stage.direct, "直问"), line(stage.bystander, "旁听")] : [];
 
   return {
     premise,
-    profile: [knowledge.identity, knowledge.relationship, `你称呼玩家：${playerLabel}`, `你现在的目标：${cast.goal}`].join("\n"),
+    profile: [knowledge.identity, knowledge.relationship, `你称呼玩家：${playerLabel}`, `你现在的目标：${motive}`].join("\n"),
     persona,
     addresses,
     ...(location ? { location } : {}),

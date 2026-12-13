@@ -3,6 +3,10 @@
  * 不接生产、零真实请求；坏包/超时/不可用分开由替身断言。
  */
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   CANDIDATE_CALIBRATION, CANDIDATE_QUESTIONS, CANDIDATE_SUPPORT_QUESTION,
   buildCandidateRequest, decideCandidate, decodeCandidateAnswers, transitionCandidate,
@@ -10,6 +14,15 @@ import {
 } from "../../../content/story/closed-stacks/closed-stacks-t3-candidate.ts";
 import { T3_QUESTIONS } from "../../../content/story/closed-stacks/closed-stacks-t3.ts";
 import type { V4Answer, V4ContextInput } from "../../../content/story/closed-stacks/closed-stacks-t3-v4.ts";
+import type { StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
+import { JEV_ENDPOINT, OpenRouterDecisionsClient } from "./jev-client.ts";
+import { CANDIDATE_REPLAY_CASES } from "./closed-stacks-t3-candidate.replay.ts";
+
+type AssertAssignable<T, U extends T> = U;
+// 编译期保证：生产 StoryJudge 与真实客户端都能直接交给 decideCandidate；
+// 返回裸四键的替身不再满足 CandidateJudge。
+type _StoryJudgeIsCandidateJudge = AssertAssignable<CandidateJudge, StoryJudge>;
+type _ClientIsCandidateJudge = AssertAssignable<CandidateJudge, OpenRouterDecisionsClient>;
 
 const SPEAKER = "林晓";
 const TARGET = "陈默";
@@ -131,12 +144,36 @@ describe("候选丙转移语义", () => {
   });
 });
 
+const shaOf = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+/** 真实客户端 + 假 fetch：走 jev-client 的信封校验，只拦在传输层。 */
+function clientWith(fetchImpl: typeof fetch) {
+  const savedKey = process.env.OPENROUTER_API_KEY;
+  delete process.env.OPENROUTER_API_KEY; // 只用虚拟 key 文件，避免继承本机真实凭据
+  const dir = mkdtempSync(path.join(tmpdir(), "t3-candidate-key-"));
+  const keyFile = path.join(dir, "key");
+  writeFileSync(keyFile, "sk-offline-test\n");
+  return {
+    client: new OpenRouterDecisionsClient({ fetchImpl, keyFile }),
+    cleanup: () => {
+      rmSync(dir, { recursive: true, force: true });
+      if (savedKey === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = savedKey;
+    },
+  };
+}
+
+function responseOf(body: unknown, status = 200): Response {
+  return { ok: status >= 200 && status < 300, status, json: async () => body } as unknown as Response;
+}
+
 describe("候选丙单次 judge", () => {
-  type Raw = Record<string, unknown>;
   const valid = answers(hit(), miss(), Xa("none"), hit());
+  const envelope = { model: "typesafe/jev-1.14", answers: valid };
   const judgeOf = (raw: unknown, mode: "ok" | "schema" | "timeout" | "boom" = "ok") => {
     let calls = 0;
-    const judge: CandidateJudge = {
+    // 负例故意绕过静态信封约束，模拟上游坏包；正向替身必须返回 envelope。
+    const judge = {
       async decide() {
         calls += 1;
         if (mode === "schema") throw Object.assign(new Error("bad"), { kind: "schema" });
@@ -144,25 +181,154 @@ describe("候选丙单次 judge", () => {
         if (mode === "boom") throw new Error("down");
         return raw;
       },
-    };
+    } as CandidateJudge;
     return { judge, calls: () => calls };
   };
-  it("合法响应只调用一次并返回请求与答案", async () => {
-    const { judge, calls } = judgeOf(valid as unknown as Raw);
+  it("合法信封只调用一次并返回请求与答案", async () => {
+    const { judge, calls } = judgeOf(envelope);
     const out = await decideCandidate(judge, ctx());
     expect(out.ok).toBe(true);
     expect(calls()).toBe(1);
-    if (out.ok) expect(JSON.stringify(out.request.state)).toContain(SPEAKER);
+    if (out.ok) {
+      expect(out.answers).toEqual(valid);
+      expect(JSON.stringify(out.request.state)).toContain(SPEAKER);
+    }
+  });
+  it("裸四键/缺 answers/空 answers/非对象明确拒绝，且不重试", async () => {
+    const raws = [
+      valid,
+      { model: "typesafe/jev-1.14" },
+      { model: "typesafe/jev-1.14", answers: {} },
+      { model: "typesafe/jev-1.14", answers: [{ A: valid.A }] },
+      { model: "typesafe/jev-1.14", answers: { A: valid.A } },
+      null,
+    ];
+    for (const raw of raws) {
+      const { judge, calls } = judgeOf(raw);
+      expect(await decideCandidate(judge, ctx())).toEqual({ ok: false, code: "invalid_response" });
+      expect(calls()).toBe(1);
+    }
   });
   it("schema/坏包归 invalid_response，超时归 timeout，传输异常归 unavailable", async () => {
     expect((await decideCandidate(judgeOf({}, "schema").judge, ctx())).ok).toBe(false);
-    expect(await decideCandidate(judgeOf({ A: 1 }, "ok").judge, ctx())).toEqual({ ok: false, code: "invalid_response" });
     expect(await decideCandidate(judgeOf(null, "timeout").judge, ctx())).toEqual({ ok: false, code: "timeout" });
     expect(await decideCandidate(judgeOf(null, "boom").judge, ctx())).toEqual({ ok: false, code: "unavailable" });
   });
   it("decode 失败不重试", async () => {
-    const { judge, calls } = judgeOf({ A: valid.A });
+    const { judge, calls } = judgeOf({ answers: { A: valid.A } });
     expect(await decideCandidate(judge, ctx())).toEqual({ ok: false, code: "invalid_response" });
     expect(calls()).toBe(1);
+  });
+});
+
+describe("候选丙真实客户端路径（OpenRouterDecisionsClient + fetch 替身）", () => {
+  const valid = answers(hit(), miss(), Xa("none"), hit());
+  it("成功信封解码 raw.answers 且只调用一次", async () => {
+    let fetches = 0;
+    const { client, cleanup } = clientWith(async (url, init) => {
+      fetches += 1;
+      expect(String(url)).toBe(JEV_ENDPOINT);
+      expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer sk-offline-test");
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      expect(Object.keys(body).sort()).toEqual(["model", "questions", "state"]);
+      expect(body.model).toBe("typesafe/jev-1.14");
+      return responseOf({ model: "typesafe/jev-1.14-20261014", answers: valid, usage: { cost: 0.0001 } });
+    });
+    try {
+      const out = await decideCandidate(client, ctx());
+      expect(out.ok).toBe(true);
+      expect(fetches).toBe(1);
+      if (out.ok) expect(out.answers).toEqual(valid);
+    } finally {
+      cleanup();
+    }
+  });
+  it("缺 answers/空 answers/裸四键/多键均 invalid_response，不重试", async () => {
+    const bodies = [
+      { model: "typesafe/jev-1.14" },
+      { model: "typesafe/jev-1.14", answers: {} },
+      { model: "typesafe/jev-1.14", answers: { ...valid, Y: valid.A } },
+    ];
+    for (const body of bodies) {
+      let fetches = 0;
+      const { client, cleanup } = clientWith(async () => {
+        fetches += 1;
+        return responseOf(body);
+      });
+      try {
+        expect(await decideCandidate(client, ctx())).toEqual({ ok: false, code: "invalid_response" });
+        expect(fetches).toBe(1);
+      } finally {
+        cleanup();
+      }
+    }
+  });
+  it("503 归 unavailable，abort 归 timeout", async () => {
+    const notAvailable = clientWith(async () => responseOf({ error: "down" }, 503));
+    try {
+      expect(await decideCandidate(notAvailable.client, ctx())).toEqual({ ok: false, code: "unavailable" });
+    } finally {
+      notAvailable.cleanup();
+    }
+    const timeout = clientWith(async () => {
+      throw Object.assign(new Error("aborted"), { name: "AbortError" });
+    });
+    try {
+      expect(await decideCandidate(timeout.client, ctx())).toEqual({ ok: false, code: "timeout" });
+    } finally {
+      timeout.cleanup();
+    }
+  });
+  it("非 JSON / schema 坏包归 invalid_response，TimeoutError 归 timeout", async () => {
+    const badJson = clientWith(async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError("bad json"); } }) as unknown as Response);
+    try {
+      expect(await decideCandidate(badJson.client, ctx())).toEqual({ ok: false, code: "invalid_response" });
+    } finally {
+      badJson.cleanup();
+    }
+    const badShape = clientWith(async () => responseOf({ answers: valid }));
+    try {
+      expect(await decideCandidate(badShape.client, ctx())).toEqual({ ok: false, code: "invalid_response" });
+    } finally {
+      badShape.cleanup();
+    }
+    const timeout = clientWith(async () => {
+      throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+    });
+    try {
+      expect(await decideCandidate(timeout.client, ctx())).toEqual({ ok: false, code: "timeout" });
+    } finally {
+      timeout.cleanup();
+    }
+  });
+  it("旧 25 例经真实客户端路径回放：请求哈希/答案/结果/增量一致", async () => {
+    for (const c of CANDIDATE_REPLAY_CASES) {
+      const request = buildCandidateRequest(c.input as V4ContextInput);
+      expect(shaOf(request.state)).toBe(c.stateSha);
+      expect(shaOf(request.questions)).toBe(c.questionsSha);
+      let fetches = 0;
+      const { client, cleanup } = clientWith(async () => {
+        fetches += 1;
+        return responseOf({ model: "typesafe/jev-1.14-20261014", answers: c.answers });
+      });
+      try {
+        const out = await decideCandidate(client, c.input as V4ContextInput);
+        expect(out.ok).toBe(true);
+        if (!out.ok) throw new Error(`${c.id}: ${out.code}`);
+        expect(fetches).toBe(1);
+        const expected = Object.fromEntries(
+          Object.entries(c.answers).map(([key, value]) => {
+            const v = value as { choice: string; probabilities: Record<string, number> };
+            return [key, { choice: v.choice, probabilities: v.probabilities }];
+          }),
+        );
+        expect(out.answers).toEqual(expected);
+        const tr = transitionCandidate(c.prior, out.answers);
+        expect(tr.result).toBe(c.result);
+        expect([...tr.added].sort()).toEqual(c.added);
+      } finally {
+        cleanup();
+      }
+    }
   });
 });

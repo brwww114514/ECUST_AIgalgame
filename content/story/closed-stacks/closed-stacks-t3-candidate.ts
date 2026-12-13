@@ -158,7 +158,14 @@ export function transitionCandidate(prior: CandidatePrior, answers: CandidateAns
   };
 }
 
-export type CandidateJudge = { decide(state: unknown, questions: unknown): Promise<unknown> };
+/**
+ * 与 `StoryJudge` / `JevClient.decide` 同形的调用面：两个入参、返回 `{ answers }`
+ * 信封。真实客户端还会带 `model` / `usage`，结构上可赋给这里；测试替身若只返回
+ * 裸四键会直接编译失败，避免再把“答案对象”误当成整个响应。
+ */
+export interface CandidateJudge {
+  decide(state: Record<string, unknown>, questions: Record<string, unknown>): Promise<{ answers: Record<string, unknown> }>;
+}
 
 export type CandidateDecision =
   | { ok: true; request: CandidateRequest; answers: CandidateAnswers }
@@ -167,18 +174,32 @@ export type CandidateDecision =
 /**
  * 单次 judge：不重试；坏包/schema 与传输超时、不可用分开。
  * 客户端错误按 kind 映射（与 t3 的约定一致）。
+ *
+ * 真实传输（OpenRouterDecisionsClient / StoryJudge.decide）返回的是
+ * `{answers, model?, usage?}` 信封，而不是裸四键；这里只解码 `raw.answers`。
+ * 缺失 answers、空对象、裸四键、非对象一律 invalid_response，避免把
+ * 传输层结构直接当答案、也避免吞掉上游把信封写错的情况。
  */
 export async function decideCandidate(judge: CandidateJudge, input: V4ContextInput): Promise<CandidateDecision> {
   const request = buildCandidateRequest(input);
   let raw: unknown;
   try {
-    raw = await judge.decide(request.state, request.questions);
+    // V4Context 是 interface，不带字符串索引签名；这里只做一次显式上抛，
+    // 调用面仍与 StoryJudge 的 Record 入参保持一致。
+    raw = await judge.decide(
+      request.state as unknown as Record<string, unknown>,
+      request.questions as unknown as Record<string, unknown>,
+    );
   } catch (error) {
     const kind = typeof (error as { kind?: unknown })?.kind === "string" ? String((error as { kind: string }).kind) : "";
     const code = kind === "timeout" ? "timeout" : kind === "schema" ? "invalid_response" : "unavailable";
     return { ok: false, code };
   }
-  const decoded = decodeCandidateAnswers(raw);
+  const answersRaw = isRecord(raw) ? raw.answers : undefined;
+  if (!isRecord(answersRaw) || Object.keys(answersRaw).length === 0) {
+    return { ok: false, code: "invalid_response" };
+  }
+  const decoded = decodeCandidateAnswers(answersRaw);
   if (!decoded.ok) return { ok: false, code: "invalid_response" };
   return { ok: true, request, answers: decoded.answers };
 }

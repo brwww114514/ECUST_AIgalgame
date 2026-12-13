@@ -15,7 +15,7 @@ import {
   decodeVerifyReceiptV2, T3_STEP, T3_TARGET_ID, type T3Receipt, type T3VerifyFeedback, type T3VerifyResult,
 } from "./story-verify-receipt-v2.ts";
 import { validateT3ReceiptBatch } from "./story-verify-receipt-v2-batch.ts";
-import { readT3Points, T3_POINTS_ATTR, type T3Points } from "./story-t3-points.ts";
+import { t3PriorBefore } from "./story-t3-prior.ts";
 
 export type VerifyReceiptLookup =
   | { kind: "none" }
@@ -57,18 +57,6 @@ function hasV2ReceiptForPlayer(events: readonly Envelope[], playerId: string): b
     const payload = payloadOf(event);
     return typeof payload?.to === "string" && decodeVerifyReceiptV2(payload.to).ok;
   });
-}
-
-/** 只按该批次之前的 applied 事件重建前序 points；没有点事件即旧档空。 */
-function priorPointsBefore(events: readonly Envelope[], playerId: string, firstSeq: number): T3Points | undefined {
-  let raw: unknown;
-  for (const event of events) {
-    if (event.seq >= firstSeq || event.type !== "attr.changed") continue;
-    const payload = payloadOf(event);
-    if (payload?.key === T3_POINTS_ATTR && payload.entityId === playerId) raw = payload.to;
-  }
-  const read = readT3Points(raw);
-  return read.ok ? read.points : undefined;
 }
 
 function nextStepOf(step: string): string | undefined {
@@ -295,11 +283,9 @@ function inspectDetailed(
     if (expectation.step !== T3_STEP || expectation.target !== T3_TARGET_ID) {
       return { kind: "conflict", message: "v2 回执不属于剧本指定的 t3/陈默，不能重放。" };
     }
-    const priorPoints = priorPointsBefore(events, expectation.playerId, firstSeq);
-    if (priorPoints === undefined) {
-      return { kind: "conflict", message: "核对批次前序 t3 进度损坏，不能重放。" };
-    }
-    const message = validateT3ReceiptBatch(others, expectation, receipt, priorPoints);
+    const prior = t3PriorBefore(events, expectation.roomId, expectation.playerId, firstSeq);
+    if (!prior.ok) return { kind: "conflict", message: prior.message };
+    const message = validateT3ReceiptBatch(others, expectation, receipt, prior.state);
     if (message) return { kind: "conflict", message };
     return { kind: "v2", accepted: receipt.r === "complete", result: receipt.r, feedback: receipt.fb };
   }

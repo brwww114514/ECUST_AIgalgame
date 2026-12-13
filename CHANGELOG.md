@@ -5,8 +5,9 @@
 - 新增私有玩家属性 `story_t3_points`（plr string secret hidden 默认空，`writableBy:"story.verify"`）：只表示本人 t3 已取得单点（空/A/B），不代表证据已展示、NPC 记忆或当前话题；真实读值仅允许缺省/空/A/B，其他 `E_PRECONDITION`，不能兜底；旧档缺值按空。与回执同口径在所有玩家可读出口剥离。
 - 新增 t3 专用回执 v2：键/作用域/指纹完全沿用 v1 派生与命名空间，另设 payload 版本；严格判别联合、≤512、step=t3、目标为剧本指定陈默、结果 complete/partial/unchanged/clarify/conflict，反馈码只能由结果与 partial 本轮新增单点派生，拒绝自由文本/概率/raw/证词/原话/无关字段。v1 读写固定不变，只给新 t3 构造器写 v2，单写不双写。
 - t3 原子批次基础：partial 只能本人空→A/B 恰一次且与反馈一致；complete 由 A+B 当轮或跨轮合齐，非空时清空恰一次、原空不写点，复用原 `proposeAccepted` 业务提案，末条回执；unchanged/clarify/conflict 只写回执保留原点；历史重放按批次当时 `from` 与批次前序 EventLog 重建的 points 判断，漏清/错清/重复/夹带拒绝，不拿现在最新 points 否定旧 partial。
+- C1-R1 修正 complete 证据重放：按 firstSeq 前真实 EventLog 重建本人/陈默的 step、points 与 `story_evidence`/`story_known_evidence`/`story_testimony`，用剧本 `task.yield`/`requires`/`testimony.id` 和真实 `mergeIds` 计算合并结果；原值有变化必须恰一条符合 owner/key/真实 from/精确 to 的 `attr.changed`，原值已足且不变必须零条。缺历史、漏旧 ID、重复、错人、伪造 from、无变化多写、夹带其他 ID、后续补写都不能救旧批次，一律 conflict。
 - 旧 `/story/verify` 窄接口只要本人已有 t3 v2 回执就安全 409（不论 clientTurnId），不把 v2 partial 当 rejected/accepted；C1 路由还不消费 v2，C3 再接完整结果接口。回滚注意：新档含新键时需恢复匹配的数据/代码版本，不声称旧二进制能安全处理新请求。`CONTRACT_VERSION 4.0.0`、13 op、Jev 调用时机、审核、SSE、玩法与时钟不变。
-- 验证：真实 createApp/FileStore/Arbiter 的 t3 points/v2 批次、A/B/AB、重复/冲突保留、重启/覆盖历史重放、改原文/目标/步骤、损坏值、异常批次、失败回滚与 v1/v2 同房隔离；定向、全量单 worker、typecheck、contract、G0 strict、diff --check。
+- 验证：真实 createApp/FileStore/Arbiter 的 t3 points/v2 批次、A/B/AB、重复/冲突保留、重启/覆盖历史重放、改原文/目标/步骤、损坏值、异常批次、失败回滚与 v1/v2 同房隔离；C1-R1 另覆盖删三类证据之一/全部、三类之一/全部已存在、旧值保留、重启/后续变化、漏旧/夹带/伪造 from/错人/重复以及后续补写不能救旧批次。定向、全量单 worker、typecheck、contract、G0 strict、diff --check。
 
 ## 未发布 — 闭架 G3.2a（显式核对回执与重放）
 

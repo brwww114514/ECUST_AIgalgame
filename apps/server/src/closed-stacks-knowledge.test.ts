@@ -147,7 +147,9 @@ it("陈默五种行为投影：普通/引导/部分/当轮正式/已交付后追
 
     // 4) 当轮正式：作用域许可（当前任务 t3 + 本人 + 对应证词 + 本轮直问目标）才成立，
     //    许可事实来自剧本真源，独立于已交付权威段；不能冒充已交付。
-    const formal = view(atT3, permit());
+    const formalBase = view(atT3, permit());
+    expect(label(formalBase)).toContain("引导"); // 默认视图始终是无许可投影
+    const formal = formalBase.permitCandidate!;
     expect(label(formal)).toContain("当轮正式披露");
     expect(stance(formal)).toContain("明确许可");
     expect(stance(formal)).toContain("未指名的佐证");
@@ -161,12 +163,12 @@ it("陈默五种行为投影：普通/引导/部分/当轮正式/已交付后追
     expect(JSON.stringify(formal.permit!.allowed)).toContain("17:50 已经回宿舍");
     expect(JSON.stringify(formal.permit!.allowed)).not.toContain("室友能证明");
 
-    // 作用域校验：开局/错误任务/错误人/错误证词/旁听都拿不到许可。
-    expect(view(undefined, permit()).permit).toBeUndefined();
+    // 作用域校验：开局/错误任务/错误人/错误证词/旁听都拿不到许可候选。
+    expect(view(undefined, permit()).permitCandidate).toBeUndefined();
     expect(label(view(undefined, permit()))).toContain("普通交流");
-    expect(view(atT3, permit({ taskId: "t1" })).permit).toBeUndefined();
-    expect(view(atT3, permit({ testimonyId: "ts_lin_keys" })).permit).toBeUndefined();
-    expect(view(atT3, permit({ directTargetId: "npc_closed_jin" })).permit).toBeUndefined();
+    expect(view(atT3, permit({ taskId: "t1" })).permitCandidate).toBeUndefined();
+    expect(view(atT3, permit({ testimonyId: "ts_lin_keys" })).permitCandidate).toBeUndefined();
+    expect(view(atT3, permit({ directTargetId: "npc_closed_jin" })).permitCandidate).toBeUndefined();
     // followup 必须精确匹配本人对应证词，不能因为“有任意证词”就进入。
     const foreignTestimony = view((state) => {
       state.entities["npc_closed_ma"]!.attrs["story_testimony"] = "ts_lin_second_key";
@@ -177,7 +179,7 @@ it("陈默五种行为投影：普通/引导/部分/当轮正式/已交付后追
       (() => { const state = structuredClone(base); atT3(state); return state; })(),
       "npc_closed_lin", permit({ directTargetId: "npc_closed_lin" }),
     )!;
-    expect(wrongNpc.permit).toBeUndefined();
+    expect(wrongNpc.permitCandidate).toBeUndefined();
     // 即使与开局任务完全匹配，未启用披露预演的人物也不可获得许可。
     const lin = closedStacksKnowledgeWithPreview(base, "npc_closed_lin",
       permit({ taskId: "t1", testimonyId: "ts_lin_keys", directTargetId: "npc_closed_lin" }))!;
@@ -204,12 +206,12 @@ it("陈默五种行为投影：普通/引导/部分/当轮正式/已交付后追
       state.entities["npc_closed_ma"]!.attrs["story_testimony"] = "ts_ma_card";
     }, permit());
     expect(label(deliveredAndPreview)).toContain("已交付后追问");
-    expect(deliveredAndPreview.permit).toBeUndefined();
+    expect(deliveredAndPreview.permitCandidate).toBeUndefined();
     const previewAndEvidence = view((state) => {
       atT3(state);
       state.entities["npc_closed_ma"]!.attrs["story_known_evidence"] = "ev_card_record";
     }, permit());
-    expect(label(previewAndEvidence)).toContain("当轮正式披露");
+    expect(label(previewAndEvidence.permitCandidate!)).toContain("当轮正式披露");
 
     // 其他人的证词不越权到陈默：林静的证词不会让陈默进入“已交付”或拿到她的内容。
     const linTestimony = view((state) => {
@@ -272,7 +274,7 @@ it("五种投影的完整 messages 段落对照：许可段独立、权威段不
     formalState.entities[player.id]!.attrs["story_step"] = "t3";
     const formalStory = closedStacksKnowledgeWithPreview(formalState, "npc_closed_ma", {
       formalPermit: { taskId: "t3", testimonyId: "ts_ma_card", directTargetId: "npc_closed_ma" },
-    })!;
+    })!.permitCandidate!;
     const formalMsgs = build(formalState, formalStory);
     const formalSystems = formalMsgs.filter((m) => m.role === "system").map((m) => m.content).join("\n");
     expect(formalSystems).toContain("【剧情·本轮许可（脚本真源）】");
@@ -290,6 +292,116 @@ it("五种投影的完整 messages 段落对照：许可段独立、权威段不
         expect(doneSystems).toContain("正式说明");
     expect(doneSystems).toContain("本人陈述");
     expect(doneSystems).not.toContain("本轮许可");
+  } finally {
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+it("P1 预演候选只在真实直问且计划允许时生效，其余回退完整无许可投影", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-knowledge-candidate-"));
+  const { app, deps } = await setup(dataDir);
+  try {
+    const opening = await app.inject({
+      method: "POST", url: "/api/v1/rooms", headers,
+      payload: { mode: "solo", scenarioId: closedStacks.scenarioId },
+    });
+    const { roomId } = opening.json<{ roomId: string }>();
+    const base = await deps.store.snapshot(roomId);
+    const player = Object.values(base.entities).find((e) => e.kind === "plr")!;
+    const modes = await loadModes("content/v2/utterance-modes.json");
+    const policy = await loadConversationPolicy("content/v2/conversation-policy.json");
+    const present = Object.values(base.entities).map((e) => ({ id: e.id, name: e.name, kind: e.kind }));
+    const guard = { taskId: "t3", testimonyId: "ts_ma_card", directTargetId: "npc_closed_ma" };
+    const atT3 = structuredClone(base);
+    atT3.entities[player.id]!.attrs["story_step"] = "t3";
+    const story = closedStacksKnowledgeWithPreview(atT3, "npc_closed_ma", { formalPermit: guard })!;
+    const delivery = (over: Record<string, unknown> = {}) => ({
+      to: "npc_closed_ma", speaker: player.id, utteranceId: "u1", mode: "addressed",
+      target: "npc_closed_ma", channels: ["content"], content: "你进侧门是去做什么？", ...over,
+    });
+    const build = (argsOver: Record<string, unknown> = {}) => buildNpcMessages({
+      npcId: "npc_closed_ma", npcName: "陈默", state: atT3,
+      deliveries: [], sceneText: "", memoryText: "", streak: 0, playerPresent: true,
+      hardCapReached: false, listening: false, present, story, ...argsOver,
+    } as never, modes, policy);
+    const system = (messages: { role: string; content: string }[]) =>
+      messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
+    const expectNoPermit = (text: string) => {
+      expect(text).not.toContain("本轮许可");
+      expect(text).not.toContain("我借你的卡进了侧门");
+    };
+
+    // 缺省/无投递：完整无许可投影（引导态），不出现许可原文。
+    const empty = system(build({ deliveries: [] }));
+    expect(empty).toContain("本轮阶段：引导");
+    expectNoPermit(empty);
+
+    // 真实直问本人且可发言：许可候选生效。
+    const direct = system(build({ deliveries: [delivery()] }));
+    expect(direct).toContain("本轮阶段：当轮正式披露");
+    expect(direct).toContain("【剧情·本轮许可（脚本真源）】");
+    expect(direct).toContain("我借你的卡进了侧门");
+
+    // 广播：不算直问。
+    const broadcast = system(build({ deliveries: [delivery({ mode: "broadcast", target: undefined })] }));
+    expect(broadcast).toContain("本轮阶段：引导");
+    expectNoPermit(broadcast);
+
+    // 问老赵、陈默旁听：不能凭“听见了”拿到许可。
+    const bystander = system(build({ deliveries: [delivery({ target: "npc_closed_jin" })] }));
+    expect(bystander).toContain("本轮阶段：引导");
+    expectNoPermit(bystander);
+
+    // 两个说话人同时直问：多义，回退。
+    const ambiguous = system(build({ deliveries: [delivery(), delivery({ speaker: "npc_closed_lin", utteranceId: "u2" })] }));
+    expect(ambiguous).toContain("本轮阶段：引导");
+    expectNoPermit(ambiguous);
+
+    // 插话/禁言、达上限、自动：都不允许说话或没有玩家直问。
+    const muted = system(build({ deliveries: [delivery()], listening: true }));
+    expectNoPermit(muted);
+    const capped = system(build({ deliveries: [delivery()], hardCapReached: true }));
+    expectNoPermit(capped);
+    const auto = system(build({ deliveries: [], playerPresent: false }));
+    expectNoPermit(auto);
+
+    // 私聊/悄悄话不是公开直问：回退。
+    const whisper = system(build({ deliveries: [delivery({ mode: "whisper" })] }));
+    expect(whisper).toContain("本轮阶段：引导");
+    expectNoPermit(whisper);
+
+    // 已交付后追问：候选校验不过，回退为 followup 权威态，且不出现许可段。
+    const done = structuredClone(atT3);
+    done.entities["npc_closed_ma"]!.attrs["story_testimony"] = "ts_ma_card";
+    const doneStory = closedStacksKnowledgeWithPreview(done, "npc_closed_ma", { formalPermit: guard })!;
+    const doneMessages = buildNpcMessages({
+      npcId: "npc_closed_ma", npcName: "陈默", state: done, deliveries: [delivery()],
+      sceneText: "", memoryText: "", streak: 0, playerPresent: true, hardCapReached: false,
+      listening: false, present, story: doneStory,
+    } as never, modes, policy);
+    const doneText = system(doneMessages);
+    expect(doneText).toContain("本轮阶段：已交付后追问");
+    expect(doneText).toContain("正式说明");
+
+    // 五态默认投影仍完整：普通/引导/部分/追问各自出现阶段行，正式只走候选。
+    const normal = structuredClone(base);
+    const normalText = system(buildNpcMessages({
+      npcId: "npc_closed_ma", npcName: "陈默", state: normal, deliveries: [delivery()],
+      sceneText: "", memoryText: "", streak: 0, playerPresent: true, hardCapReached: false,
+      listening: false, present, story: closedStacksKnowledge(normal, "npc_closed_ma"),
+    } as never, modes, policy));
+    expect(normalText).toContain("本轮阶段：普通交流");
+    expectNoPermit(normalText);
+    const partial = structuredClone(base);
+    partial.entities["npc_closed_ma"]!.attrs["story_known_evidence"] = "ev_card_record";
+    const partialText = system(buildNpcMessages({
+      npcId: "npc_closed_ma", npcName: "陈默", state: partial, deliveries: [delivery()],
+      sceneText: "", memoryText: "", streak: 0, playerPresent: true, hardCapReached: false,
+      listening: false, present, story: closedStacksKnowledge(partial, "npc_closed_ma"),
+    } as never, modes, policy));
+    expect(partialText).toContain("本轮阶段：部分披露");
+    expectNoPermit(partialText);
   } finally {
     await app.close();
     await rm(dataDir, { recursive: true, force: true });

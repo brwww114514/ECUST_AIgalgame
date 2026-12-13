@@ -42,6 +42,8 @@ export interface ClosedStoryView {
   authoritative: ClosedStoryLine[];
   /** 本轮许可（仅纯函数预演输入可产生）：必说/可说事实，独立于已交付权威段。 */
   permit?: { required: ClosedStoryLine[]; allowed: ClosedStoryLine[] };
+  /** 预演候选：带许可的完整视图；引擎只在同次直问且计划允许时整体换用。 */
+  permitCandidate?: ClosedStoryView;
   /** 旧档 seed/已核对证词的结构化过滤规则；按来源整条过滤，不屏蔽独立记忆。 */
   memorySuppress: ClosedMemorySuppression;
 }
@@ -322,18 +324,26 @@ function buildKnowledge(
   };
 }
 
-/** 生产入口：story 依赖的第三个参数是关键词上下文，这里不使用；预演入口见 closedStacksKnowledgeWithPreview。 */
+/** 生产入口：story 依赖的第三个参数是关键词上下文，这里不使用；预演候选只在 WithPreview 里附加。 */
 export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string, _contextText?: string): ClosedStoryView | undefined {
   return buildKnowledge(state, npcId);
 }
 
-/** 纯函数预演入口（仅测试传 preview；没有任何路由或玩家输入能走到这里）。 */
+/**
+ * 纯函数预演入口（仅测试传 preview；没有任何路由或玩家输入能走到这里）。
+ * 默认视图始终是不带许可的完整投影；许可版本只作为 permitCandidate 附加，
+ * 由引擎在“同次真实直问本人且计划允许”时整体换用。
+ */
 export function closedStacksKnowledgeWithPreview(
   state: Readonly<WorldState>,
   npcId: string,
   preview: FormalPermitPreview,
 ): ClosedStoryView | undefined {
-  return buildKnowledge(state, npcId, preview);
+  const base = buildKnowledge(state, npcId);
+  if (!base) return undefined;
+  const candidate = buildKnowledge(state, npcId, preview);
+  if (!candidate?.permit) return base;
+  return { ...base, permitCandidate: candidate };
 }
 
 /** 只用于测试/诊断：确认模型输入里不含其他角色的 secret 或未来步骤。 */

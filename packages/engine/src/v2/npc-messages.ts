@@ -10,7 +10,8 @@ import { CONVERSATION_PROMPT_VERSION } from "../../../shared/src/index.ts";
 import type { ActorId, ConversationPolicy, LlmMessage, UtteranceModeDef } from "../../../shared/src/index.ts";
 import { mentalFraming } from "./scene.ts";
 import {
-  KIND_LABEL, PLAYER_LABEL, formatDelivery, memorySuppressed, storyPromptLines, storyRow, type NpcPromptArgs,
+  KIND_LABEL, PLAYER_LABEL, formatDelivery, memorySuppressed, storyPromptLines, storyRow,
+  type NpcPromptArgs, type NpcStoryView,
 } from "./npc-view.ts";
 
 /** 程序定好的本轮回复边界：默认对象、默认说话方式、能不能说话。 */
@@ -95,6 +96,39 @@ function protocolRules(args: NpcPromptArgs, modes: Map<string, UtteranceModeDef>
   ].join("\n");
 }
 
+/**
+ * 预演候选的门禁（引擎侧，通用规则，不认识任何剧本 id）：
+ * 同次真实投递里玩家唯一直接点名本人、可发言、公开直问、没有别的说话人同时点本人。
+ */
+function permitGate(
+  args: NpcPromptArgs,
+  plan: ReplyPlan,
+  modes: Map<string, UtteranceModeDef>,
+): boolean {
+  if (!plan.speakAllowed || plan.privateBoundary || !plan.defaultTarget) return false;
+  if (!args.playerPresent || args.listening || args.hardCapReached) return false;
+  const player = args.present?.find((p) => p.kind === "plr")?.id;
+  if (!player || plan.defaultTarget !== player) return false;
+  const direct = args.deliveries.filter((d) => d.to === args.npcId && d.speaker === player && d.target === args.npcId);
+  if (direct.length !== 1) return false;
+  const mode = modes.get(direct[0]!.mode);
+  if (!mode || mode.visibility === "private" || mode.visibility === "secret") return false;
+  // 别的说话人也直接点本人：多义，回退（不替玩家选一个许可对象）。
+  if (args.deliveries.some((d) => d.to === args.npcId && d.speaker !== player && d.target === args.npcId)) return false;
+  return true;
+}
+
+/** 默认完整无许可视图；只有门禁通过时才整体换用候选，不只是隐藏许可段。 */
+function effectiveStory(
+  args: NpcPromptArgs,
+  plan: ReplyPlan,
+  modes: Map<string, UtteranceModeDef>,
+): NpcStoryView | undefined {
+  const candidate = args.story?.permitCandidate;
+  if (!candidate) return args.story;
+  return permitGate(args, plan, modes) ? candidate : args.story;
+}
+
 /** 动态可信信息：只放引擎/剧本投影出来的事实与边界，不放任何玩家或模型说过的话。 */
 function trustedContext(
   args: NpcPromptArgs,
@@ -102,19 +136,20 @@ function trustedContext(
   policy: ConversationPolicy,
   plan: ReplyPlan,
 ): string {
-  const alias = (id: string, fallback: string) => args.story?.addresses?.[id] ?? fallback;
+  const story = effectiveStory(args, plan, modes);
+  const alias = (id: string, fallback: string) => story?.addresses?.[id] ?? fallback;
   const presentLine = args.present?.length
     ? args.present.map((p) => {
         const label = alias(p.id, p.kind === "plr" || p.id.startsWith("plr_") ? PLAYER_LABEL : p.name);
         // 剧情视角不暴露底层 ActorId；普通房间保持原格式，避免破坏既有提示词。
-        return args.story
+        return story
           ? `- ${label}（${p.kind === "plr" ? "玩家" : (KIND_LABEL[p.kind] ?? p.kind)}）`
           : p.kind === "plr" ? `- ${p.id}（玩家）` : `- ${p.id}（${p.name}，${KIND_LABEL[p.kind] ?? p.kind}）`;
       }).join("\n")
     : "- （看不到别人）";
-  const locText = args.story
-    ? args.story.location
-      ? `【当前地点】${args.story.location.label}`
+  const locText = story
+    ? story.location
+      ? `【当前地点】${story.location.label}`
       : "【当前地点】未知"
     : args.loc?.locName
       ? `【当前地点】${args.loc.locName}${args.loc.locId ? `（${args.loc.locId}）` : ""}`
@@ -122,19 +157,19 @@ function trustedContext(
   // 旁听和直问有不同任务，模型只读本轮生效的那一项。
   const audience = plan.defaultTarget ? "direct" : "bystander";
   const lines: string[] = [
-    ...(args.story ? storyPromptLines({
-      ...args.story,
-      stance: args.story.stance?.filter((row) => !row.audience || row.audience === audience),
+    ...(story ? storyPromptLines({
+      ...story,
+      stance: story.stance?.filter((row) => !row.audience || row.audience === audience),
     }) : []),
-    args.story ? `【你】${args.npcName}` : `【你】${args.npcId}（${args.npcName}）`,
+    story ? `【你】${args.npcName}` : `【你】${args.npcId}（${args.npcName}）`,
     `【在场者】\n${presentLine}`,
     locText,
   ];
-  if (args.story?.authoritative?.length) {
+  if (story?.authoritative?.length) {
     lines.push(
       "【已发生·已确认优先】",
       "以下内容来自已经提交的核对/对话，并已对玩家交付。它们只表示已确认事实优先，不表示每条核对都晚于全部历史；若与旧回避、猜测或旧对话冲突，以本段为准。",
-      ...args.story.authoritative.map(storyRow),
+      ...story.authoritative.map(storyRow),
     );
   }
   if (args.world?.entries?.length) {

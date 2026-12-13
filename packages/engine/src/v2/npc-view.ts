@@ -74,6 +74,11 @@ export interface NpcStoryView {
   stance?: readonly StoryLine[];
   /** 本轮许可（仅剧本视角、仅纯函数预演输入可产生）：必说/可说事实，独立于已交付权威段。 */
   permit?: { required: readonly StoryLine[]; allowed: readonly StoryLine[] };
+  /**
+   * 预演候选：带许可的完整视图（含阶段/动机/行为边界/许可段）。
+   * 引擎只在同次直问且回复计划允许时整体换用；否则使用外层完整无许可视图。
+   */
+  permitCandidate?: NpcStoryView;
   /** 旧档 seed/已核对证词的结构化过滤规则；只按来源整条过滤，不做任意子串黑名单。 */
   memorySuppress?: MemorySuppression;
 }

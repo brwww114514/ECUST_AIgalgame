@@ -741,7 +741,7 @@ describe("G3.2a 旧 cause / 伪造 / 坏回执", () => {
       const seq = await (f.deps.store as typeof f.deps.store & { load: (id: string) => Promise<number> }).load(f.roomId);
       const applied = await f.deps.arbiter!.apply(f.roomId, [forged.proposal], {
         v: 1, id: verifyCauseId(f.roomId, seq), roomId: f.roomId, seq: seq + 1, ts: Date.now(),
-        actorId: f.actorId, type: "tick", payload: {},
+        actorId: f.actorId, type: "story.verify", payload: {},
       });
       expect(applied.ok, JSON.stringify(applied)).toBe(true);
       const before = await eventCount(f);
@@ -756,7 +756,7 @@ describe("G3.2a 旧 cause / 伪造 / 坏回执", () => {
     }
   }, 60_000);
 
-  it("回执值存在但事件缺失/版本未知时 fail closed", async () => {
+  it("非 verify 写入被拒；坏版本回执 fail closed", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "galgame-g32a-bad-"));
     const f = await boot(dataDir);
     try {
@@ -764,17 +764,15 @@ describe("G3.2a 旧 cause / 伪造 / 坏回执", () => {
       const payload = { step: "t1", target: "npc_closed_lin", text: NATURAL.t1, clientTurnId: "bad" };
       const expectation = expectationOf(f, payload);
       const good = verifyReceiptProposal(expectation, { accepted: true });
-      // 合法回执写到属性，但 cause 不是 verify 键：事件不存在，必须凭属性也不能重放。
+      // 普通 turn/tick 不能写保留属性：整批拒绝，零事件。
       const seq = await (f.deps.store as typeof f.deps.store & { load: (id: string) => Promise<number> }).load(f.roomId);
       const applied = await f.deps.arbiter!.apply(f.roomId, [good.proposal], {
         v: 1, id: "turn_other", roomId: f.roomId, seq: seq + 1, ts: Date.now(),
-        actorId: f.actorId, type: "tick", payload: {},
+        actorId: f.actorId, type: "turn.input", payload: {},
       });
-      expect(applied.ok, JSON.stringify(applied)).toBe(true);
+      expect(applied.ok, JSON.stringify(applied)).toBe(false);
+      expect(applied.rejected[0]?.code).toBe("E_FORBIDDEN");
       const before = await eventCount(f);
-      const stateOnly = await verify(f, payload);
-      expect(stateOnly.statusCode, stateOnly.body).toBe(409);
-      expect(f.calls).toBe(0);
       expect(await eventCount(f)).toBe(before);
 
       const badVersionPayload = {
@@ -792,7 +790,7 @@ describe("G3.2a 旧 cause / 伪造 / 坏回执", () => {
         by: "test", reason: "坏版本回执",
       }], {
         v: 1, id: verifyCauseId(f.roomId, seq2), roomId: f.roomId, seq: seq2 + 1, ts: Date.now(),
-        actorId: f.actorId, type: "tick", payload: {},
+        actorId: f.actorId, type: "story.verify", payload: {},
       });
       expect(applied2.ok, JSON.stringify(applied2)).toBe(true);
       const beforeBad = await eventCount(f);

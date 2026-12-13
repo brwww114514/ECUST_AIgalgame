@@ -117,6 +117,9 @@ export function validateOp(
       const def = reg.attr(a.key);
       if (!def && !isXKey(a.key)) return { fail: fail("E_ATTR_UNKNOWN", `属性 ${a.key} 未在 attrs.json 声明`) };
       if (def && def.type !== "number") return { fail: fail("E_ATTR_UNKNOWN", `${a.key} 不是 number，不能用 delta`) };
+      if (def?.writableBy && ctx.cause.type !== def.writableBy) {
+        return { fail: fail("E_FORBIDDEN", `${a.key} 只允许 ${def.writableBy} 写入`) };
+      }
       const budget = keyBudget(e, a.key, limits);
       if (budget) return { fail: budget };
       const from = isNum(e.attrs[a.key]) ? (e.attrs[a.key] as number) : isNum(def?.default) ? (def?.default as number) : 0;
@@ -142,6 +145,9 @@ export function validateOp(
       if (!e) return { fail: fail("E_ENTITY_MISSING", `实体 ${a.entityId} 不存在或已删除`) };
       const def = reg.attr(a.key);
       if (!def && !isXKey(a.key)) return { fail: fail("E_ATTR_UNKNOWN", `属性 ${a.key} 未在 attrs.json 声明`) };
+      if (def?.writableBy && ctx.cause.type !== def.writableBy) {
+        return { fail: fail("E_FORBIDDEN", `${a.key} 只允许 ${def.writableBy} 写入`) };
+      }
       const budget = keyBudget(e, a.key, limits);
       if (budget) return { fail: budget };
       const v = asValue(def, a.value);
@@ -169,6 +175,9 @@ export function validateOp(
         for (const [k, v] of Object.entries(a.attrs)) {
           const def = reg.attr(k);
           if (!def && !isXKey(k)) return { fail: fail("E_ATTR_UNKNOWN", `属性 ${k} 未声明（必须走 registry）`) };
+          if (def?.writableBy && ctx.cause.type !== def.writableBy) {
+            return { fail: fail("E_FORBIDDEN", `${k} 只允许 ${def.writableBy} 写入`) };
+          }
           const parsed = asValue(def, v);
           if ("code" in parsed) return { fail: parsed };
           attrs[k] = parsed.value;
@@ -357,7 +366,14 @@ export function validateOp(
       // （"谁记得这一刻"由引擎按场景决定，但引擎之外的东西不能借回合格子给任意实体写记忆）
       const proxy = trustedOrigin(ctx, ["engine", "tick", "dialogue", "plot", "gossip"]);
       const turnProxy = trustedOrigin(ctx, ["turn"]) && ctx.state.room.scene.presentIds.includes(owner.id);
-      if (!proxy && !turnProxy && owner.id !== ctx.cause.actorId) {
+      const causePayload = isObj(ctx.cause.payload) ? ctx.cause.payload : {};
+      const storyTarget = ctx.cause.type === "story.verify" &&
+        owner.kind === "npc" &&
+        owner.status === "active" &&
+        causePayload.target === owner.id &&
+        visibility === "private" &&
+        ctx.state.room.scene.presentIds.includes(owner.id);
+      if (!proxy && !turnProxy && owner.id !== ctx.cause.actorId && !storyTarget) {
         return { fail: fail("E_FORBIDDEN", "只能写自己的记忆（视角化写入由引擎/导演骨架代写）") };
       }
       // secret 走强制注入通道，只能是引擎/导演产出（叙事层写的 secret 等于把秘密交给会被诱导的模型）

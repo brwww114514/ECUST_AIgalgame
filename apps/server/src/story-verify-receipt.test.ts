@@ -16,7 +16,7 @@ const base: VerifyExpectation = {
   entry: "verify",
   clientTurnId: "turn-1",
   step: "t1",
-  target: "npc_a",
+  target: "npc_closed_lin",
   text: "我看到了工作证，她今晚值班吗？",
 };
 
@@ -29,17 +29,24 @@ function envelope(cause: string, type: string, payload: Record<string, unknown>,
 
 function acceptedBatch(expectation = base) {
   const built = verifyReceiptProposal(expectation, { accepted: true });
-  const cause = verifyCauseId(expectation.roomId, 1);
+  const cause = verifyCauseId(expectation.roomId, 0);
   return {
     built,
     events: [
       envelope(cause, "attr.changed", {
         entityId: expectation.playerId, key: "story_step", from: "t1", to: "t2", clamped: false,
       }, 1),
-      envelope(cause, "memory.written", { ownerId: expectation.playerId, content: "记忆" }, 2),
+      envelope(cause, "memory.written", {
+        ownerId: expectation.playerId, content: "记忆", tags: ["story", "closed_stacks", "核对"],
+        visibility: "private",
+      }, 2),
+      envelope(cause, "memory.written", {
+        ownerId: "npc_closed_lin", content: "对方记忆", tags: ["story", "closed_stacks", "核对"],
+        visibility: "private", about: [expectation.playerId],
+      }, 3),
       envelope(cause, "attr.changed", {
         entityId: expectation.playerId, key: VERIFY_RECEIPT_ATTR, from: null, to: built.value, clamped: false,
-      }, 3),
+      }, 4),
     ],
   };
 }
@@ -130,16 +137,16 @@ describe("inspectVerifyReceipt", () => {
 
   it("拒绝回执只允许单条；多一条 step 写入即矛盾", () => {
     const built = verifyReceiptProposal(base, { accepted: false, feedback: "incomplete" });
-    const cause = verifyCauseId(base.roomId, 2);
+    const cause = verifyCauseId(base.roomId, 0);
     const receipt = envelope(cause, "attr.changed", {
       entityId: base.playerId, key: VERIFY_RECEIPT_ATTR, from: null, to: built.value, clamped: false,
-    }, 2);
+    }, 1);
     expect(inspectVerifyReceipt([receipt], undefined, base)).toEqual({
       kind: "replay", accepted: false, feedback: "incomplete",
     });
     const extra = envelope(cause, "attr.changed", {
       entityId: base.playerId, key: "story_step", from: "t1", to: "t2", clamped: false,
-    }, 3);
+    }, 2);
     expect(inspectVerifyReceipt([receipt, extra], undefined, base).kind).toBe("conflict");
   });
 
@@ -169,7 +176,7 @@ describe("inspectVerifyReceipt", () => {
     });
     expect(inspectVerifyReceipt([forged], undefined, base).kind).toBe("conflict");
 
-    const cause = verifyCauseId(base.roomId, 3);
+    const cause = verifyCauseId(base.roomId, 0);
     const first = envelope(cause, "attr.changed", {
       entityId: base.playerId, key: VERIFY_RECEIPT_ATTR, from: null, to: built.value, clamped: false,
     }, 1);
@@ -178,10 +185,122 @@ describe("inspectVerifyReceipt", () => {
     }, 2);
     expect(inspectVerifyReceipt([first, second], undefined, base).kind).toBe("conflict");
 
-    const after = envelope(verifyCauseId(base.roomId, 1), "attr.changed", {
+    const after = envelope(verifyCauseId(base.roomId, 0), "attr.changed", {
       entityId: base.playerId, key: "story_step", from: "t1", to: "t2", clamped: false,
-    }, 4);
+    }, 5);
     const { events } = acceptedBatch();
     expect(inspectVerifyReceipt([...events, after], undefined, base).kind).toBe("conflict");
+  });
+
+  it("回执 cause 必须精确匹配房间、规范前序号与时间字段", () => {
+    const built = verifyReceiptProposal(base, { accepted: false, feedback: "rejected" });
+    const receipt = (cause: string, seq = 2) => envelope(cause, "attr.changed", {
+      entityId: base.playerId, key: VERIFY_RECEIPT_ATTR, from: null, to: built.value, clamped: false,
+    }, seq);
+    expect(inspectVerifyReceipt([receipt("story.verify.v1:NOT-A-BATCH")], built.value, base).kind)
+      .toBe("conflict");
+    expect(inspectVerifyReceipt([receipt("story.verify.v1:room_b:917:1234")], built.value, base).kind)
+      .toBe("conflict");
+    expect(inspectVerifyReceipt([receipt(`story.verify.v1:${base.roomId}:917:1234`)], built.value, base).kind)
+      .toBe("conflict");
+  });
+
+  it("批次必须连续、同房同发起者，且回执唯一末条", () => {
+    const { events } = acceptedBatch();
+    const cause = events[0]!.causedBy!;
+    const receipt = events.at(-1)!;
+    const step = events[0]!;
+    const playerMemory = events[1]!;
+    const targetMemory = events[2]!;
+
+    const interleaved = [
+      { ...step, seq: 1 },
+      envelope("turn_other", "attr.changed", {
+        entityId: base.playerId, key: "story_route", from: null, to: "x", clamped: false,
+      }, 2),
+      { ...playerMemory, seq: 3 },
+      { ...targetMemory, seq: 4 },
+      { ...receipt, seq: 5 },
+    ];
+    expect(inspectVerifyReceipt(interleaved, undefined, base).kind).toBe("conflict");
+
+    const wrongActor = events.map((entry) =>
+      entry === playerMemory ? { ...entry, actorId: "plr_other" } : entry);
+    expect(inspectVerifyReceipt(wrongActor, undefined, base).kind).toBe("conflict");
+
+    const wrongRoom = events.map((entry) =>
+      entry === targetMemory ? { ...entry, roomId: "room_b" } : entry);
+    expect(inspectVerifyReceipt(wrongRoom, undefined, base).kind).toBe("conflict");
+
+    const gap = [
+      { ...step, seq: 1 },
+      { ...playerMemory, seq: 2 },
+      { ...targetMemory, seq: 4 },
+      { ...receipt, seq: 5 },
+    ];
+    expect(inspectVerifyReceipt(gap, undefined, base).kind).toBe("conflict");
+    expect(inspectVerifyReceipt(events, undefined, { ...base, clientTurnId: "turn-1" }).kind)
+      .toBe("replay");
+    void cause;
+  });
+
+  it("accepted 批次必须有真实 step/本人记忆，拒绝无关同批写入", () => {
+    const { events } = acceptedBatch();
+    const receipt = events.at(-1)!;
+    const step = events[0]!;
+    const playerMemory = events[1]!;
+    const targetMemory = events[2]!;
+    const withoutPlayerMemory = [
+      { ...step, seq: 1 }, { ...targetMemory, seq: 2 }, { ...receipt, seq: 3 },
+    ];
+    expect(inspectVerifyReceipt(withoutPlayerMemory, undefined, base).kind).toBe("conflict");
+
+    const withoutTargetMemory = [
+      { ...step, seq: 1 }, { ...playerMemory, seq: 2 }, { ...receipt, seq: 3 },
+    ];
+    expect(inspectVerifyReceipt(withoutTargetMemory, undefined, base).kind).toBe("conflict");
+
+    const badTags = events.map((entry) => entry === playerMemory
+      ? { ...entry, payload: { ...(entry.payload as Record<string, unknown>), tags: ["other"] } }
+      : entry);
+    expect(inspectVerifyReceipt(badTags, undefined, base).kind).toBe("conflict");
+
+    const badOwner = events.map((entry) => entry === playerMemory
+      ? { ...entry, payload: { ...(entry.payload as Record<string, unknown>), ownerId: "npc_x" } }
+      : entry);
+    expect(inspectVerifyReceipt(badOwner, undefined, base).kind).toBe("conflict");
+
+    const unrelatedAttr = {
+      ...envelope(events[0]!.causedBy!, "attr.changed", {
+        entityId: base.playerId, key: "story_route", from: null, to: "x", clamped: false,
+      }, 4),
+    };
+    const withUnrelated = [...events.slice(0, -1), unrelatedAttr, { ...receipt, seq: 5 }];
+    expect(inspectVerifyReceipt(withUnrelated, undefined, base).kind).toBe("conflict");
+  });
+
+  it("早期 t1 的 step from 为 null/空串时仍可重放，后续步骤不允许", () => {
+    const { events } = acceptedBatch();
+    const nullFrom = events.map((entry, index) => index === 0
+      ? { ...entry, payload: { ...(entry.payload as Record<string, unknown>), from: null } }
+      : entry);
+    expect(inspectVerifyReceipt(nullFrom, undefined, base).kind).toBe("replay");
+
+    const emptyFrom = events.map((entry, index) => index === 0
+      ? { ...entry, payload: { ...(entry.payload as Record<string, unknown>), from: "" } }
+      : entry);
+    expect(inspectVerifyReceipt(emptyFrom, undefined, base).kind).toBe("replay");
+
+    const t2 = { ...base, step: "t2" };
+    const built = verifyReceiptProposal(t2, { accepted: true });
+    const cause = verifyCauseId(t2.roomId, 0);
+    const step = envelope(cause, "attr.changed", {
+      entityId: t2.playerId, key: "story_step", from: null, to: "t3", clamped: false,
+    }, 1);
+    expect(inspectVerifyReceipt([step, envelope(cause, "memory.written", {
+      ownerId: t2.playerId, tags: ["story", "closed_stacks", "核对"], visibility: "private",
+    }, 2), envelope(cause, "attr.changed", {
+      entityId: t2.playerId, key: VERIFY_RECEIPT_ATTR, from: null, to: built.value, clamped: false,
+    }, 3)], undefined, t2).kind).toBe("conflict");
   });
 });

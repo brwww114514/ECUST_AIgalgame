@@ -1187,7 +1187,12 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         const seq = expectedSeq ?? 0;
         const result = await arbiter.apply(roomId, proposals, {
           v: 1, id: verifyCauseId(roomId, seq), roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
-          type: "tick", payload: { step: parsed.data.step, clientTurnId: parsed.data.clientTurnId },
+          type: "story.verify",
+          payload: {
+            step: parsed.data.step,
+            clientTurnId: parsed.data.clientTurnId,
+            ...(parsed.data.target ? { target: parsed.data.target } : {}),
+          },
         }, expectedSeq === undefined ? {} : { expectedSeq });
         if (!result.ok) {
           const code = result.error?.code ?? "E_PRECONDITION";

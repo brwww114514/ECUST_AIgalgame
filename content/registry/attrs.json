@@ -273,6 +273,7 @@
       "default": "",
       "visibility": "secret",
       "display": { "label": "核对回执", "hidden": true },
+      "writableBy": "story.verify",
       "desc": "《闭架》显式核对最后一次回执（版本化紧凑 JSON，≤512 字符）；只由剧情服务端写入，任何出站投影都会剥离"
     }
   ]

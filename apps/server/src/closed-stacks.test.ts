@@ -252,9 +252,28 @@ it("陈默只收到室友关系；证词、证据展示与私谈按角色可见�
     const t3Accepted = await verify({ step: t3.id, target: t3.doneOnTalk, text: "17:25 你借我的卡进了侧门", clientTurnId: "t3" });
     expect(t3Accepted.json().accepted, t3Accepted.body).toBe(true);
     const callsAfterT3 = judge.calls;
-    // 回执 cause 改用独立命名空间，不再把 room/clientTurnId 裸拼成事件键。
-    expect((await deps.store.events(roomId, 0)).map((event) => event.causedBy)
-      .some((cause) => typeof cause === "string" && cause.startsWith("story.verify.v1:"))).toBe(true);
+    // t3 本次新增批次必须包含 t2→t3 的 step 推进与记忆，不能拿更早的 verify 前缀冒充。
+    const afterT3Events = await deps.store.events(roomId, 0);
+    const t3Receipt = afterT3Events.find((event) => {
+      const payload = event.payload as Record<string, unknown>;
+      if (event.type !== "attr.changed" || payload.key !== closedStacks.keys.receipt) return false;
+      if (typeof payload.to !== "string") return false;
+      try {
+        return (JSON.parse(payload.to) as { step?: unknown }).step === t3.id;
+      } catch {
+        return false;
+      }
+    });
+    expect(t3Receipt).toBeDefined();
+    const t3Batch = afterT3Events.filter((event) => event.causedBy === t3Receipt!.causedBy);
+    const t3Index = closedTasks.findIndex((task) => task.id === t3.id);
+    const nextTaskId = closedTasks[t3Index + 1]?.id;
+    expect(t3Batch.some((event) => {
+      const payload = event.payload as Record<string, unknown>;
+      return event.type === "attr.changed" && payload.key === closedStacks.keys.step &&
+        payload.from === t3.id && payload.to === nextTaskId;
+    })).toBe(true);
+    expect(t3Batch.some((event) => event.type === "memory.written")).toBe(true);
     const t3Replay = await verify({ step: t3.id, target: t3.doneOnTalk, text: "17:25 你借我的卡进了侧门", clientTurnId: "t3" });
     expect(t3Replay.statusCode, t3Replay.body).toBe(200);
     expect(t3Replay.json().replay).toBe(true);

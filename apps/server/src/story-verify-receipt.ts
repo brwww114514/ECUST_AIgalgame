@@ -20,6 +20,7 @@ export const VERIFY_RECEIPT_VERSION = 1;
 const KEY_NAMESPACE = "story.verify.receipt";
 /** 事件 cause 的独立命名空间；只用于标识“这是核对批次”，不含回执键/指纹。 */
 export const VERIFY_CAUSE_PREFIX = "story.verify.v1:";
+const CAUSE_RE = /^story\.verify\.v1:([A-Za-z0-9_-]{1,80}):(0|[1-9][0-9]*):([1-9][0-9]*)$/;
 const HEX64 = /^[a-f0-9]{64}$/;
 const RECEIPT_STEP = z.string().trim().min(1).max(64);
 
@@ -80,11 +81,32 @@ export function verifyKeyOf(expectation: VerifyExpectation): VerifyKey {
 
 /** 核对批次的 cause：与回执键分离，避免私有键摘要经由 event.causedBy 出站。 */
 export function verifyCauseId(roomId: string, seq: number, now = Date.now()): string {
+  if (!Number.isSafeInteger(seq) || seq < 0) throw new Error("verify cause 的前序号必须是非负安全整数");
+  if (!Number.isSafeInteger(now) || now <= 0) throw new Error("verify cause 的时间字段必须是正安全整数");
   return `${VERIFY_CAUSE_PREFIX}${roomId}:${seq}:${now}`;
 }
 
-function isVerifyCause(cause: unknown): cause is string {
-  return typeof cause === "string" && cause.startsWith(VERIFY_CAUSE_PREFIX);
+interface ParsedVerifyCause {
+  roomId: string;
+  priorSeq: number;
+  ts: number;
+}
+
+/**
+ * 解析并校验 cause 的精确形状。不能只看 startsWith：`story.verify.v1:NOT-A-BATCH`
+ * 或别的房间/前序号都能伪造出前缀。这里要求完整四段、房间精确匹配、序号/时间为规范十进制。
+ */
+function parseVerifyCause(cause: unknown, roomId: string): ParsedVerifyCause | undefined {
+  if (typeof cause !== "string") return undefined;
+  const matched = CAUSE_RE.exec(cause);
+  if (!matched) return undefined;
+  const [, causeRoom, seqRaw, tsRaw] = matched;
+  if (causeRoom !== roomId) return undefined;
+  const priorSeq = Number(seqRaw);
+  const ts = Number(tsRaw);
+  if (!Number.isSafeInteger(priorSeq) || priorSeq < 0) return undefined;
+  if (!Number.isSafeInteger(ts) || ts <= 0) return undefined;
+  return { roomId: causeRoom, priorSeq, ts };
 }
 
 export function encodeVerifyReceipt(receipt: VerifyReceipt): string {
@@ -151,15 +173,6 @@ function isReceiptEvent(event: Envelope, playerId: string): boolean {
   if (event.type !== "attr.changed") return false;
   const payload = payloadOf(event);
   return payload?.key === VERIFY_RECEIPT_ATTR && payload.entityId === playerId;
-}
-
-function isStepAdvance(event: Envelope, playerId: string, from: string, to: string | undefined): boolean {
-  if (!to || event.type !== "attr.changed") return false;
-  const payload = payloadOf(event);
-  return payload?.key === closedStacks.keys.step &&
-    payload.entityId === playerId &&
-    payload.from === from &&
-    payload.to === to;
 }
 
 function nextStepOf(step: string): string | undefined {
@@ -235,10 +248,41 @@ export function inspectVerifyReceipt(
   if (event.roomId !== expectation.roomId || event.actorId !== expectation.actorId) {
     return { kind: "conflict", message: "核对回执不属于当前房间或角色，不能重放。" };
   }
-  if (!isVerifyCause(event.causedBy)) {
-    return { kind: "conflict", message: "核对回执不是由显式核对批次写入，不能重放。" };
+  const cause = parseVerifyCause(event.causedBy, expectation.roomId);
+  if (!cause) {
+    return { kind: "conflict", message: "核对回执的 cause 不是合法核对批次，不能重放。" };
   }
-  const same = events.filter((entry) => entry.causedBy === event.causedBy);
+  const same = events.filter((entry) => entry.causedBy === event.causedBy)
+    .sort((left, right) => left.seq - right.seq);
+  const firstSeq = same[0]?.seq;
+  const lastSeq = same[same.length - 1]?.seq;
+  if (firstSeq === undefined || lastSeq === undefined) {
+    return { kind: "conflict", message: "核对回执批次为空，不能重放。" };
+  }
+  if (firstSeq !== cause.priorSeq + 1) {
+    return { kind: "conflict", message: "核对回执批次的前序号不一致，不能重放。" };
+  }
+  if (!same.every((entry, index) => entry.seq === firstSeq + index)) {
+    return { kind: "conflict", message: "核对回执批次的 seq 不连续，不能重放。" };
+  }
+  // 同批次必须整段连续：中间不能夹入其他 cause 的事件。
+  const bySeq = new Map<number, Envelope>();
+  for (const entry of events) bySeq.set(entry.seq, entry);
+  if (bySeq.size !== events.length) {
+    return { kind: "conflict", message: "核对回执事件日志存在重复 seq，不能重放。" };
+  }
+  for (let seq = firstSeq; seq <= lastSeq; seq += 1) {
+    if (bySeq.get(seq)?.causedBy !== event.causedBy) {
+      return { kind: "conflict", message: "核对回执批次被其他事件打断，不能重放。" };
+    }
+  }
+  if (!same.every((entry) => entry.roomId === expectation.roomId && entry.actorId === expectation.actorId)) {
+    return { kind: "conflict", message: "核对回执批次跨房间或跨发起者，不能重放。" };
+  }
+  const receiptEntries = same.filter((entry) => isReceiptEvent(entry, expectation.playerId));
+  if (receiptEntries.length !== 1 || receiptEntries[0] !== event) {
+    return { kind: "conflict", message: "核对回执必须唯一且为本批末条，不能重放。" };
+  }
   // 回执必须是本批最后一条：后续若还有同 cause 写入，说明批次形状不可信。
   if (same[same.length - 1] !== event) {
     return { kind: "conflict", message: "核对回执批次形状异常，不能重放。" };
@@ -260,15 +304,77 @@ export function inspectVerifyReceipt(
   const others = same.filter((entry) => entry !== event);
   if (receipt.r === "accepted") {
     const next = nextStepOf(receipt.step);
-    const advanced = others.some((entry) =>
-      entry.actorId === expectation.actorId && isStepAdvance(entry, expectation.playerId, receipt.step, next));
-    const remembered = others.some((entry) => {
+    const task = closedTasks.find((entry) => entry.id === receipt.step);
+    if (!next || !task) {
+      return { kind: "conflict", message: "核对回执的步骤不在当前剧本中，不能重放。" };
+    }
+    const targetId = task.doneOnTalk;
+    let steps = 0;
+    let playerMemories = 0;
+    let targetMemories = 0;
+    for (const entry of others) {
+      if (entry.type === "attr.changed") {
+        const body = payloadOf(entry);
+        if (!body || typeof body.key !== "string") {
+          return { kind: "conflict", message: "核对批次含无法校验的属性写入，不能重放。" };
+        }
+        if (body.key === closedStacks.keys.step) {
+          if (body.entityId !== expectation.playerId || body.to !== next) {
+            return { kind: "conflict", message: "核对回执的步骤推进不一致，不能重放。" };
+          }
+          // 早期 t1 旧档可能没有 step 默认值，from 为 null/空串；只允许第一步这一种兼容。
+          const fromOk = body.from === receipt.step ||
+            (receipt.step === closedTasks[0]?.id &&
+              (body.from === null || body.from === "" || body.from === undefined));
+          if (!fromOk) {
+            return { kind: "conflict", message: "核对回执的步骤起点不一致，不能重放。" };
+          }
+          steps += 1;
+        } else if (body.key === "story_evidence") {
+          if (body.entityId !== expectation.playerId) {
+            return { kind: "conflict", message: "核对批次把证据写给了错误角色，不能重放。" };
+          }
+        } else if (body.key === "story_known_evidence" || body.key === "story_testimony") {
+          if (!targetId || body.entityId !== targetId) {
+            return { kind: "conflict", message: "核对批次把证词写给了错误角色，不能重放。" };
+          }
+        } else if (body.key === VERIFY_RECEIPT_ATTR) {
+          if (body.entityId !== expectation.playerId) {
+            return { kind: "conflict", message: "核对批次含其他角色的回执写入，不能重放。" };
+          }
+        } else {
+          return { kind: "conflict", message: "核对批次含无关属性写入，不能重放。" };
+        }
+        continue;
+      }
+      if (entry.type !== "memory.written") {
+        return { kind: "conflict", message: "核对批次含无关事件，不能重放。" };
+      }
       const body = payloadOf(entry);
-      return entry.actorId === expectation.actorId &&
-        entry.type === "memory.written" && body?.ownerId === expectation.playerId;
-    });
-    if (!advanced || !remembered) {
+      const tags = Array.isArray(body?.tags)
+        ? body.tags.filter((tag): tag is string => typeof tag === "string")
+        : [];
+      if (!body || body.visibility !== "private" ||
+        !["story", "closed_stacks", "核对"].every((tag) => tags.includes(tag))) {
+        return { kind: "conflict", message: "核对批次含来源不明的记忆写入，不能重放。" };
+      }
+      if (body.ownerId === expectation.playerId) {
+        playerMemories += 1;
+      } else if (targetId && body.ownerId === targetId) {
+        targetMemories += 1;
+      } else {
+        return { kind: "conflict", message: "核对批次把记忆写给了无关角色，不能重放。" };
+      }
+    }
+    if (steps !== 1 || playerMemories !== 1) {
       return { kind: "conflict", message: "核对回执与真实提交批次不一致，不能重放。" };
+    }
+    if (targetId) {
+      if (targetMemories !== 1) {
+        return { kind: "conflict", message: "核对回执缺少对在场目标的核对记忆，不能重放。" };
+      }
+    } else if (targetMemories !== 0) {
+      return { kind: "conflict", message: "核对回执含多余的证词记忆，不能重放。" };
     }
     return { kind: "replay", accepted: true };
   }

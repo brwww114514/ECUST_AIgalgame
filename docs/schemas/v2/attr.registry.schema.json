@@ -81,6 +81,12 @@
           "minimum": 0,
           "description": "单回合、同实体、同 key 的 attr.delta 累计上限；超出部分 clamp 并记 clamped（03 §3 拒绝规则）。具体默认值待 02-数据格式.md 确认。"
         },
+        "writableBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "可选写入来源白名单：只有该 cause.type 能通过 attr.set / attr.delta / entity.create 写入本属性；用于服务端保留属性，缺省表示不限制。"
+        },
         "display": {
           "type": "object",
           "additionalProperties": false,

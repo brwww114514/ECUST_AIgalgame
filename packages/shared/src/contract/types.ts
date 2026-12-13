@@ -147,6 +147,8 @@ export interface AttrDef {
   /** public 进 prompt 与 UI；self 只进被问者；secret 可写但不进 prompt */
   visibility: "public" | "self" | "secret";
   display: { label: string; unit?: string; hidden?: boolean };
+  /** 可选写入来源白名单：有值时只有该 cause.type 能通过 attr.set / attr.delta / entity.create 写入。 */
+  writableBy?: string;
 }
 
 export interface EventDef {

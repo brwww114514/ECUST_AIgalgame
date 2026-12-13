@@ -276,3 +276,29 @@ it("计划量与反馈：只有 complete 计划推进/交付；反馈不泄答�
   expect(texts[3]).not.toContain("时间");
   expect(texts[3]).not.toContain("地点");
 });
+
+it("题面 v3.1：A 覆盖借/拿/使用且不要求已刷卡或进入；B/X 与 v3 字节一致", () => {
+  const a = T3_QUESTIONS.a;
+  expect(a.instructions).toContain("陈默借、拿或使用林晓的校园卡");
+  expect(a.instructions).toContain("不需要同时确认已经刷卡或进入");
+  expect(a.criteria.hit).toContain("借、拿或使用");
+  const bSuffix =
+    " 判断：玩家本句是否正在询问或核实陈默进入的目的或要做的事。" +
+    "只有当前实际询问或核实才算；被否定、撤销或仅转述的目的问题不算。" +
+    "进入本身、问何时何地、孤立短语都不够；省略和追问可以算。";
+  const xSuffix =
+    " 判断：玩家本句是否把角色关系说反——坚持陈默没有使用林晓的卡，" +
+    "或把用卡人与卡主明确颠倒/另指他人（含以颠倒方向为既定前提发问）。" +
+    "正常求证或认定“陈默是可能用卡人、林晓是卡主”都不算，不论语气肯否。" +
+    "转述他人而未表态、无关、没有明确矛盾都不算；区分否定行为与否定问法，也区分否认偷窃。";
+  expect(T3_QUESTIONS.b.instructions).toBe(FIXED_STATEMENT + bSuffix);
+  expect(T3_QUESTIONS.b.criteria).toEqual({
+    hit: "本句在询问或核实陈默这次进入的目的或要做的事。",
+    miss: "没有当前的目的询问或核实：被否定/撤销/仅转述、问进入本身或时间地点、孤立短语。",
+  });
+  expect(T3_QUESTIONS.x.instructions).toBe(FIXED_STATEMENT + xSuffix);
+  expect(T3_QUESTIONS.x.criteria).toEqual({
+    hit: "本句坚持陈默没有使用林晓的卡，或把用卡人与卡主明确颠倒/另指他人。",
+    miss: "正常求证或认定（无论肯否）、仅转述未表态、无关或无明确矛盾、否认偷窃/否认问法。",
+  });
+});

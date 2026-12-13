@@ -60,23 +60,51 @@ interface FactCondition {
   evidenceShown?: string;
 }
 
-interface StageSpec {
-  id: string;
+export type PersonaModeId = "normal" | "guidance" | "partial" | "formal" | "followup";
+
+interface ModeSpec {
   label: string;
   direct: string;
   bystander: string;
-  when?: { testimonyDelivered?: boolean; evidenceShown?: string };
+  when?: { testimonyDelivered?: boolean; evidenceShown?: string; currentTaskTarget?: boolean; previewPermit?: boolean };
 }
 
-/** 五态投影：正式披露 > 部分披露 > 普通交流；引导/后续追问是普通/正式态里的行为描述。 */
-function stageOf(state: Readonly<WorldState>, npcId: string, stages: readonly StageSpec[]): StageSpec {
+/** 只供纯函数预演：当轮明确许可（生产调用不传，路由也不暴露）。 */
+export interface PersonaPreview {
+  formalPermit?: true;
+}
+
+/** 当前调查目标是不是这个 NPC（只用于选择“引导”策略，不据此给他新知识）。 */
+function isCurrentTaskTarget(state: Readonly<WorldState>, npcId: string): boolean {
+  const player = closedStacksPlayer(state);
+  if (!player) return false;
+  const current = closedTasks[closedProgress(player).index];
+  return current?.doneOnTalk === npcId;
+}
+
+/**
+ * 五种行为投影（两维组合：权限 = 已交付/部分/无；行为 = 普通/引导/当轮正式/后续追问）。
+ * 求值顺序：已交付后追问 > 当轮正式披露（仅纯函数预演）> 部分披露 > 引导 > 普通。
+ * “已交付”不因旧的出示证据或旧许可退回。
+ */
+function modeOf(
+  state: Readonly<WorldState>,
+  npcId: string,
+  modes: Record<PersonaModeId, ModeSpec>,
+  preview?: PersonaPreview,
+): ModeSpec {
   const delivered = deliveredTestimony(state, npcId).length > 0;
   const shown = evidenceShownToNpc(state, npcId);
-  return stages.find((stage) => {
-    if (stage.when?.testimonyDelivered !== undefined && stage.when.testimonyDelivered !== delivered) return false;
-    if (stage.when?.evidenceShown !== undefined && !shown.has(stage.when.evidenceShown)) return false;
-    return true;
-  }) ?? stages[stages.length - 1]!;
+  const order: PersonaModeId[] = ["followup", "formal", "partial", "guidance", "normal"];
+  for (const id of order) {
+    const when = modes[id].when;
+    if (when?.testimonyDelivered !== undefined && when.testimonyDelivered !== delivered) continue;
+    if (when?.evidenceShown !== undefined && !shown.has(when.evidenceShown)) continue;
+    if (when?.currentTaskTarget !== undefined && when.currentTaskTarget !== isCurrentTaskTarget(state, npcId)) continue;
+    if (when?.previewPermit === true && preview?.formalPermit !== true) continue;
+    return modes[id];
+  }
+  return modes.normal;
 }
 
 function stepIndexOf(stepId: string): number {
@@ -111,7 +139,11 @@ export function legacyClosedSeedContent(npcId: string): string | undefined {
   return LEGACY_CLOSED_SEEDS[npcId];
 }
 
-export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string): ClosedStoryView | undefined {
+function buildKnowledge(
+  state: Readonly<WorldState>,
+  npcId: string,
+  preview?: PersonaPreview,
+): ClosedStoryView | undefined {
   const player = closedStacksPlayer(state);
   if (!player) return undefined;
   const profile = closedProfiles.find(({ id }) => id === npcId);
@@ -183,22 +215,24 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
     line("玩家对你说的话可能只是猜测；只有你亲眼见过、档案或证据确认的才算事实。不要替玩家确认未公开的真相。", SOURCE.system),
   ];
 
-  const stage = knowledge.persona ? stageOf(state, npcId, knowledge.persona.stages) : undefined;
+  const mode = knowledge.persona ? modeOf(state, npcId, knowledge.persona.modes, preview) : undefined;
   const motive = knowledge.persona?.motives
-    ? stage?.id === "formal"
-      ? knowledge.persona.motives.after ?? knowledge.persona.motives.before
-      : stage?.id === "partial"
-        ? knowledge.persona.motives.partial ?? knowledge.persona.motives.before
-        : knowledge.persona.motives.before
+    ? mode === knowledge.persona.modes.partial
+      ? knowledge.persona.motives.partial ?? knowledge.persona.motives.before
+      : mode === knowledge.persona.modes.formal
+        ? knowledge.persona.motives.formal ?? knowledge.persona.motives.before
+        : mode === knowledge.persona.modes.followup
+          ? knowledge.persona.motives.after ?? knowledge.persona.motives.before
+          : knowledge.persona.motives.before
     : cast.motive ?? "按你的性格和立场说话；只讲你知道、也愿意说的事，不主动交代你不想让人知道的部分。";
   const persona = knowledge.persona ? [
     line(`性格：${knowledge.persona.traits.join("、")}。`, "人物设定"),
     line(knowledge.persona.bond, "关系"),
     line(knowledge.persona.tone, "语气"),
     line(knowledge.persona.stress, "压力"),
-    ...(stage ? [line(`本轮阶段：${stage.label}。`, "披露阶段")] : []),
+    ...(mode ? [line(`本轮阶段：${mode.label}。`, "披露阶段")] : []),
   ] : [];
-  const stance = stage ? [line(stage.direct, "直问"), line(stage.bystander, "旁听")] : [];
+  const stance = mode ? [line(mode.direct, "直问"), line(mode.bystander, "旁听")] : [];
 
   return {
     premise,
@@ -225,6 +259,20 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
       ],
     },
   };
+}
+
+/** 生产入口：story 依赖的第三个参数是关键词上下文，这里不使用；预演入口见 closedStacksKnowledgeWithPreview。 */
+export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string, _contextText?: string): ClosedStoryView | undefined {
+  return buildKnowledge(state, npcId);
+}
+
+/** 纯函数预演入口（仅测试传 preview；没有任何路由或玩家输入能走到这里）。 */
+export function closedStacksKnowledgeWithPreview(
+  state: Readonly<WorldState>,
+  npcId: string,
+  preview: PersonaPreview,
+): ClosedStoryView | undefined {
+  return buildKnowledge(state, npcId, preview);
 }
 
 /** 只用于测试/诊断：确认模型输入里不含其他角色的 secret 或未来步骤。 */

@@ -300,7 +300,9 @@ it("G2 陈默样板：性格/关系/语气/压力与直问/旁听边界按已提
     await advance(f, 0, 2);
     await move(f, "loc_canteen");
     const mid = await f.deps.store.snapshot(f.roomId);
-    expect(closedStacksKnowledge(mid, MA)!.stance[0]!.text).toContain("先绕开或反问");
+    // 当前调查目标是陈默：切到“引导”策略（只换策略，不给新知识）。
+    expect(closedStacksKnowledge(mid, MA)!.persona.find((l) => l.source === "披露阶段")!.text).toContain("引导");
+    expect(closedStacksKnowledge(mid, MA)!.stance[0]!.text).toContain("可追问的方向");
     expect(JSON.stringify(closedStacksKnowledge(mid, MA)!.authoritative)).not.toContain("我借你的卡进了侧门");
     f.replies.set(MA, SILENT);
     const r2 = await say(f, MA, "保卫处说 17:25 刷的是我的卡。", "addressed", "g2-persona-2");
@@ -324,18 +326,18 @@ it("G2 陈默样板：性格/关系/语气/压力与直问/旁听边界按已提
   }
 }, 30_000);
 
-it("G2-B 陈默阶段与动机：普通态不预告秘密、给可追问方向；t3 交付后只对本人投影证词", async () => {
+it("G2-B 陈默阶段与动机：普通/引导/已交付后追问，普通态不预告秘密、玩家猜测不进 system", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "galgame-g2-stages-"));
   let f = await boot(dataDir);
   try {
     await move(f, "loc_canteen");
-    // 普通态：安全动机 + 可追问方向 + 不出现秘密答案。
+    // 普通态：安全动机 + 不提前承认/硬否认的行为边界，且没有“引导”策略。
     f.replies.set(MA, SILENT);
     const r1 = await say(f, MA, "你下午去哪了？", "addressed", "g2b-normal");
     const ma1 = only(r1.calls, MA).prompt;
     expect(ma1).toContain("本轮阶段：普通交流");
-    expect(ma1).toContain("可追问的方向");
     expect(ma1).toContain("你现在的目标：想解释清楚今天下午的行踪");
+    expect(ma1).toContain("行动路线、持续时长、在场目击者、经手人、精确时刻");
     expect(systemsOf(only(r1.calls, MA))).not.toContain("复本");
     expect(systemsOf(only(r1.calls, MA))).not.toContain("借了林晓的校园卡");
     expect(systemsOf(only(r1.calls, MA))).not.toContain("把借校园卡和复本的事说清楚");
@@ -347,22 +349,33 @@ it("G2-B 陈默阶段与动机：普通态不预告秘密、给可追问方向�
     expect(systemsOf(call2)).not.toContain("借了林晓的卡");
     expect(call2.req.messages[call2.req.messages.length - 1]!.content).toContain("借了林晓的卡");
 
-    // 走到 t3 正式交付：只有陈默的提示词带上已交付证词，老赵不串。
-    await advance(f, 0, 3);
+    // 走到 t3 但还没核对：当前任务目标匹配陈默 → 引导策略；仍不泄露证词。
+    await advance(f, 0, 2);
+    await move(f, "loc_canteen");
     f.replies.set(MA, SILENT);
-    const r3 = await say(f, MA, "你刚才说的复本是怎么回事？", "addressed", "g2b-formal");
+    const r3 = await say(f, MA, "保卫处说 17:25 刷的是我的卡，你下午到底在哪儿？", "addressed", "g2b-guidance");
     const ma3 = only(r3.calls, MA).prompt;
-    expect(ma3).toContain("本轮阶段：正式披露");
-    expect(ma3).toContain("我借你的卡进了侧门");
-    expect(ma3).toContain("你现在的目标：把已经正式说明的事说清楚");
-    expect(systemsOf(only(r3.calls, JIN))).not.toContain("复本");
-    expect(systemsOf(only(r3.calls, JIN))).not.toContain("我借你的卡进了侧门");
+    expect(ma3).toContain("本轮阶段：引导");
+    expect(ma3).toContain("可追问的方向");
+    expect(systemsOf(only(r3.calls, MA))).not.toContain("我借你的卡进了侧门");
+
+    // t3 正式交付后：切到“已交付后追问”，只有陈默的 system 带证词，老赵不串。
+    await advance(f, 2, 3);
+    f.replies.set(MA, SILENT);
+    const r4 = await say(f, MA, "你刚才说的复本是怎么回事？", "addressed", "g2b-followup");
+    const ma4 = only(r4.calls, MA).prompt;
+    expect(ma4).toContain("本轮阶段：已交付后追问");
+    expect(ma4).toContain("不要否认");
+    expect(ma4).toContain("我借你的卡进了侧门");
+    expect(ma4).toContain("你现在的目标：把已经正式说明的事说清楚");
+    expect(systemsOf(only(r4.calls, JIN))).not.toContain("复本");
+    expect(systemsOf(only(r4.calls, JIN))).not.toContain("我借你的卡进了侧门");
 
     // 重启后阶段与证词仍在。
     f = await restart(f, dataDir);
     f.replies.set(MA, SILENT);
-    const r4 = await say(f, MA, "你再说一遍。", "addressed", "g2b-restart");
-    expect(only(r4.calls, MA).prompt).toContain("本轮阶段：正式披露");
+    const r5 = await say(f, MA, "你再说一遍。", "addressed", "g2b-restart");
+    expect(only(r5.calls, MA).prompt).toContain("本轮阶段：已交付后追问");
   } finally {
     f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
   }

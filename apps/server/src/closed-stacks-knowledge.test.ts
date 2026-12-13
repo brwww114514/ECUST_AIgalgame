@@ -7,7 +7,7 @@ import { loadConversationPolicy, loadModes } from "../../../packages/engine/src/
 import { NpcAgent } from "../../../packages/engine/src/v2/npc-agent.ts";
 import { MockLlm } from "../../../packages/llm/src/mock.ts";
 import { closedProps, closedStacks, closedTasks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
-import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
+import { closedStacksKnowledge, closedStacksKnowledgeWithPreview } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
 import { createApp } from "./bootstrap.ts";
 import { registerRoutes } from "./routes.ts";
 
@@ -77,8 +77,8 @@ it("陈默的实际模型输入只含同寝关系与已解锁证词，不含 sec
   }
 });
 
-it("陈默五态纯投影：普通/引导/部分/正式/后续，冲突时正式优先；其他 NPC 用安全动机", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "galgame-knowledge-stages-"));
+it("陈默五种行为投影：普通/引导/部分/当轮正式/已交付后追问，独立输入与优先级", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-knowledge-modes-"));
   const { app, deps } = await setup(dataDir);
   try {
     const opening = await app.inject({
@@ -87,55 +87,89 @@ it("陈默五态纯投影：普通/引导/部分/正式/后续，冲突时正式
     });
     const { roomId } = opening.json<{ roomId: string }>();
     const base = await deps.store.snapshot(roomId);
-    const view = (mutate?: (state: typeof base) => void) => {
+    const playerId = Object.values(base.entities).find((e) => e.kind === "plr")!.id;
+    const view = (mutate?: (state: typeof base) => void, preview?: { formalPermit: true }) => {
       const state = structuredClone(base);
       mutate?.(state);
-      return closedStacksKnowledge(state, "npc_closed_ma")!;
+      return preview
+        ? closedStacksKnowledgeWithPreview(state, "npc_closed_ma", preview)!
+        : closedStacksKnowledge(state, "npc_closed_ma")!;
     };
-    const lines = (v: NonNullable<ReturnType<typeof closedStacksKnowledge>>) =>
-      [...v.persona, ...v.stance, ...(v.profile ? [{ text: v.profile }] : [])].map((l) => l.text).join("\n");
-    const stage = (v: NonNullable<ReturnType<typeof closedStacksKnowledge>>) =>
-      v.persona.find((l) => l.source === "披露阶段")?.text;
+    const label = (v: ReturnType<typeof view>) => v.persona.find((l) => l.source === "披露阶段")?.text ?? "";
+    const stance = (v: ReturnType<typeof view>) => v.stance.map((l) => l.text).join("\n");
+    const allText = (v: ReturnType<typeof view>) =>
+      [v.profile, ...v.persona.map((l) => l.text), ...v.stance.map((l) => l.text)].join("\n");
 
-    // 普通 + 引导：室友语气、给可追问方向，不预告秘密。
+    // 1) 普通：自然交流，不提前承认，也不给“引导”策略。
     const normal = view();
-    expect(stage(normal)).toContain("普通交流");
-    expect(normal.stance[0]!.text).toContain("可追问的方向");
-    expect(lines(normal)).toContain("你现在的目标：想解释清楚今天下午的行踪");
-    expect(lines(normal)).not.toContain("复本");
-    expect(lines(normal)).not.toContain("借了林晓的校园卡");
+    expect(label(normal)).toContain("普通交流");
+    expect(stance(normal)).toContain("先绕开或反问");
+    expect(stance(normal)).not.toContain("可追问的方向");
+    expect(stance(normal)).toContain("行动路线");
+    expect(allText(normal)).not.toContain("复本");
+    expect(allText(normal)).not.toContain("卡是你的");
 
-    // 部分：只能到已出示证据授权的那一部分，复本仍未解锁。
+    // 2) 引导：当前调查目标匹配陈默（已提交 story_step=t3），只换策略，不给新知识。
+    const guidance = view((state) => {
+      state.entities[playerId]!.attrs["story_step"] = "t3";
+    });
+    expect(label(guidance)).toContain("引导");
+    expect(stance(guidance)).toContain("可追问的方向");
+    expect(stance(guidance)).not.toContain("复本");
+
+    // 3) 部分：只出示刷卡记录，不代表授权承认借卡/持卡/目的。
     const partial = view((state) => {
       state.entities["npc_closed_ma"]!.attrs["story_known_evidence"] = "ev_card_record";
     });
-    expect(stage(partial)).toContain("部分披露");
-    expect(partial.stance[0]!.text).toContain("刷卡记录");
-    expect(lines(partial)).not.toContain("复本");
-    expect(lines(partial)).toContain("还没准备好");
+    expect(label(partial)).toContain("部分披露");
+    expect(stance(partial)).toContain("不能证明是谁拿的");
+    expect(stance(partial)).toContain("不要承认卡是你的");
+    expect(stance(partial)).not.toContain("可以承认卡是你的");
+    expect(stance(partial)).not.toContain("复本");
+    expect(partial.authoritative).toEqual([]);
 
-    // 正式 + 后续追问：证词进入权威段，边界改为不改口、不加新细节。
-    const formal = view((state) => {
+    // 4) 当轮正式：类型化预演输入（不写状态、无路由），表达许可内事实但不冒充已交付。
+    const formal = view(undefined, { formalPermit: true });
+    expect(label(formal)).toContain("当轮正式披露");
+    expect(stance(formal)).toContain("明确的许可");
+    expect(stance(formal)).toContain("这不是已经交付的证词");
+    expect(formal.authoritative).toEqual([]);
+
+    // 5) 已交付后追问：只基于已交付证词，不再否认。
+    const followup = view((state) => {
       state.entities["npc_closed_ma"]!.attrs["story_testimony"] = "ts_ma_card";
     });
-    expect(stage(formal)).toContain("正式披露");
-    expect(formal.stance[0]!.text).toContain("后续追问");
-    expect(JSON.stringify(formal.authoritative)).toContain("我借你的卡进了侧门");
-    expect(lines(formal)).toContain("把已经正式说明的事说清楚");
+    expect(label(followup)).toContain("已交付后追问");
+    expect(stance(followup)).toContain("不要否认");
+    expect(JSON.stringify(followup.authoritative)).toContain("我借你的卡进了侧门");
 
-    // 冲突优先级：证据已见 + 证词已交付 → 正式优先。
-    const both = view((state) => {
+    // 优先级：已交付不因旧证据/旧许可退回；当轮许可优先于部分；引导优先于普通。
+    const deliveredAndEvidence = view((state) => {
       const ma = state.entities["npc_closed_ma"]!;
       ma.attrs["story_known_evidence"] = "ev_card_record";
       ma.attrs["story_testimony"] = "ts_ma_card";
     });
-    expect(stage(both)).toContain("正式披露");
+    expect(label(deliveredAndEvidence)).toContain("已交付后追问");
+    const deliveredAndPreview = view((state) => {
+      state.entities["npc_closed_ma"]!.attrs["story_testimony"] = "ts_ma_card";
+    }, { formalPermit: true });
+    expect(label(deliveredAndPreview)).toContain("已交付后追问");
+    const previewAndEvidence = view((state) => {
+      state.entities["npc_closed_ma"]!.attrs["story_known_evidence"] = "ev_card_record";
+    }, { formalPermit: true });
+    expect(label(previewAndEvidence)).toContain("当轮正式披露");
 
-    // 其他 NPC：不投影陈默的证词，动机用安全投影而非 goal 原文。
-    const jin = closedStacksKnowledge(structuredClone(base), "npc_closed_jin")!;
-    expect(jin.profile).toContain("想把手里的旧书出手");
-    expect(jin.profile).not.toContain("别让学校查到来路");
-    expect(JSON.stringify(jin.authoritative)).not.toContain("借你的卡");
+    // 其他人的证词不越权到陈默：林静的证词不会让陈默进入“已交付”或拿到她的内容。
+    const linTestimony = view((state) => {
+      state.entities["npc_closed_lin"]!.attrs["story_testimony"] = "ts_lin_keys";
+    });
+    expect(label(linTestimony)).toContain("普通交流");
+    expect(JSON.stringify(linTestimony.authoritative)).not.toContain("借你的卡");
+
+    // 每种态都同时给直问与旁听两行。
+    for (const mode of [normal, guidance, partial, formal, followup]) {
+      expect(mode.stance.map((l) => l.source)).toEqual(["直问", "旁听"]);
+    }
   } finally {
     await app.close();
     await rm(dataDir, { recursive: true, force: true });

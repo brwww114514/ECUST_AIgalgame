@@ -168,18 +168,14 @@ function speakOf(
   }
   const mode = modes.get(modeId);
   if (!mode) return silent("unknown_mode");
-  // 模式允许任意在场性（如 dm）时，NPC 也不能发给不存在/已失效/非角色的对象；玩家入口不受影响。
-  // 收件人必须是本房有效的 plr/npc：地点、物品、墓碑一律拒绝（不能只靠 presentIds 放过它们）。
+  // 模式允许任意在场性（如 dm）时，NPC 收件人的身份真源是本房 state.entities：
+  // 必须存在、active、且 kind 为 plr/npc；地点/物品/墓碑/不存在一律拒绝。
+  // 在场名单只影响“谁在场”，不能替代实体存在性（只凭名单放行会放过投影视图里没有的对象）。
   // 离场但还活着的角色仍可私信（targetPresence=any 的既有语义），不新增离线投递。
   if (target !== undefined && mode.targetPresence === "any") {
-    const presentIds = new Set([...(args.state.room.scene.presentIds ?? []), ...(args.present ?? []).map((p) => p.id)]);
     const entity = args.state.entities[target];
-    if (entity) {
-      const isActor = entity.kind === "plr" || entity.kind === "npc";
-      if (entity.status !== "active" || !isActor) return silent("unknown_target");
-    } else if (!presentIds.has(target)) {
-      return silent("unknown_target");
-    }
+    const isActor = entity !== undefined && (entity.kind === "plr" || entity.kind === "npc");
+    if (!entity || entity.status !== "active" || !isActor) return silent("unknown_target");
   }
   const utterance: Utterance = {
     id: `utt_${args.npcId}_${args.turnKey ?? args.state.clock.tick ?? 0}`,

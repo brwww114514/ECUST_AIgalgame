@@ -384,7 +384,7 @@ it("G2 sandbox：非剧本房保持通用语义——ActorId 目标、无剧情�
 
 it("G2 边界：玩家私信陈默，模型显式改成公开回答——老赵拿不到正文，下轮也看不到", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "galgame-g2-bound-"));
-  const f = await boot(dataDir);
+  let f = await boot(dataDir);
   try {
     await move(f, "loc_canteen");
     // 复审复现：把个人回复方式当默认值而不是上限时，这一句会以 broadcast 投给老赵。
@@ -406,13 +406,12 @@ it("G2 边界：玩家私信陈默，模型显式改成公开回答——老赵�
     expect(bodiesInPlayerInput(thisRound(jin.prompt))).toEqual(["老赵，你听到什么了吗？"]);
     expect(jin.req.messages.map((m) => m.content).join("\n")).not.toContain("私信回复标记");
     // 重启后原样重放同一 clientTurnId：命中幂等缓存，零新增调用，被拒内容无残留。
-    const restarted = await restart(f, dataDir);
-    const replay = await say(restarted, MA, "只给你看的私信。", "dm", "g2-bound-1");
+    f = await restart(f, dataDir);
+    const replay = await say(f, MA, "只给你看的私信。", "dm", "g2-bound-1");
     expect(replay.calls).toHaveLength(0);
     expect(replay.body).not.toContain("私信回复标记");
     expect(JSON.stringify(await readLog(dataDir, f.roomId))).not.toContain("私信回复标记");
     expect(JSON.stringify(await readSnapshotFile(dataDir, f.roomId))).not.toContain("私信回复标记");
-    f.restore();
   } finally {
     f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
   }

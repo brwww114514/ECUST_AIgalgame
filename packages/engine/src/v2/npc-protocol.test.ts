@@ -4,7 +4,7 @@
  */
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { Delivery, LlmMessage } from "../../../shared/src/index.ts";
+import type { Delivery, Entity, LlmMessage } from "../../../shared/src/index.ts";
 import { MockLlm } from "../../../llm/src/mock.ts";
 import { createInitialState } from "../projection.ts";
 import { loadConversationPolicy, loadModes } from "./delivery.ts";
@@ -18,9 +18,14 @@ const PLR = "plr_self";
 const LIN = "npc_lin";
 const MA = "npc_ma";
 
+const actor = (id: string, kind: "plr" | "npc", name: string): Entity =>
+  ({ id, kind, name, attrs: {}, tags: [], origin: "seed", canon: true, status: "active", createdAt: 0, updatedAt: 0 });
 function state() {
   const s = createInitialState("room_1", { locId: "loc_library" });
   s.room.scene.presentIds = [PLR, LIN, MA];
+  s.entities[PLR] = actor(PLR, "plr", "你");
+  s.entities[LIN] = actor(LIN, "npc", "林月");
+  s.entities[MA] = actor(MA, "npc", "马骁");
   return s;
 }
 const present = [
@@ -279,16 +284,15 @@ describe("G2 A：非公开输入只能沿用同一方式回原说话人", () => 
   it("dm 允许任意在场性，但 NPC 不能发给不存在或失效的对象", async () => {
     const ghost = await decide(speak({ mode: "dm", target: "npc_ghost", content: "在吗" }), { deliveries: [direct()] });
     expect(ghost.r.decision.kind).toBe("silent");
+    // 实体被删但两份在场名单都还留着：不能靠名单放行。
+    const namesOnly = (() => { const s = state(); delete s.entities[MA]; s.room.scene.presentIds = [PLR, LIN, MA]; return s; })();
+    const namesOnlyResult = await decide(speak({ mode: "dm", target: MA, content: "在吗" }), { deliveries: [direct()], state: namesOnly });
+    expect(namesOnlyResult.r.decision).toMatchObject({ kind: "silent", reason: "unknown_target" });
     const dead = (() => { const s = state(); s.entities[MA] = { ...s.entities[MA]!, status: "tombstoned" }; return s; })();
     const toDead = await decide(speak({ mode: "dm", target: MA, content: "在吗" }), { deliveries: [direct()], state: dead });
     expect(toDead.r.decision.kind).toBe("silent");
     // 存在但不在场（targetPresence=any 允许）仍可发；只是这一轮没有收件人，投递为空。
-    const absentButAlive = (() => {
-      const s = state();
-      s.room.scene.presentIds = [PLR, LIN];
-      s.entities[MA] = { id: MA, kind: "npc", name: "马骁", attrs: {}, tags: [], origin: "seed", canon: true, status: "active", createdAt: 0, updatedAt: 0 };
-      return s;
-    })();
+    const absentButAlive = (() => { const s = state(); s.room.scene.presentIds = [PLR, LIN]; return s; })();
     const alive = await decide(speak({ mode: "dm", target: MA, content: "在吗" }), {
       deliveries: [direct()], state: absentButAlive, present: present.filter((p) => p.id !== MA),
     });

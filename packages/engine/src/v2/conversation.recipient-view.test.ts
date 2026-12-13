@@ -179,7 +179,9 @@ describe("G1b 称呼：接收者当时可知的称呼，生成时冻结", () => 
     // 马骁自己的历史：自己说的话指向玩家，用的是马骁对玩家的称呼。
     const maHistory = historySection(lastPrompt(llm, MA));
     expect(maHistory).toContain("第1轮 玩家 → 你（");
-    expect(maHistory).toContain("（第1轮，对 新同学 说）回你一句"); // G2：本人已提交的那句是 assistant
+    expect(JSON.parse(maHistory.split("\n").find((line) => line.startsWith("{"))!)).toMatchObject({
+      turn: 1, kind: "speak", utterance: { target: "新同学", content: "回你一句" },
+    }); // G2：本人已提交的那句是 assistant
 
     // 第 3 轮：马骁离场——历史不能退化成裸 id。
     store.append(ROOM, [env(store.seq(ROOM) + 1, "scene.changed", { locId: GATE, presentIds: [PLR, LIN] })]);

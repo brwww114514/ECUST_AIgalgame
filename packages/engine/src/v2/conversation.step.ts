@@ -248,7 +248,7 @@ function historyFor(ctx: StepCtx, npcId: ActorId): HistoryLine[] {
   const kept: HistoryLine[] = [];
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
-    total += line.text.length;
+    total += line.own?.length ?? (`第${line.turn}轮 `.length + line.text.length);
     if (total > HISTORY_MAX_CHARS) break;
     kept.unshift(line);
   }
@@ -257,9 +257,17 @@ function historyFor(ctx: StepCtx, npcId: ActorId): HistoryLine[] {
 
 /** 本人已提交的那一句：只放台词与动作，并标出当时是对谁说的。 */
 function ownLine(turn: number, d: InternalDelivery): string {
-  const to = d.target ? (d.targetLabel ?? d.target) : "在场所有人";
-  const body = [d.content ?? "", d.action ? `动作：${d.action}` : ""].filter(Boolean).join(" / ");
-  return `（第${turn}轮，对 ${to} 说）${body}`;
+  // JSON 输出模式下，历史示例也沿用同一协议。只取本人实际收到的通道，不回填原始模型输出。
+  return JSON.stringify({
+    kind: "speak",
+    utterance: {
+      content: d.content,
+      action: d.action,
+      mode: d.mode,
+      target: d.target ? (d.targetLabel ?? d.target) : undefined,
+    },
+    turn,
+  });
 }
 
 /**

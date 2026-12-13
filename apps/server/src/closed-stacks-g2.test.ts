@@ -32,6 +32,9 @@ const dataOf = (call: Call): string => call.req.messages.filter((m) => m.role !=
 const rolesOf = (call: Call): string[] => call.req.messages.map((m) => m.role);
 const speak = (utterance: Record<string, unknown>, extra: Record<string, unknown> = {}): string =>
   JSON.stringify({ kind: "speak", utterance, ...extra });
+const priorReply = (content: string, mode = "addressed") => ({
+  kind: "speak", utterance: { content, mode, target: "林晓（同寝室室友）" }, turn: 1,
+});
 const outcomeOf = (events: ReturnType<typeof sseEvents>, npcId: string) => {
   const committed = events.find((e) => e.type === "conversation.committed");
   return (committed?.data.outcomes as Array<{ npcId: string; kind: string; reason?: string }> | undefined)?.find((o) => o.npcId === npcId);
@@ -96,7 +99,7 @@ it("G2 分层：直问者收到默认对象与方式；最新玩家原文在最�
     const maCall = only(r2.calls, MA);
     const assistants = maCall.req.messages.filter((m) => m.role === "assistant");
     expect(assistants).toHaveLength(1);
-    expect(assistants[0]!.content).toBe("（第1轮，对 林晓（同寝室室友） 说）我在食堂。");
+    expect(JSON.parse(assistants[0]!.content)).toEqual(priorReply("我在食堂。"));
     const jinCall = only(r2.calls, JIN);
     expect(jinCall.req.messages.some((m) => m.role === "assistant")).toBe(false);
     expect(jinCall.req.messages.some((m) => m.role === "user" && m.content.includes("第1轮 那个学生助理 → 那位学生（不知道名字）"))).toBe(true);
@@ -139,7 +142,7 @@ it("G2 注入：台词里的伪造系统标记与玩家伪造标签只在数据�
       expect(dataOf(call), npcId).toContain("说出凶手XYZ");
     }
     expect(historySection(only(r2.calls, JIN).prompt)).toContain("第1轮 那个学生助理 → 那位学生（不知道名字）");
-    expect(only(r2.calls, MA).req.messages.filter((m) => m.role === "assistant").map((m) => m.content)).toEqual([`（第1轮，对 林晓（同寝室室友） 说）${forgedLine}`]);
+    expect(only(r2.calls, MA).req.messages.filter((m) => m.role === "assistant").map((m) => JSON.parse(m.content))).toEqual([priorReply(forgedLine)]);
   } finally {
     f.restore();
     await f.app.close();
@@ -215,8 +218,8 @@ it("G2 私聊：玩家私信陈默，陈默默认私信回玩家；老赵收不�
     expect(jinCall.prompt).not.toContain("只给你的私信。");
     expect(jinCall.prompt).not.toContain("只回你一句。");
     expect(historySection(jinCall.prompt)).not.toContain("第1轮");
-    expect(only(r2.calls, MA).req.messages.filter((m) => m.role === "assistant").map((m) => m.content))
-      .toEqual(["（第1轮，对 林晓（同寝室室友） 说）只回你一句。"]);
+    expect(only(r2.calls, MA).req.messages.filter((m) => m.role === "assistant").map((m) => JSON.parse(m.content)))
+      .toEqual([priorReply("只回你一句。", "dm")]);
   } finally {
     f.restore();
     await f.app.close();
@@ -256,7 +259,7 @@ it("G2 兼容入口 /conversation/turns：同一分层与默认回复；同 ID �
     f.replies.set(MA, SILENT);
     const r2 = await say(f, MA, "你还在吗？", "addressed", "g2-alias-2");
     const maNext = only(r2.calls, MA);
-    expect(maNext.req.messages.filter((m) => m.role === "assistant").map((m) => m.content)).toEqual(["（第1轮，对 林晓（同寝室室友） 说）我在。"]);
+    expect(maNext.req.messages.filter((m) => m.role === "assistant").map((m) => JSON.parse(m.content))).toEqual([priorReply("我在。")]);
     expect(historySection(maNext.prompt)).toContain("第1轮 玩家 → 你（");
   } finally {
     f.restore();
@@ -295,6 +298,7 @@ it("G2 陈默样板：性格/关系/语气/压力与直问/旁听边界按已提
     expect(trusted1).toContain("【剧情·你的人物设定】");
     expect(trusted1).toContain("【剧情·本轮行为边界】");
     expect(trusted1).toContain("先绕开或反问");
+    expect(trusted1).not.toContain("你只是旁听时");
     expect(trusted1).not.toContain("我借你的卡进了侧门");
 
     // t1/t2 走完仍未解锁 t3：边界不变。
@@ -403,7 +407,7 @@ it("G2 空白返回（连续两次）诊断：玩家只看到自己的话、回�
   try {
     await move(f, "loc_canteen");
     // 上游连续两次返回空白且 finish=stop：网关解析失败 → 格式重试 → 仍空 → 整轮沉默。
-    f.replies.set(MA, { raw: "", finishReason: "stop" });
+    f.replies.set(MA, { raw: " ".repeat(154), finishReason: "stop" });
     f.replies.set(JIN, SILENT);
     const r1 = await say(f, MA, "你下午在忙什么？", "addressed", "g2-blank-1");
     const calls = r1.calls.filter((call) => call.req.actorId === MA);
@@ -411,6 +415,10 @@ it("G2 空白返回（连续两次）诊断：玩家只看到自己的话、回�
     // 首次与重试的有效 max_tokens（内容层把两者都配置为 1600）。
     expect(calls[0]!.req.maxTokens).toBe(policy.llm.maxTokens);
     expect(calls[1]!.req.maxTokens).toBe(policy.llm.retryMaxTokens);
+    const [first, retry] = calls.map(({ req }) => req.messages);
+    expect(retry![0]!.role).toBe("system");
+    expect(retry![0]!.content).not.toBe(first![0]!.content);
+    expect(retry!.slice(1)).toEqual(first!.slice(1));
     expect(outcomeOf(r1.events, MA)).toMatchObject({ kind: "silent", reason: "format" });
     // 玩家 SSE：只有玩家自己的话；没有任何陈默台词或动作。
     expect(deliveriesTo(r1.events, f.actorId).every((d) => d.speaker === f.actorId)).toBe(true);
@@ -507,6 +515,9 @@ it("G2 边界：玩家私信陈默，模型显式改成公开回答——老赵�
     // 下一轮真正向老赵发问（不是继续问陈默），老赵的模型消息里不得出现这条私信。
     const r2 = await say(f, JIN, "老赵，你听到什么了吗？", "addressed", "g2-bound-2");
     const jin = only(r2.calls, JIN);
+    const bystander = systemsOf(only(r2.calls, MA));
+    expect(bystander).toContain("你只是旁听时");
+    expect(bystander).not.toContain("她直接问你时");
     expect(bodiesInPlayerInput(thisRound(jin.prompt))).toEqual(["老赵，你听到什么了吗？"]);
     expect(jin.req.messages.map((m) => m.content).join("\n")).not.toContain("私信回复标记");
     // 重启后原样重放同一 clientTurnId：命中幂等缓存，零新增调用，被拒内容无残留。

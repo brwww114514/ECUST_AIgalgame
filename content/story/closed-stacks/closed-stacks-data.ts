@@ -81,6 +81,7 @@ const KnowledgeFact = z.object({
   stance: FactStance,
   activeWhen: FactCondition.optional(),
   discloseWhen: FactCondition.optional(),
+  liftedByTestimony: text.optional(),
 }).strict();
 const SceneView = z.object({ label: text, text });
 /**
@@ -185,6 +186,8 @@ const badKnowledge = closedKnowledge.some((entry) =>
   entry.facts.some((fact) => {
     if (factIds.has(fact.id)) return true;
     factIds.add(fact.id);
+    if (fact.liftedByTestimony && (fact.stance !== "withheld" ||
+      !testimonies.some((t) => t.npcId === entry.npcId && t.id === fact.liftedByTestimony))) return true;
     return badCondition(fact.activeWhen) || badCondition(fact.discloseWhen);
   }),
 );

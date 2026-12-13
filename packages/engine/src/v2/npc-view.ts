@@ -32,6 +32,7 @@ export interface PresentActor {
  * 不知道/不能主动说/亲历见证。不承载别的 NPC 的保密项，也不放原始 secret。
  */
 export interface StoryLine {
+  audience?: "direct" | "bystander";
   text: string;
   /** 人类可读的来源标签；由剧本投影层给出，引擎只追加展示。 */
   source?: string;

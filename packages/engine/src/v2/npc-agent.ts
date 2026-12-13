@@ -83,9 +83,14 @@ export class NpcAgent {
 
     const first = await this.call(messages, args, firstTokens);
     if (!first.ok) {
-      // 截断或 JSON 解析失败（含网关未报 finish_reason 的半截输出）：先加大 maxTokens 重试一次
+      // 格式错误时纠正输出格式，不重复发送相同请求，也不把失败的原文带入历史。
       if (first.reason === "truncated" || first.reason === "format") {
-        const retry = await this.call(messages, args, this.deps.policy.llm.retryMaxTokens);
+        const retryMessages = first.reason === "format"
+          ? messages.map((m, i) => i === 0 && m.role === "system"
+            ? { ...m, content: m.content + '\n上次没有返回有效 JSON。此次仅输出一行紧凑 JSON，首字符为 {，不要输出空白或解释。保持本轮的发言权限和对象。' }
+            : m)
+          : messages;
+        const retry = await this.call(retryMessages, args, this.deps.policy.llm.retryMaxTokens);
         if (!retry.ok) {
           return { decision: { kind: "silent", reason: retry.reason ?? "llm_unavailable" }, finishReason: retry.finishReason, latencyMs: retry.latencyMs, reason: retry.reason };
         }

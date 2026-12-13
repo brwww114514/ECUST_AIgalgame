@@ -94,6 +94,13 @@ it("G1b 快照写失败：确认快照层写失败且内存继续；恢复后读
   }
 }, 30_000);
 
+function historyTurns(history: string) {
+  return history.split("\n").flatMap((line) => {
+    const turn = line.startsWith("{") ? JSON.parse(line).turn : /^第(\d+)轮 /.exec(line)?.[1];
+    return turn ? [{ turn: Number(turn), length: line.length }] : [];
+  });
+}
+
 it("G1b 长历史：6 轮窗口内独立触发 1800 字预算——最近轮保留，窗口内较早行因预算消失", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "galgame-g1b-budget-"));
   const f = await boot(dataDir);
@@ -114,13 +121,12 @@ it("G1b 长历史：6 轮窗口内独立触发 1800 字预算——最近轮保�
 
     const ma5 = only(r5.calls, "npc_closed_ma");
     const history = historySection(ma5.prompt);
-    // 别人的行是 user 数据（第N轮 …），本人已提交的行是 assistant（（第N轮，对 …））
-    const lines = history.split("\n").filter((l) => /^(第\d+轮 |（第\d+轮，)/.test(l));
+    const lines = historyTurns(history);
     const keptChars = lines.reduce((n, l) => n + l.length, 0);
     expect(keptChars, "保留行总字数不超过预算").toBeLessThanOrEqual(1800);
     expect(keptChars, "预算已吃紧：再多一行就超").toBeGreaterThan(1800 - 420);
     expect(lines.length, "8 行里只保留一部分").toBeLessThan(8);
-    const keptRounds = [...new Set(lines.map((l) => Number(/^(?:第|（第)(\d+)轮/.exec(l)![1])))].sort((a, b) => a - b);
+    const keptRounds = [...new Set(lines.map((l) => l.turn))].sort((a, b) => a - b);
     expect(keptRounds[keptRounds.length - 1], "最近一轮保留").toBe(4);
     expect(keptRounds[0], "窗口内较早的行因预算消失").toBeGreaterThan(1);
     expect(keptRounds, "保留的是连续的后缀").toEqual(
@@ -152,9 +158,9 @@ it("G1b 长历史：7 轮短句——6 轮窗口生效，窗口内各行都在�
     expect(recentOf(session), "会话只留最近 6 轮").toHaveLength(6);
     const ma8 = only(r8.calls, "npc_closed_ma");
     const history = historySection(ma8.prompt);
-    const lines = history.split("\n").filter((l) => /^第\d+轮 /.test(l));
+    const lines = historyTurns(history);
     expect(lines.reduce((n, l) => n + l.length, 0)).toBeLessThanOrEqual(1800);
-    const keptRounds = [...new Set(lines.map((l) => Number(/^第(\d+)轮/.exec(l)![1])))].sort((a, b) => a - b);
+    const keptRounds = [...new Set(lines.map((l) => l.turn))].sort((a, b) => a - b);
     expect(keptRounds, "第 1 轮掉出窗口，第 2–7 轮全在").toEqual([2, 3, 4, 5, 6, 7]);
     expect(history).not.toContain("第1问");
     expect(history).toContain("第7问");

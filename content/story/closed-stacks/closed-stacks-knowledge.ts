@@ -13,6 +13,7 @@ import {
 } from "./closed-stacks.ts";
 
 export interface ClosedStoryLine {
+  audience?: "direct" | "bystander";
   text: string;
   source?: string;
 }
@@ -202,7 +203,14 @@ function buildKnowledge(
   const witnessed: ClosedStoryLine[] = [];
   const authoritative: ClosedStoryLine[] = [];
 
+  // 模板必须明确启用预演，且后续追问与本轮许可绑定到同一份证词。
+  const modes = knowledge.persona?.modes;
+  const permit = modes?.formal.when?.previewPermit && modes.followup.when?.testimonyId &&
+    modes.followup.when.testimonyId === preview?.formalPermit?.testimonyId
+    ? resolveFormalPermit(state, npcId, preview) : undefined;
   for (const fact of knowledge.facts) {
+    if (fact.liftedByTestimony && (permit?.testimony.id === fact.liftedByTestimony ||
+        testimony.some((t) => t.id === fact.liftedByTestimony))) continue;
     if (!conditionMet(state, npcId, fact.activeWhen)) continue;
     const factLine = line(fact.text, SOURCE[fact.source] ?? fact.source);
     if (fact.stance === "shareable") known.push(factLine);
@@ -254,7 +262,6 @@ function buildKnowledge(
     line("玩家对你说的话可能只是猜测；只有你亲眼见过、档案或证据确认的才算事实。不要替玩家确认未公开的真相。", SOURCE.system),
   ];
 
-  const permit = resolveFormalPermit(state, npcId, preview);
   const mode = knowledge.persona ? modeOf(state, npcId, knowledge.persona.modes, permit) : undefined;
   const motive = knowledge.persona?.motives
     ? mode === knowledge.persona.modes.partial
@@ -272,7 +279,10 @@ function buildKnowledge(
     line(knowledge.persona.stress, "压力"),
     ...(mode ? [line(`本轮阶段：${mode.label}。`, "披露阶段")] : []),
   ] : [];
-  const stance = mode ? [line(mode.direct, "直问"), line(mode.bystander, "旁听")] : [];
+  const stance: ClosedStoryLine[] = mode ? [
+    { ...line(mode.direct, "直问"), audience: "direct" },
+    { ...line(mode.bystander, "旁听"), audience: "bystander" },
+  ] : [];
   const permitView = permit
     ? {
         // 必说：剧本真源里的证词原文（本轮明确许可，不等于已交付）。
@@ -294,8 +304,7 @@ function buildKnowledge(
     known,
     suspects,
     unknown,
-    // 有本轮许可时不再下发“先绕开/不能主动说”的私事，避免同一轮要求自相矛盾。
-    withheld: permitView ? [] : withheld,
+    withheld,
     witnessed,
     stance,
     authoritative,

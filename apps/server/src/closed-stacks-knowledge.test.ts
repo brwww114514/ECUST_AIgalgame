@@ -178,6 +178,11 @@ it("陈默五种行为投影：普通/引导/部分/当轮正式/已交付后追
       "npc_closed_lin", permit({ directTargetId: "npc_closed_lin" }),
     )!;
     expect(wrongNpc.permit).toBeUndefined();
+    // 即使与开局任务完全匹配，未启用披露预演的人物也不可获得许可。
+    const lin = closedStacksKnowledgeWithPreview(base, "npc_closed_lin",
+      permit({ taskId: "t1", testimonyId: "ts_lin_keys", directTargetId: "npc_closed_lin" }))!;
+    expect(lin.permit).toBeUndefined();
+    expect(lin.withheld).toEqual(closedStacksKnowledge(base, "npc_closed_lin")!.withheld);
 
     // 5) 已交付后追问：只基于已交付证词，不再否认。
     const followup = view((state) => {

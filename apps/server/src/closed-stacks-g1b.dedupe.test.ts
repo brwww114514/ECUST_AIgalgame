@@ -125,7 +125,7 @@ it("G1b 去重：两条记忆截断后正文逐字相同、id 不同——历史
     const ma9 = only(last!.calls, "npc_closed_ma");
     const history = historySection(ma9.prompt);
     // 历史含最新（第 8 轮，未截断的「乙」）；第 1 轮已掉出 6 轮窗口。
-    expect(history).toContain(`动作：${action("乙")}`);
+    expect(history).toContain(`"action":"${action("乙")}"`);
     expect(history).not.toContain("甲");
     // 较早那条独立召回：记忆段恰好一条，正文就是被截断的同一串。
     const longMemories = memoryLines(ma9.prompt).filter((l) => l.includes("aaaa"));

@@ -3,21 +3,74 @@
     "npcId": "npc_closed_lin",
     "identity": "林静，图书馆流通部管理员，闭架库老馆员。你话少，记性好。",
     "relationship": "林晓是图书馆学生助理，你认识她，但只是工作上的照面。",
-    "shareable": [
-      "闭架库平时不开，借阅要馆员签字。",
-      "今晚闭架库确实有人值班，但值班表和钥匙去向要按馆里的规矩核对工作证后才说。"
+    "addresses": {
+      "player": "林晓（图书馆学生助理）",
+      "npc_closed_lin": "你",
+      "npc_closed_yan": "顾老师（古籍部）",
+      "npc_closed_ma": "陈默（同寝室学生）",
+      "npc_closed_zhou": "陆馆长",
+      "npc_closed_jin": "食堂老赵",
+      "npc_closed_bai": "老许（刑警）",
+      "npc_closed_lu": "保卫处老孙"
+    },
+    "scenes": {
+      "loc_library": {
+        "label": "图书馆一楼流通台",
+        "text": "一楼流通台的灯亮着，借还书台前没有别人；楼上闭架库方向拉起警戒线，你在一楼看不见里面的情况。"
+      }
+    },
+    "memorySuppress": [
+      "地点在图书馆"
     ],
-    "witnessed": [
-      "你今晚在一楼流通台值班，20:10 前后听见三楼有人喊保安。"
-    ],
-    "rumors": [
-      "馆里最近在查 1985 年捐赠的旧账，你不想沾。"
-    ],
-    "unknown": [
-      "周文英是谁杀的，你没有看见。"
-    ],
-    "withheld": [
-      "值班人的姓名和两把钥匙的去向，要等对方拿出工作证、说明来意再讲。"
+    "facts": [
+      {
+        "id": "lin_share_closed",
+        "text": "闭架库平时不开，借阅要馆员签字。",
+        "source": "record",
+        "stance": "shareable"
+      },
+      {
+        "id": "lin_share_duty",
+        "text": "今晚闭架库确实有人值班。",
+        "source": "record",
+        "stance": "shareable"
+      },
+      {
+        "id": "lin_witness_floor1",
+        "text": "你今晚在一楼流通台值班，20:10 前后听见楼上有人喊保安。",
+        "source": "witness",
+        "stance": "witnessed"
+      },
+      {
+        "id": "lin_rumor_1985",
+        "text": "馆里最近在查 1985 年捐赠的旧账，你不想沾。",
+        "source": "hearsay",
+        "stance": "rumor"
+      },
+      {
+        "id": "lin_unknown_killer",
+        "text": "周文英是谁杀的，你没有看见。",
+        "source": "self",
+        "stance": "unknown"
+      },
+      {
+        "id": "lin_withheld_duty",
+        "text": "值班人的姓名和两把钥匙的去向，要等对方拿出工作证、说明来意再讲。",
+        "source": "self",
+        "stance": "withheld",
+        "activeWhen": {
+          "beforeStep": "t2"
+        }
+      },
+      {
+        "id": "lin_assumption_lock",
+        "text": "现场初步判断（未经证实）：闭架库的门可能从里面锁着，死者口袋里有一把钥匙。",
+        "source": "inference",
+        "stance": "assumption",
+        "activeWhen": {
+          "beforeStep": "t5"
+        }
+      }
     ],
     "secret": [
       "今晚闭架库值班的是周文英；闭架库只有两把钥匙，一把在她身上，一把在古籍部。"
@@ -27,21 +80,77 @@
     "npcId": "npc_closed_yan",
     "identity": "顾青，古籍部老师，1985 年捐赠人顾明远的儿子。你讲版本学，体面，怕查旧账。",
     "relationship": "林晓是图书馆学生助理，你在馆里见过她，但不熟。",
-    "shareable": [
-      "1985 年那批古籍是父亲顾明远捐的，由馆里经手。",
-      "古籍部的备用钥匙平时放在办公室抽屉里。"
+    "addresses": {
+      "player": "林晓（图书馆学生助理）",
+      "npc_closed_lin": "林馆员",
+      "npc_closed_yan": "你",
+      "npc_closed_ma": "陈默（图书馆学生助理）",
+      "npc_closed_zhou": "陆馆长",
+      "npc_closed_jin": "食堂老赵（旧书商）",
+      "npc_closed_bai": "老许（刑警）",
+      "npc_closed_lu": "保卫处老孙"
+    },
+    "scenes": {
+      "loc_teaching_1": {
+        "label": "第一教学楼古籍部",
+        "text": "古籍部办公室，日光灯管有一根在响；1985 年的捐赠名册锁在这层办公室。"
+      }
+    },
+    "memorySuppress": [
+      "地点在图书馆"
     ],
-    "witnessed": [
-      "今晚 17:30 你在一食堂晚宴。"
-    ],
-    "rumors": [
-      "周文英最近在翻 1985 年捐赠名册。"
-    ],
-    "unknown": [
-      "闭架库门锁为什么从里面锁上，你给不出解释。"
-    ],
-    "withheld": [
-      "你有一件不愿让馆里查到的旧账；被问到时先绕开，不要主动交代。"
+    "facts": [
+      {
+        "id": "yan_share_donation",
+        "text": "1985 年那批古籍是父亲顾明远捐的，由馆里经手。",
+        "source": "record",
+        "stance": "shareable"
+      },
+      {
+        "id": "yan_share_key",
+        "text": "古籍部的备用钥匙平时放在办公室抽屉里。",
+        "source": "record",
+        "stance": "shareable"
+      },
+      {
+        "id": "yan_witness_dinner",
+        "text": "今晚 17:30 你在一食堂晚宴。",
+        "source": "witness",
+        "stance": "witnessed"
+      },
+      {
+        "id": "yan_rumor_roster",
+        "text": "周文英最近在翻 1985 年捐赠名册。",
+        "source": "hearsay",
+        "stance": "rumor"
+      },
+      {
+        "id": "yan_unknown_lock",
+        "text": "闭架库门锁为什么从里面锁上，你给不出解释。",
+        "source": "self",
+        "stance": "unknown",
+        "activeWhen": {
+          "beforeStep": "t5"
+        }
+      },
+      {
+        "id": "yan_withheld_account",
+        "text": "你有一件不愿让馆里查到的旧账；被问到时先绕开，不要主动交代。",
+        "source": "self",
+        "stance": "withheld",
+        "activeWhen": {
+          "beforeStep": "t14"
+        }
+      },
+      {
+        "id": "yan_assumption_lock",
+        "text": "现场初步判断（未经证实）：闭架库的门可能从里面锁着，死者口袋里有一把钥匙。",
+        "source": "inference",
+        "stance": "assumption",
+        "activeWhen": {
+          "beforeStep": "t5"
+        }
+      }
     ],
     "secret": [
       "你私配过闭架库钥匙，也不愿留下部门钥匙的进出登记；17:50 到 18:15 之间有二十五分钟空白。",
@@ -52,21 +161,68 @@
     "npcId": "npc_closed_ma",
     "identity": "陈默，林晓的同寝室室友，也是图书馆学生助理。你嘴碎，怕担责。",
     "relationship": "林晓是你同寝室的室友，你认识她，平时会借她的东西。",
-    "shareable": [
-      "你今天下午在图书馆做学生助理的活。",
-      "你 17:50 已经回宿舍，室友能证明。"
+    "addresses": {
+      "player": "林晓（同寝室室友）",
+      "npc_closed_lin": "林馆员",
+      "npc_closed_yan": "顾老师",
+      "npc_closed_ma": "你",
+      "npc_closed_zhou": "陆馆长",
+      "npc_closed_jin": "食堂老赵",
+      "npc_closed_bai": "老许（刑警）",
+      "npc_closed_lu": "保卫处老孙"
+    },
+    "scenes": {
+      "loc_canteen": {
+        "label": "一食堂小卖部",
+        "text": "一食堂小卖部，晚饭后的油烟味还没散；旧书按斤收，账本压在柜台下面。"
+      }
+    },
+    "memorySuppress": [
+      "地点在图书馆"
     ],
-    "witnessed": [
-      "17:25 左右你在图书馆侧门附近。"
-    ],
-    "rumors": [
-      "保卫处在查 17:25 侧门的刷卡记录。"
-    ],
-    "unknown": [
-      "谁杀了周文英，你不知道。"
-    ],
-    "withheld": [
-      "你有一件不愿让警察知道的私事；被问到时先绕开，不要主动承认。"
+    "facts": [
+      {
+        "id": "ma_share_work",
+        "text": "你今天下午在图书馆做学生助理的活。",
+        "source": "self",
+        "stance": "shareable"
+      },
+      {
+        "id": "ma_share_dorm",
+        "text": "你 17:50 已经回宿舍，室友能证明。",
+        "source": "witness",
+        "stance": "witnessed"
+      },
+      {
+        "id": "ma_rumor_card",
+        "text": "保卫处在查 17:25 侧门的刷卡记录。",
+        "source": "hearsay",
+        "stance": "rumor"
+      },
+      {
+        "id": "ma_unknown_killer",
+        "text": "谁杀了周文英，你不知道。",
+        "source": "self",
+        "stance": "unknown"
+      },
+      {
+        "id": "ma_withheld_private",
+        "text": "你有一件不愿让警察知道的私事；被问到时先绕开，不要主动承认。",
+        "source": "self",
+        "stance": "withheld",
+        "activeWhen": {
+          "beforeStep": "t4"
+        }
+      },
+      {
+        "id": "ma_assumption_lock",
+        "text": "现场初步判断（未经证实）：闭架库的门可能从里面锁着，死者口袋里有一把钥匙。",
+        "source": "inference",
+        "stance": "assumption",
+        "activeWhen": {
+          "beforeStep": "t5"
+        }
+      }
     ],
     "secret": [
       "你借了林晓的校园卡，17:25 刷开图书馆侧门，进去拿了一本复本；你怕被当成凶手。"
@@ -76,43 +232,143 @@
     "npcId": "npc_closed_zhou",
     "identity": "陆廷，图书馆馆长。你场面话满分，急着保住学校评估。",
     "relationship": "林晓是图书馆学生助理，你认得她这张脸。",
-    "shareable": [
-      "1985 年古籍捐赠仪式由你经手。",
-      "18:20 你去过图书馆后门找周文英谈名册。"
+    "addresses": {
+      "player": "林晓（图书馆学生助理）",
+      "npc_closed_lin": "林静",
+      "npc_closed_yan": "顾青",
+      "npc_closed_ma": "陈默",
+      "npc_closed_zhou": "你",
+      "npc_closed_jin": "老赵",
+      "npc_closed_bai": "老许（刑警）",
+      "npc_closed_lu": "老孙"
+    },
+    "scenes": {
+      "loc_teaching_1": {
+        "label": "第一教学楼古籍部办公室外",
+        "text": "第一教学楼古籍部办公室外，日光灯管有一根在响；你约了人谈 1985 年的名册。"
+      }
+    },
+    "memorySuppress": [
+      "地点在图书馆"
     ],
-    "witnessed": [
-      "你 17:55 在登记簿上签了字，18:15 还在校外饭店，服务员能证明。"
-    ],
-    "rumors": [
-      "学校明天在大学生活动中心有更名仪式，命案不能影响评估。"
-    ],
-    "unknown": [
-      "周文英具体怎么死的，你没有亲眼看见。"
-    ],
-    "withheld": [
-      "你想把命案和 1985 年旧账一起压下去；被问到时先推给学校处理。"
+    "facts": [
+      {
+        "id": "zhou_share_donation",
+        "text": "1985 年古籍捐赠仪式由你经手。",
+        "source": "record",
+        "stance": "shareable"
+      },
+      {
+        "id": "zhou_share_backdoor",
+        "text": "18:20 你去过图书馆后门找周文英谈名册。",
+        "source": "self",
+        "stance": "shareable"
+      },
+      {
+        "id": "zhou_witness_alibi",
+        "text": "你 17:55 在登记簿上签了字，18:15 还在校外饭店，服务员能证明。",
+        "source": "witness",
+        "stance": "witnessed"
+      },
+      {
+        "id": "zhou_rumor_ceremony",
+        "text": "学校明天在大学生活动中心有更名仪式，命案不能影响评估。",
+        "source": "hearsay",
+        "stance": "rumor"
+      },
+      {
+        "id": "zhou_unknown_death",
+        "text": "周文英具体怎么死的，你没有亲眼看见。",
+        "source": "self",
+        "stance": "unknown"
+      },
+      {
+        "id": "zhou_withheld_pressure",
+        "text": "你想把命案和 1985 年旧账一起压下去；被问到时先推给学校处理。",
+        "source": "self",
+        "stance": "withheld",
+        "activeWhen": {
+          "beforeStep": "t10"
+        }
+      },
+      {
+        "id": "zhou_assumption_lock",
+        "text": "现场初步判断（未经证实）：闭架库的门可能从里面锁着，死者口袋里有一把钥匙。",
+        "source": "inference",
+        "stance": "assumption",
+        "activeWhen": {
+          "beforeStep": "t5"
+        }
+      }
     ],
     "secret": []
   },
   {
     "npcId": "npc_closed_jin",
     "identity": "老赵，一食堂小卖部老板，私下收旧书。你认钱不认人。",
-    "relationship": "林晓是常来食堂的学生，你见过她，不知道她叫什么。",
-    "shareable": [
-      "你收旧书，按品相和印章开价。",
-      "学校查进货单的时候，你什么都不承认。"
+    "relationship": "那个常来食堂的学生，你见过她，不知道她叫什么。",
+    "addresses": {
+      "player": "那位学生（不知道名字）",
+      "npc_closed_lin": "图书馆的女馆员",
+      "npc_closed_yan": "穿旧西装的男人",
+      "npc_closed_ma": "那个学生助理",
+      "npc_closed_zhou": "陆馆长",
+      "npc_closed_jin": "你",
+      "npc_closed_bai": "刑警",
+      "npc_closed_lu": "保安"
+    },
+    "scenes": {
+      "loc_canteen": {
+        "label": "一食堂小卖部",
+        "text": "一食堂小卖部，油锅刚停；旧书堆在柜台后面，账本压在柜台下面。"
+      }
+    },
+    "memorySuppress": [
+      "地点在图书馆"
     ],
-    "witnessed": [
-      "上周有人拿一套馆藏章齐全的《四库全书总目》来卖，穿旧西装。"
-    ],
-    "rumors": [
-      "馆里丢过书，但没人敢明说。"
-    ],
-    "unknown": [
-      "卖书的人叫什么、住哪里，你没有问。"
-    ],
-    "withheld": [
-      "你有一批来路不太干净的旧书；被问到时先报个价，不要承认收过馆里的东西。"
+    "facts": [
+      {
+        "id": "jin_share_oldbooks",
+        "text": "你收旧书，按品相和印章开价。",
+        "source": "self",
+        "stance": "shareable"
+      },
+      {
+        "id": "jin_share_no_invoice",
+        "text": "学校查进货单的时候，你什么都不承认。",
+        "source": "self",
+        "stance": "shareable"
+      },
+      {
+        "id": "jin_rumor_lost",
+        "text": "馆里丢过书，但没人敢明说。",
+        "source": "hearsay",
+        "stance": "rumor"
+      },
+      {
+        "id": "jin_unknown_seller",
+        "text": "卖书的人叫什么、住哪里，你没有问。",
+        "source": "self",
+        "stance": "unknown"
+      },
+      {
+        "id": "jin_withheld_books",
+        "text": "你有一批来路不太干净的旧书；被问到时先报个价，不要承认收过馆里的东西。",
+        "source": "self",
+        "stance": "withheld",
+        "activeWhen": {
+          "beforeStep": "t8"
+        }
+      },
+      {
+        "id": "jin_assumption_lock",
+        "text": "现场初步判断（未经证实）：闭架库的门可能从里面锁着，死者口袋里有一把钥匙。",
+        "source": "inference",
+        "stance": "assumption",
+        "activeWhen": {
+          "beforeStep": "t5"
+        }
+      }
     ],
     "secret": [
       "你收了那套馆藏章齐全的《四库全书总目》，账本最后一笔停在 10 月 20 日。"
@@ -122,21 +378,68 @@
     "npcId": "npc_closed_bai",
     "identity": "老许，刑警，负责闭架库命案。你只认证据，不急着抓人。",
     "relationship": "林晓是图书馆学生助理，你允许她看证物袋里的书柜钥匙。",
-    "shareable": [
-      "法医说周文英后脑被从后上方一击，几秒内失去意识。",
-      "没有亲眼看见门从里面锁上，先前只是你的判断。"
+    "addresses": {
+      "player": "林晓（图书馆学生助理）",
+      "npc_closed_lin": "林静",
+      "npc_closed_yan": "顾青",
+      "npc_closed_ma": "陈默",
+      "npc_closed_zhou": "陆廷",
+      "npc_closed_jin": "老赵",
+      "npc_closed_bai": "你",
+      "npc_closed_lu": "老孙"
+    },
+    "scenes": {
+      "loc_health": {
+        "label": "校医院走廊",
+        "text": "校医院走廊，消毒水味很重；你在核对案卷和物证，需要时会调阅报告。"
+      }
+    },
+    "memorySuppress": [
+      "地点在图书馆"
     ],
-    "witnessed": [
-      "你到现场时门是撬开的，周文英躺在门内第一排书架旁。"
-    ],
-    "rumors": [
-      "馆里的人都在互相打听，没人肯先交底。"
-    ],
-    "unknown": [
-      "凶手是谁、凶器在哪里，还要等物证比对。"
-    ],
-    "withheld": [
-      "在对方把门锁划痕、刷卡记录或物证摆出来之前，你只按程序回答，不凭口供定案。"
+    "facts": [
+      {
+        "id": "bai_share_forensic",
+        "text": "法医说周文英后脑被从后上方一击，几秒内失去意识。",
+        "source": "record",
+        "stance": "withheld",
+        "discloseWhen": {
+          "stepAtLeast": "t5"
+        }
+      },
+      {
+        "id": "bai_share_doubt",
+        "text": "你没有亲眼看见门从里面锁上，先前只是你的判断。",
+        "source": "self",
+        "stance": "shareable"
+      },
+      {
+        "id": "bai_witness_pried",
+        "text": "你到现场时门是撬开的，周文英躺在门内第一排书架旁。",
+        "source": "witness",
+        "stance": "witnessed"
+      },
+      {
+        "id": "bai_rumor_all",
+        "text": "馆里的人都在互相打听，没人肯先交底。",
+        "source": "hearsay",
+        "stance": "rumor"
+      },
+      {
+        "id": "bai_unknown_killer",
+        "text": "凶手是谁、凶器在哪里，还要等物证比对。",
+        "source": "self",
+        "stance": "unknown"
+      },
+      {
+        "id": "bai_withheld_procedure",
+        "text": "在对方把门锁划痕、刷卡记录或物证摆出来之前，你只按程序回答，不凭口供定案。",
+        "source": "self",
+        "stance": "withheld",
+        "activeWhen": {
+          "beforeStep": "t5"
+        }
+      }
     ],
     "secret": []
   },
@@ -144,21 +447,68 @@
     "npcId": "npc_closed_lu",
     "identity": "老孙，保卫处夜班，在闭架库外巡逻。你怕丢工作，嘴硬心软。",
     "relationship": "林晓是图书馆学生助理，你夜里见过她进出。",
-    "shareable": [
-      "你今晚在操场侧门附近巡逻。",
-      "监控缺了 18:00 到 18:10 的十分钟。"
+    "addresses": {
+      "player": "林晓（图书馆学生助理）",
+      "npc_closed_lin": "林馆员",
+      "npc_closed_yan": "顾老师",
+      "npc_closed_ma": "陈默",
+      "npc_closed_zhou": "陆馆长",
+      "npc_closed_jin": "老赵",
+      "npc_closed_bai": "老许（刑警）",
+      "npc_closed_lu": "你"
+    },
+    "scenes": {
+      "loc_playground": {
+        "label": "操场侧门",
+        "text": "操场侧门，路灯坏了一盏；18:00 到 18:10 的监控是空的。"
+      }
+    },
+    "memorySuppress": [
+      "地点在图书馆"
     ],
-    "witnessed": [
-      "18:10 你看见一个穿旧西装的人推着书车从闭架库方向出来。"
-    ],
-    "rumors": [
-      "保卫处记录里，馆长 18:20 到过图书馆后门。"
-    ],
-    "unknown": [
-      "那个穿旧西装的人是谁，你没有看清脸。"
-    ],
-    "withheld": [
-      "你今晚离过岗；被问到时先说自己什么都没看见，不要主动提书车。"
+    "facts": [
+      {
+        "id": "lu_share_patrol",
+        "text": "你今晚在操场侧门附近巡逻。",
+        "source": "self",
+        "stance": "shareable"
+      },
+      {
+        "id": "lu_share_camera",
+        "text": "监控缺了 18:00 到 18:10 的十分钟。",
+        "source": "record",
+        "stance": "shareable"
+      },
+      {
+        "id": "lu_rumor_director",
+        "text": "保卫处记录里，馆长 18:20 到过图书馆后门。",
+        "source": "hearsay",
+        "stance": "rumor"
+      },
+      {
+        "id": "lu_unknown_face",
+        "text": "那个穿旧西装的人是谁，你没有看清脸。",
+        "source": "self",
+        "stance": "unknown"
+      },
+      {
+        "id": "lu_withheld_absence",
+        "text": "你今晚离过岗；被问到时先说自己什么都没看见，不要主动提书车。",
+        "source": "self",
+        "stance": "withheld",
+        "activeWhen": {
+          "beforeStep": "t9"
+        }
+      },
+      {
+        "id": "lu_assumption_lock",
+        "text": "现场初步判断（未经证实）：闭架库的门可能从里面锁着，死者口袋里有一把钥匙。",
+        "source": "inference",
+        "stance": "assumption",
+        "activeWhen": {
+          "beforeStep": "t5"
+        }
+      }
     ],
     "secret": [
       "18:00 到 18:10 你离岗抽烟，所以没敢跟警察说看见了书车。"

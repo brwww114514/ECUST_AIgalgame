@@ -156,24 +156,26 @@ try {
   const npcIds = Object.values(state0.entities).filter((entity) => entity.kind === "npc").map((entity) => entity.id);
   const locOf = (id: string) => state0.links.find((link) => link.kind === "located_in" && link.from === id)?.to;
   const actualLocs = [...new Set(npcIds.map(locOf).filter((loc): loc is string => typeof loc === "string"))];
+  const seedIds = seedEvents
+    .map((entry) => (entry.payload as { memoryId?: unknown }).memoryId)
+    .filter((id): id is string => typeof id === "string");
   if (seedEvents.length === 0) {
-    finding("seed-memory-missing", "事件日志里没有带“闭架”tag 的 seed memory");
+    // G1a：闭架身份/关系/场景改由 closedStacksKnowledge 投影，不再写固定地点 seed。
+    ok("seed-memory-location", `闭架房间没有 seed memory（实际 locId=${actualLocs.join(",")}）；身份/关系由 story 投影提供，不依赖随机召回`);
+    const initialView = closedStacksKnowledge(state0, "npc_closed_lin");
+    if (!initialView?.profile?.includes("林静")) {
+      finding("story-profile-missing", "没有 seed memory 时，林静的 story 投影也没有身份/关系");
+    }
   } else {
     const staticLocs = seedEvents.filter((entry) => {
       const content = (entry.payload as { content?: unknown }).content;
       return typeof content === "string" && content.includes("地点在图书馆");
     });
-    if (seedEvents.length < npcIds.length) {
-      finding("seed-memory-count", `seed memory ${seedEvents.length} 条，少于 NPC ${npcIds.length} 个`);
-    } else if (staticLocs.length === seedEvents.length && seedEvents.length >= npcIds.length) {
+    if (staticLocs.length === seedEvents.length && seedEvents.length >= npcIds.length) {
       finding("seed-memory-location", `${seedEvents.length}/${npcIds.length} 个 NPC 的 seed memory 都写“地点在图书馆”，实际 locId=${actualLocs.join(",")}`);
     } else {
       ok("seed-memory-location", `seed=${seedEvents.length}, 静态图书馆=${staticLocs.length}`);
     }
-
-    const seedIds = seedEvents
-      .map((entry) => (entry.payload as { memoryId?: unknown }).memoryId)
-      .filter((id): id is string => typeof id === "string");
     const liveSeed = seedIds.filter((id) => deps.memory.has(id));
     if (seedIds.length === 0) {
       finding("seed-memory-no-id", "seed memory.written 事件缺少 memoryId，无法核对投影");
@@ -184,17 +186,12 @@ try {
     } else {
       ok("seed-memory-not-ingested", `seed memory 已 ingest ${liveSeed.length}/${seedIds.length}`);
     }
-
-    const recall = await deps.memory.recall({
-      roomId, ownerId: "npc_closed_lin", budgetTokens: 500,
-      nowTurn: (state0.clock.day ?? 0) * 100 + (state0.clock.tick ?? 0), tags: ["图书馆"], about: [actorId],
-    });
-    if (recall.length === 0) {
-      finding("seed-memory-recall-empty", `林静在图书馆 recall 为空；seed 未 ingest，评分未实测（历史 0.30 为按权重推算，不是本轮测量）`);
-    } else {
-      ok("seed-memory-recall", `recall ${recall.length} 条`);
-    }
   }
+  const recall = await deps.memory.recall({
+    roomId, ownerId: "npc_closed_lin", budgetTokens: 500,
+    nowTurn: (state0.clock.day ?? 0) * 100 + (state0.clock.tick ?? 0), tags: ["图书馆"], about: [actorId],
+  });
+  note(`林静开局 memory.recall=${recall.length} 条；必要身份/关系由 story 投影提供，不把 recall 当唯一真源`);
 
   // ---------------------------------------------------------------- 2) 同 ID 拒绝重放
   await inspect(app, path, "t1", "lib_stretcher");
@@ -258,9 +255,11 @@ try {
   } else if (!linView) {
     finding("lin-knowledge-missing", "t1 已接受，但 closedStacksKnowledge 没有返回 Lin 的视图");
   } else if (linView.withheld.length > 0) {
-    finding("withheld-after-unlock", `t1 证词已交付，但 Lin 的 withheld 仍有 ${linView.withheld.length} 条（首条：${linView.withheld[0]}）`);
+    finding("withheld-after-unlock", `t1 证词已交付，但 Lin 的 withheld 仍有 ${linView.withheld.length} 条（首条：${linView.withheld[0]?.text}）`);
+  } else if (!JSON.stringify(linView.witnessed).includes("周文英今晚值班")) {
+    finding("t1-testimony-not-in-view", "t1 已接受，但 Lin 的 projection 没有正式证词");
   } else {
-    ok("withheld-after-unlock", "解锁后 withheld 已清空");
+    ok("withheld-after-unlock", "解锁后 withheld 已清空，正式证词进入 projection");
   }
 
   // ---------------------------------------------------------------- 4) 实际走完 t2/t3/t4，再查 premise
@@ -291,15 +290,18 @@ try {
   const state4 = await deps.store.snapshot(roomId);
   const step4 = state4.entities[actorId]?.attrs.story_step;
   const lin4 = closedStacksKnowledge(state4, "npc_closed_lin");
-  const premise = lin4?.premise.join("｜") ?? "";
   const t4Unlocked = testimonyUnlocked(state4, "npc_closed_bai", "t4");
+  const bai4 = closedStacksKnowledge(state4, "npc_closed_bai");
   if (!t4Unlocked) finding("t4-testimony-not-unlocked", `t4 接受后 testimonyUnlocked=false，step=${String(step4)}`);
   if (!lin4) {
     finding("premise-missing", `t4 后 closedStacksKnowledge 没有返回 Lin 的视图，step=${String(step4)}`);
-  } else if (premise.includes("门从里面锁着") || premise.includes("钥匙在她口袋里")) {
-    finding("stale-premise-after-t4", `t1–t4 实际完成（step=${String(step4)}），共享 premise 仍含旧判断：“${premise.slice(0, 120)}”；t4 证词只说明“从里面锁”是未经证实的判断、锁孔有划痕、口袋钥匙是书柜钥匙；数据没有“警方破门”事实，不能据此说门被撬开`);
+  } else if (JSON.stringify(lin4).includes("门从里面锁着") || JSON.stringify(lin4).includes("钥匙在她口袋里")) {
+    finding("stale-premise-after-t4", `t1–t4 实际完成（step=${String(step4)}），Lin projection 仍含旧判断；t4 证词只说明“从里面锁”是未经证实的判断、锁孔有划痕、口袋钥匙是书柜钥匙；数据没有“警方破门”事实，不能据此说门被撬开`);
   } else {
-    ok("stale-premise-after-t4", "t4 后 premise 已不含旧反锁判断");
+    ok("stale-premise-after-t4", "t4 后 projection 不再出现旧反锁/口袋门钥匙");
+  }
+  if (JSON.stringify(bai4).includes("等尸检报告")) {
+    finding("bai-stale-report-wait", "t4 已完成，老许的 projection 仍写“等尸检报告”");
   }
 
   // ---------------------------------------------------------------- 5) 旁听 notice / target 自指（直接函数边界）
@@ -378,7 +380,18 @@ try {
   });
   const oldState = await deps.store.snapshot(old.roomId);
   const shown = [...evidenceShownToNpc(oldState, "npc_closed_lin")];
-  note(`模拟旧档：直接 attr.set 到 t4，不是真实迁移；evidenceShownToNpc 直接函数返回 ${shown.length} 条（[${shown.join(",")}]）`);
+  const oldLin = closedStacksKnowledge(oldState, "npc_closed_lin");
+  const oldText = JSON.stringify(oldLin);
+  if (shown.length > 0) {
+    finding("old-save-shown-backfill", `模拟 step-only 旧档：evidenceShownToNpc 回填了 ${shown.length} 条 require（[${shown.join(",")}]），不能凭步数推断出示`);
+  } else {
+    ok("old-save-shown-backfill", "step-only 旧档没有回填出示过的 require");
+  }
+  if (!oldText.includes("旧档推断") || !oldText.includes("周文英今晚值班")) {
+    finding("old-save-testimony-missing", "step-only 旧档没有从已完成步骤推断本人已交付证词");
+  } else {
+    ok("old-save-testimony", "step-only 旧档只推断本人已交付证词，并标“旧档推断”");
+  }
 
   // ---------------------------------------------------------------- 8) 重启：记忆投影、聊天重放、历史
   const memoryIds = newMemoryRows.map((row) => row.memoryId).filter((id) => id.length > 0);

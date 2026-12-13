@@ -4,7 +4,7 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import type { ActorId, Memory, MemoryRecord, Registry, RoomId, Store, Turn, TurnEvent, WorldState } from "../../../packages/shared/src/contract/types.ts";
+import type { ActorId, Envelope, Memory, MemoryRecord, Registry, RoomId, Store, Turn, TurnEvent, WorldState } from "../../../packages/shared/src/contract/types.ts";
 import type { ConversationEvent, GossipEvent, MessageDigest, UtteranceModeDef } from "../../../packages/shared/src/contract/v2.ts";
 import { isDeductionAction, type DeductionService } from "./deduction.service.ts";
 import { projectEventsForPlayer, projectProposalsForPlayer, playerOf, projectStateForPlayer, projectTurnEventForPlayer } from "./outbound-secrets.ts";
@@ -60,7 +60,12 @@ export interface AppDeps {
   /** 解锁"玩家知道了这些 NPC 的名字"（回合文本里对方自报姓名后调用，见 name-unlock.ts） */
   learnNpcNames?(roomId: string, npcIds: string[]): Promise<void>;
   /** 读取账号维度的私忆档案（GET /api/v1/me）；记忆是日志投影，这里只读 */
-  memory: Memory & { all(roomId: string): MemoryRecord[]; get?(memoryId: string): MemoryRecord | undefined };
+  memory: Memory & {
+    all(roomId: string): MemoryRecord[];
+    get?(memoryId: string): MemoryRecord | undefined;
+    /** 事件索引可以可选 ingest；只允许已 applied 的事件进入，调用方负责顺序。 */
+    ingest?(env: Envelope): void;
+  };
   createRoom(mode: "solo" | "coop", userId?: string, scenarioId?: string): Promise<{ roomId: string; actorId: string }>;
   /** 开发期账号：没有登录态时用 GALGAME_DEV_USER 兜底（上线接登录中间件后删掉） */
   devUser?: string;
@@ -1163,6 +1168,8 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
               message: "核对结果写入失败，进度未推进；请刷新后重试。",
             });
           }
+          // 与 conversation.step 的提交路径一致：只有真正 applied 的事件才进入 live memory。
+          for (const ev of result.events) deps.memory.ingest?.(ev);
         }
         const after = out.proposals?.length ? await store.snapshot(roomId) : state;
         return maskNamesDeep({
@@ -1219,6 +1226,7 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             message: "结局写入失败，进度未推进；请刷新后重试。",
           });
         }
+        for (const ev of result.events) deps.memory.ingest?.(ev);
         const after = await store.snapshot(roomId);
         const chosen = closedEndings.find(({ id }) => id === parsed.data.choice);
         return maskNamesDeep({

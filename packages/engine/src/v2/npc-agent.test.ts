@@ -98,13 +98,13 @@ describe("v2 NPC agent（每个 NPC 独立一次 LLM）", () => {
 
   it("剧情：独立动态段、不与世界设定混在一起；deps.story 按 NPC 取视图", async () => {
     const story = {
-      premise: ["副本被撕"],
+      premise: [{ text: "副本被撕" }],
       profile: "你的立场",
-      known: ["你知道 A"],
-      suspects: ["你怀疑 B"],
-      unknown: ["你不知道 C"],
-      withheld: ["不能主动说 D"],
-      witnessed: ["见证 E"],
+      known: [{ text: "你知道 A", source: "档案" }],
+      suspects: [{ text: "你怀疑 B" }],
+      unknown: [{ text: "你不知道 C" }],
+      withheld: [{ text: "不能主动说 D" }],
+      witnessed: [{ text: "见证 E" }],
     };
     const prompt = buildNpcPrompt(
       { ...base, world: { authorNote: "作者注", entries: ["世界条目"] }, story },
@@ -142,6 +142,22 @@ describe("v2 NPC agent（每个 NPC 独立一次 LLM）", () => {
     });
     await agent.decide({ ...base, loc: { locName: "图书馆" } });
     expect(captured).toContain("【剧情·基础】");
+  });
+
+  it("memorySuppress 只删旧 seed 整行，独立记忆仍保留", () => {
+    const story = {
+      premise: [{ text: "副本被撕" }],
+      known: [{ text: "你知道 A" }],
+      suspects: [], unknown: [], withheld: [], witnessed: [],
+      memorySuppress: ["地点在图书馆"],
+    };
+    const prompt = buildNpcPrompt({
+      ...base,
+      story,
+      memoryText: "- [第1天] 你是林静，今晚是十月二十八日 20:10 左右，地点在图书馆。\n- [第2天] 你收过一本旧书。",
+    }, modes, policy);
+    expect(prompt).not.toContain("地点在图书馆");
+    expect(prompt).toContain("你收过一本旧书");
   });
 
   it("非 JSON 输出降级 silent；提示词静态协议在动态段之前", async () => {

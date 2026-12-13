@@ -73,7 +73,7 @@ import { DeductionService } from "./deduction.service.ts";
 import { guardLlm, loadProtectedKeys, protectedKeysProvider } from "./proposal-guard.ts";
 import { installDeductionAudit } from "./deduction.audit.ts";
 import type { AppDeps } from "./routes.ts";
-import { closedKnowledgeById, closedProfiles, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
+import { closedProfiles, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { startClosedStacks } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
 import { DEFAULT_JEV_TIMEOUT_MS, OpenRouterDecisionsClient, type JevQuestions } from "./jev-client.ts";
@@ -233,7 +233,7 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
 
   // 开局剧本 / NPC 公开档案是内容数据（content/scenarios/*.json）；缺文件 = 无预设，不影响启动
   const scenarios = await loadScenarios(path.join(contentDir, "scenarios"));
-  scenarios.npcs.push(...closedProfiles.map(({ memory: _memory, ...profile }) => profile));
+  scenarios.npcs.push(...closedProfiles);
   // 作者注 / 关键词世界设定：纯内容层，缺文件就整段省略
   const lorebook = await loadLorebook(contentDir);
 
@@ -899,50 +899,45 @@ publicOrigin: cfg.publicOrigin,
       ops.push({ op: "scene.set", args: { locId: startLoc, presentIds: startPresent }, reason: "开场" });
       if (isClosedStacks) ops.push(...startClosedStacks(actorId));
 
-      // 「陌生人」的第一手记忆：每个 NPC 都不认识这个新来的玩家。
-      // 提示词（S7/S8）只吃 NPC 记忆，这是在不改引擎的前提下让模型知道
-      // "对面是个没见过的同学、不知道名字"的唯一通道；玩家自述/问名字后
-      // content/modules/introduce 会补一条带名字的记忆，之后模型才会用称呼。
-      //
-      // 注意：memory.write 只允许写"自己的"记忆（引擎按 cause.actorId 校验），
-      // 所以每个 NPC 用**自己的 actorId** 单独提交一条，不能在同一个 system 批次里代写。
-      for (const npc of roomWorld.npcs) {
-        const closedProfile = isClosedStacks ? closedKnowledgeById.get(npc.id) : undefined;
-        const introduction = closedProfile
-          ? `${closedProfile.identity}\n${closedProfile.relationship}\n今晚是十月二十八日 20:10 左右，地点在图书馆。玩家是来查案的林晓；你对她说的话可能是猜测，不要替她确认你没见过的真相。`
-          : "你还不认识这位新同学：之前没有见过他，也不知道他叫什么名字。他若来搭话，先弄清他是谁。";
-        const memCause = {
-          v: 1 as const,
-          id: `evt_boot_${roomId}_mem_${npc.id}`,
-          roomId,
-          seq: store.seq(roomId) + 1,
-          ts: now(),
-          actorId: npc.id,
-          type: "room.bootstrap" as const,
-          payload: {},
-        };
-        const memRes = await arbiter.apply(
-          roomId,
-          [
-            {
-              op: "memory.write",
-              args: {
-                ownerId: npc.id,
-                content: introduction,
-                tags: closedProfile ? ["认识", "同一所学校", "闭架"] : ["认识", "新同学"],
-                salience: closedProfile ? 8 : 3,
-                visibility: "private",
-                about: [actorId],
-                // 有账号时带上 userId：私忆按账号隔离（否则会混进别的账号的档案）
-                ...(typeof userId === "string" && userId ? { userId } : {}),
+      // 通用房间的「陌生人」第一手记忆；《闭架》的身份/关系/场景由剧本投影提供，
+      // 不再往记忆里塞固定地点或第二套身份，避免随机召回与 scene/lorebook 重复注入。
+      if (!isClosedStacks) {
+        for (const npc of roomWorld.npcs) {
+          const introduction = "你还不认识这位新同学：之前没有见过他，也不知道他叫什么名字。他若来搭话，先弄清他是谁。";
+          const memCause = {
+            v: 1 as const,
+            id: `evt_boot_${roomId}_mem_${npc.id}`,
+            roomId,
+            seq: store.seq(roomId) + 1,
+            ts: now(),
+            actorId: npc.id,
+            type: "room.bootstrap" as const,
+            payload: {},
+          };
+          const memRes = await arbiter.apply(
+            roomId,
+            [
+              {
+                op: "memory.write",
+                args: {
+                  ownerId: npc.id,
+                  content: introduction,
+                  tags: ["认识", "新同学"],
+                  salience: 3,
+                  visibility: "private",
+                  about: [actorId],
+                  // 有账号时带上 userId：私忆按账号隔离（否则会混进别的账号的档案）
+                  ...(typeof userId === "string" && userId ? { userId } : {}),
+                },
+                reason: "开局：NPC 与玩家互不相识",
               },
-              reason: "开局：NPC 与玩家互不相识",
-            },
-          ],
-          memCause,
-        );
-        if (!memRes.ok) {
-          throw new Error(`建房间失败（陌生人记忆）: ${JSON.stringify(memRes.rejected.slice(0, 2))}`);
+            ],
+            memCause,
+          );
+          if (!memRes.ok) {
+            throw new Error(`建房间失败（陌生人记忆）: ${JSON.stringify(memRes.rejected.slice(0, 2))}`);
+          }
+          for (const ev of memRes.events) memory.ingest(ev);
         }
       }
 
@@ -954,6 +949,7 @@ publicOrigin: cfg.publicOrigin,
       if (!res.ok || res.rejected.length > 0) {
         throw new Error(`建房间失败: ${JSON.stringify(res.rejected.slice(0, 3))}`);
       }
+      for (const ev of res.events) memory.ingest(ev);
       return { roomId, actorId };
     },
   };

@@ -137,35 +137,42 @@ export function missingRequiredEvidence(player: Entity, taskIndex: number): stri
   return task.requires.filter((evidenceId) => !held.has(evidenceId));
 }
 
-/** 逐 NPC 已见证据：属性 + 已完成证词步骤的回填（只回填剧本交付过的证词）。 */
+/**
+ * 逐 NPC 已见证据：只认真实写入的 story_known_evidence。
+ * 不再按 step 回填 requires——旧档只能推断“本人已交付证词”，不能推断玩家出示过全部物证。
+ */
 export function evidenceShownToNpc(state: Readonly<WorldState>, npcId: string): Set<string> {
-  const entity = state.entities[npcId];
-  const shown = new Set(parseIds(entity?.attrs["story_known_evidence"]));
+  return new Set(parseIds(state.entities[npcId]?.attrs["story_known_evidence"]));
+}
+
+export interface DeliveredTestimony {
+  id: string;
+  taskId: string;
+  text: string;
+  /** 旧档没有 story_testimony 时，按已完成步骤推断；必须向模型标明来源。 */
+  inferred: boolean;
+}
+
+/** 本人已交付的证词：真实记录优先；旧档仅在推进过该步时补一条带 inferred 标记的记录。 */
+export function deliveredTestimony(state: Readonly<WorldState>, npcId: string): DeliveredTestimony[] {
+  const actual = new Set(parseIds(state.entities[npcId]?.attrs["story_testimony"]));
   const member = state.room.members.find(({ role }) => role === "player");
   const player = member ? state.entities[member.actorId] : undefined;
-  if (!player || !hasClosedStacks(player)) return shown;
+  if (!player || !hasClosedStacks(player)) return [];
   const completed = closedCompleted(player);
-  for (const [index, task] of closedTasks.entries()) {
-    if (index >= completed || task.testimony?.npcId !== npcId) continue;
-    for (const evidenceId of task.requires) shown.add(evidenceId);
-  }
-  return shown;
+  return closedTasks.flatMap((task, index) => {
+    const testimony = task.testimony;
+    if (!testimony || testimony.npcId !== npcId) return [];
+    const delivered = actual.has(testimony.id) || completed > index;
+    if (!delivered) return [];
+    return [{ id: testimony.id, taskId: task.id, text: testimony.text, inferred: !actual.has(testimony.id) }];
+  });
 }
 
 export function testimonyUnlocked(state: Readonly<WorldState>, npcId: string, taskId: string): boolean {
-  const task = closedTasks.find((entry) => entry.id === taskId);
-  if (!task?.testimony || task.testimony.npcId !== npcId) return false;
-  const member = state.room.members.find(({ role }) => role === "player");
-  const player = member ? state.entities[member.actorId] : undefined;
-  if (!player || !hasClosedStacks(player)) return false;
-  if (closedCompleted(player) > closedTasks.findIndex((entry) => entry.id === taskId)) return true;
-  return parseIds(state.entities[npcId]?.attrs["story_testimony"]).includes(task.testimony.id);
+  return deliveredTestimony(state, npcId).some((entry) => entry.taskId === taskId);
 }
 
-export function recentSceneNote(state: Readonly<WorldState>): string {
-  const locId = state.room.scene.locId ?? "";
-  return closedStacks.setting.sceneNotes[locId] ?? "";
-}
 
 export function closedInvestigation(player: Entity, state?: Readonly<WorldState>) {
   const { step, index, ending } = closedProgress(player);

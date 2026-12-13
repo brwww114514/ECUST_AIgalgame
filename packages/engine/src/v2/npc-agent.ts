@@ -43,24 +43,45 @@ export interface PresentActor {
 /**
  * 结构化剧情视图（engine/v2 内部形状，不进 shared 契约）。
  *
- * 只描述"这个 NPC 自己知道什么"：共享前提 + 本人背景 + 可主动说/只怀疑/不知道/不能主动说/亲历见证。
- * 不承载别的 NPC 的保密项；不要塞进 worldInfo（世界设定是全局 lorebook，剧情是逐 NPC 的）。
+ * 只描述"这个 NPC 自己知道什么"：本人位置/眼前场景 + 事实来源 + 可主动说/只怀疑/
+ * 不知道/不能主动说/亲历见证。不承载别的 NPC 的保密项，也不放原始 secret。
  */
+export interface StoryLine {
+  text: string;
+  /** 人类可读的来源标签；由剧本投影层给出，引擎只追加展示。 */
+  source?: string;
+}
+
+export interface StoryLocation {
+  locId: string;
+  locName: string;
+  /** 该角色自己的位置称谓（如“图书馆一楼流通台”），不是玩家视角的地点名。 */
+  label: string;
+}
+
 export interface NpcStoryView {
-  /** 剧情基础：所有在场 NPC 共有的前提与叙事约束 */
-  premise: readonly string[];
-  /** 你的人物背景：立场/动机（只给本人） */
+  /** 剧情基础：公开信息、时间与行为边界；不是“所有 NPC 的共享心理”。 */
+  premise: readonly StoryLine[];
+  /** 你的人物背景：身份、关系、称呼与动机（只给本人） */
   profile?: string;
+  /** 你对在场者的称呼；用 ActorId 映射，渲染层只取显示名。 */
+  addresses?: Readonly<Record<string, string>>;
+  /** 该角色实时所在地点；缺失表示不在当前房间/不应暴露地点。 */
+  location?: StoryLocation;
+  /** 该角色本人视角的局部场景，不用玩家的 sceneText。 */
+  scene?: readonly StoryLine[];
   /** 你知道且可以主动说的 */
-  known: readonly string[];
+  known: readonly StoryLine[];
   /** 你只怀疑、不能当事实说的 */
-  suspects: readonly string[];
+  suspects: readonly StoryLine[];
   /** 你明确不知道的 */
-  unknown: readonly string[];
+  unknown: readonly StoryLine[];
   /** 你知道但不能主动说、被问也不确认的 */
-  withheld: readonly string[];
+  withheld: readonly StoryLine[];
   /** 你亲历并共同核验过的档案 */
-  witnessed: readonly string[];
+  witnessed: readonly StoryLine[];
+  /** 旧档 seed 记忆整行抑制词；只删旧拼接，不屏蔽独立记忆。 */
+  memorySuppress?: readonly string[];
 }
 
 export interface NpcPromptArgs {
@@ -84,8 +105,10 @@ export interface NpcPromptArgs {
   listening: boolean;
   /** 在场者清单（供模型判断"谁在"） */
   present?: readonly PresentActor[];
-  /** 当前地点（显示名 + id） */
+  /** 当前地点（显示名 + id）；有 story.location 时由 NpcAgent 覆盖为该角色自己的位置 */
   loc?: { locId?: string; locName?: string };
+  /** 该 NPC 对在场者的称呼；仅 story 投影提供，缺省用 present.name */
+  aliases?: Readonly<Record<string, string>>;
   /** 内容层世界观（作者注 + 关键词条目）；由服务端从 content/lorebook.json 选，缺省不注入 */
   world?: { authorNote?: string; entries: readonly string[] };
   /** 当前 NPC 的结构化剧情视图；缺省不注入剧情段 */
@@ -154,25 +177,42 @@ function nameOf(args: NpcPromptArgs, who: ActorId): string {
   return nameFor(args.present, who);
 }
 
-export function nameFor(present: readonly PresentActor[] | undefined, who: ActorId): string {
+export function nameFor(
+  present: readonly PresentActor[] | undefined,
+  who: ActorId,
+  aliases?: Readonly<Record<string, string>>,
+): string {
   if (present) {
     const hit = present.find((p) => p.id === who);
-    // 玩家实体名是「你」，投递行里一律显示「玩家」（审阅 #144：target=玩家 曾被渲染成「→ 你（你是旁听）」）
-    if (hit) return hit.kind === "plr" || hit.id.startsWith("plr_") ? PLAYER_LABEL : hit.name;
+    if (hit) {
+      // 剧本视角优先使用角色自己的称呼；未知者由数据给角色称谓，不自动暴露真名。
+      if (aliases?.[hit.id]) return aliases[hit.id]!;
+      // 玩家实体名是「你」，投递行里一律显示「玩家」（审阅 #144：target=玩家 曾被渲染成「→ 你（你是旁听）」）
+      return hit.kind === "plr" || hit.id.startsWith("plr_") ? PLAYER_LABEL : hit.name;
+    }
   }
+  const alias = aliases?.[who];
+  if (alias) return alias;
   return who;
 }
 
 /** 投递行语义化（#131）：目标行「→ 你」、旁听行「→ 他（你是旁听）」、公开行「公开说」 */
-export function formatDeliveryFor(npcId: ActorId, present: readonly PresentActor[] | undefined, d: Delivery): string {
+export function formatDeliveryFor(
+  npcId: ActorId,
+  present: readonly PresentActor[] | undefined,
+  d: Delivery,
+  aliases?: Readonly<Record<string, string>>,
+): string {
   const speakerIsMe = d.speaker === npcId;
+  const speakerIsPlayer = d.speaker === PLAYER_LABEL || d.speaker.startsWith("plr_");
   const speaker = speakerIsMe
     ? "你"
-    : d.speaker === PLAYER_LABEL || d.speaker.startsWith("plr_")
+    : speakerIsPlayer
       ? PLAYER_LABEL
-      : nameFor(present, d.speaker);
+      : nameFor(present, d.speaker, aliases);
   const body = [d.content, d.action, d.notice].filter((x): x is string => typeof x === "string" && x !== "").join(" / ");
-  const text = speaker === PLAYER_LABEL ? wrapPlayerText(body, PLAYER_LABEL) : body;
+  // 玩家界面身份保持「玩家」；角色自己的称呼只出现在 present/关系段，不混进投递协议。
+  const text = speakerIsPlayer ? wrapPlayerText(body, PLAYER_LABEL) : body;
   const ch = d.channels.join("+");
   const target = d.target;
   if (!target || target === "all") {
@@ -183,14 +223,14 @@ export function formatDeliveryFor(npcId: ActorId, present: readonly PresentActor
   }
   // 自己说的话不是「旁听」：投给玩家的密语/定向话显示「你说 → 玩家」
   if (speakerIsMe) {
-    return `${speaker}说 → ${nameFor(present, target)}（${ch}）：${text}`;
+    return `${speaker}说 → ${nameFor(present, target, aliases)}（${ch}）：${text}`;
   }
-  return `${speaker} → ${nameFor(present, target)}（你是旁听，${ch}）：${text}`;
+  return `${speaker} → ${nameFor(present, target, aliases)}（你是旁听，${ch}）：${text}`;
 }
 
-/** 兼容旧调用：等价于 formatDeliveryFor(args.npcId, args.present, d) */
+/** 兼容旧调用：等价于 formatDeliveryFor(args.npcId, args.present, d, args.aliases) */
 export function formatDelivery(args: NpcPromptArgs, d: Delivery): string {
-  return formatDeliveryFor(args.npcId, args.present, d);
+  return formatDeliveryFor(args.npcId, args.present, d, args.aliases);
 }
 
 
@@ -204,14 +244,19 @@ function worldContextText(args: NpcPromptArgs): string {
 }
 
 /** 剧情段：独立成块，固定顺序；缺失的分组直接省略。 */
+function storyRow(row: StoryLine): string {
+  return `- ${row.text}${row.source ? `（来源：${row.source}）` : ""}`;
+}
+
 function storyPromptLines(story: NpcStoryView): string[] {
   const lines: string[] = [];
-  const block = (title: string, rows: readonly string[]) => {
+  const block = (title: string, rows: readonly StoryLine[]) => {
     if (rows.length === 0) return;
-    lines.push(`【剧情·${title}】`, ...rows.map((row) => `- ${row}`));
+    lines.push(`【剧情·${title}】`, ...rows.map(storyRow));
   };
   block("基础", story.premise);
   if (story.profile) lines.push("【剧情·你的人物背景】", story.profile);
+  block("你眼前的场景", story.scene ?? []);
   block("你知道的", story.known);
   block("你只怀疑的", story.suspects);
   block("你不知道的", story.unknown);
@@ -219,10 +264,10 @@ function storyPromptLines(story: NpcStoryView): string[] {
     lines.push(
       "【剧情·你知道但不能主动说】",
       "这些内容只影响你的反应；被问到时也不要确认或转述。若档案已经公开，只谈玩家能核验的那份档案。",
-      ...story.withheld.map((row) => `- ${row}`),
+      ...story.withheld.map(storyRow),
     );
   }
-  block("你亲眼见证的", story.witnessed);
+  block("你亲历并共同核验的", story.witnessed);
   return lines;
 }
 
@@ -248,12 +293,26 @@ export function buildNpcPrompt(args: NpcPromptArgs, modes: Map<string, Utterance
     ...(args.world?.entries?.length ? ["【世界设定·关键词触发】", ...args.world.entries.map((e) => `- ${e}`)] : []),
   ].join("\n");
 
+  const alias = (id: string, fallback: string) => args.story?.addresses?.[id] ?? fallback;
   const presentLine = args.present?.length
-    ? args.present.map((p) => (p.kind === "plr" ? `- ${p.id}（玩家）` : `- ${p.id}（${p.name}，${KIND_LABEL[p.kind] ?? p.kind}）`)).join("\n")
+    ? args.present.map((p) => {
+        const label = alias(p.id, p.kind === "plr" || p.id.startsWith("plr_") ? PLAYER_LABEL : p.name);
+        // 剧情视角不暴露底层 ActorId；普通房间保持原格式，避免破坏既有提示词。
+        return args.story
+          ? `- ${label}（${p.kind === "plr" ? "玩家" : (KIND_LABEL[p.kind] ?? p.kind)}）`
+          : p.kind === "plr" ? `- ${p.id}（玩家）` : `- ${p.id}（${p.name}，${KIND_LABEL[p.kind] ?? p.kind}）`;
+      }).join("\n")
     : "- （看不到别人）";
-  const locText = args.loc?.locName
-    ? `【当前地点】${args.loc.locName}${args.loc.locId ? `（${args.loc.locId}）` : ""}`
-    : `【当前地点】${args.state.room.scene.locId ?? "未知"}`;
+  const locText = args.story
+    ? args.story.location
+      ? `【当前地点】${args.story.location.label}`
+      : "【当前地点】未知"
+    : args.loc?.locName
+      ? `【当前地点】${args.loc.locName}${args.loc.locId ? `（${args.loc.locId}）` : ""}`
+      : `【当前地点】${args.state.room.scene.locId ?? "未知"}`;
+  const memoryText = args.story?.memorySuppress?.length
+    ? args.memoryText.split("\n").filter((row) => !args.story!.memorySuppress!.some((part) => row.includes(part))).join("\n")
+    : args.memoryText;
   const history = args.history?.length
     ? args.history.map((h) => `第${h.turn}轮 ${h.text}`).join("\n")
     : "（没有更早的对话）";
@@ -263,11 +322,12 @@ export function buildNpcPrompt(args: NpcPromptArgs, modes: Map<string, Utterance
 
   const dynamic: string[] = [
     ...(args.story ? storyPromptLines(args.story) : []),
-    `【你】${args.npcId}（${args.npcName}）`,
+    args.story ? `【你】${args.npcName}` : `【你】${args.npcId}（${args.npcName}）`,
     `【在场者】\n${presentLine}`,
-    args.sceneText || "（暂无场景信息）",
+    // 剧情视图已经有本人视角的场景；不能再叠玩家视角的 sceneText。
+    ...(args.story ? [] : [args.sceneText || "（暂无场景信息）"]),
     locText,
-    args.memoryText || "（暂无相关记忆）",
+    memoryText || "（暂无相关记忆）",
     `【更早的对话】\n${history}`,
     `【这一轮】\n${received}`,
   ];
@@ -308,7 +368,11 @@ export class NpcAgent {
     const promptArgs = {
       ...args,
       ...(world && (world.authorNote || world.entries.length) ? { world } : {}),
-      ...(story ? { story } : {}),
+      ...(story ? {
+        story,
+        ...(story.location ? { loc: { locId: story.location.locId, locName: story.location.locName } } : {}),
+        ...(story.addresses ? { aliases: story.addresses } : {}),
+      } : {}),
     };
     const prompt = this.deps.buildPrompt?.(promptArgs) ?? buildNpcPrompt(promptArgs, this.deps.modes, this.deps.policy);
     // 只能思考时用更小的输出上限；说话时用正常上限

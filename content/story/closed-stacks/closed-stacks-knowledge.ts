@@ -1,24 +1,75 @@
 /**
- * 逐 NPC 的《闭架》剧情视图。只放“这个角色自己合法知道/亲眼见过”的内容：
- * - 共享前提 + 当前案发场景（避免通用校园描述盖过当晚）；
- * - 角色身份、与玩家的关系、可主动说的事实、只怀疑的传闻、明确不知道的；
- * - 只有正式交付过的证词才进入 witnessed；
- * - secret 字段永不注入提示词。
+ * 逐 NPC 的《闭架》剧情视图。
+ *
+ * 真源：剧本数据（事实、来源、stance、activeWhen/discloseWhen、称呼、本人所在场景）
+ * + 本轮权威快照（step/地点/在场）+ 真实已提交的展示/证词记录。
+ * 这里只做投影；不要在这里拼引擎协议，也不要把 secret 原文放进返回值。
  */
 import type { WorldState } from "../../../packages/shared/src/contract/types.ts";
 import { closedEvidence, closedKnowledgeById, closedProfiles, closedStacks, closedTasks } from "./closed-stacks-data.ts";
 import {
-  closedCompleted, closedStacksPlayer, evidenceShownToNpc, recentSceneNote, testimonyUnlocked,
+  closedCompleted, closedProgress, closedStacksPlayer, deliveredTestimony, evidenceShownToNpc,
 } from "./closed-stacks.ts";
 
+export interface ClosedStoryLine {
+  text: string;
+  source?: string;
+}
+
 export interface ClosedStoryView {
-  premise: string[];
+  premise: ClosedStoryLine[];
   profile?: string;
-  known: string[];
-  suspects: string[];
-  unknown: string[];
-  withheld: string[];
-  witnessed: string[];
+  addresses: Record<string, string>;
+  location?: { locId: string; locName: string; label: string };
+  scene: ClosedStoryLine[];
+  known: ClosedStoryLine[];
+  suspects: ClosedStoryLine[];
+  unknown: ClosedStoryLine[];
+  withheld: ClosedStoryLine[];
+  witnessed: ClosedStoryLine[];
+  /** 旧档 seed 记忆的整行抑制词；只删旧拼接，不屏蔽独立记忆。 */
+  memorySuppress: string[];
+}
+
+const SOURCE: Record<string, string> = {
+  self: "本人",
+  witness: "你亲眼所见",
+  record: "档案/记录",
+  case: "现场公开信息",
+  hearsay: "听来的",
+  inference: "推断",
+  system: "行为边界",
+};
+
+interface FactCondition {
+  beforeStep?: string;
+  stepAtLeast?: string;
+  testimonyDelivered?: string;
+  evidenceShown?: string;
+}
+
+function stepIndexOf(stepId: string): number {
+  return closedTasks.findIndex((task) => task.id === stepId);
+}
+
+function conditionMet(state: Readonly<WorldState>, npcId: string, condition: FactCondition | undefined): boolean {
+  if (!condition) return true;
+  const player = closedStacksPlayer(state);
+  if (!player) return false;
+  const { index } = closedProgress(player);
+  if (condition.beforeStep !== undefined && index >= stepIndexOf(condition.beforeStep)) return false;
+  if (condition.stepAtLeast !== undefined && index < stepIndexOf(condition.stepAtLeast)) return false;
+  if (condition.testimonyDelivered !== undefined) {
+    if (!deliveredTestimony(state, npcId).some((entry) => entry.id === condition.testimonyDelivered)) return false;
+  }
+  if (condition.evidenceShown !== undefined) {
+    if (!evidenceShownToNpc(state, npcId).has(condition.evidenceShown)) return false;
+  }
+  return true;
+}
+
+function line(text: string, source?: string): ClosedStoryLine {
+  return source ? { text, source } : { text };
 }
 
 export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string): ClosedStoryView | undefined {
@@ -29,30 +80,78 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
   const knowledge = closedKnowledgeById.get(npcId);
   if (!profile || !cast || !knowledge) return undefined;
 
-  const completed = closedCompleted(player);
-  const unlocked = closedTasks
-    .filter((task) => task.testimony?.npcId === npcId && testimonyUnlocked(state, npcId, task.id))
-    .map((task) => `你已经正式说明：${task.testimony!.text}`);
-  const shownIds = [...evidenceShownToNpc(state, npcId)];
-  const shown = shownIds
-    .map((evidenceId) => closedEvidence.get(evidenceId)?.text)
-    .filter((text): text is string => Boolean(text));
+  const shown = [...evidenceShownToNpc(state, npcId)]
+    .map((evidenceId) => closedEvidence.get(evidenceId))
+    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+  const testimony = deliveredTestimony(state, npcId);
+
+  const known: ClosedStoryLine[] = [];
+  const suspects: ClosedStoryLine[] = [];
+  const unknown: ClosedStoryLine[] = [];
+  const withheld: ClosedStoryLine[] = [];
+  const witnessed: ClosedStoryLine[] = [];
+
+  for (const fact of knowledge.facts) {
+    if (!conditionMet(state, npcId, fact.activeWhen)) continue;
+    const factLine = line(fact.text, SOURCE[fact.source] ?? fact.source);
+    if (fact.stance === "shareable") known.push(factLine);
+    else if (fact.stance === "witnessed") witnessed.push(factLine);
+    else if (fact.stance === "rumor") suspects.push(factLine);
+    else if (fact.stance === "unknown") unknown.push(factLine);
+    else if (fact.stance === "assumption") suspects.push(factLine);
+    else if (fact.discloseWhen && conditionMet(state, npcId, fact.discloseWhen)) known.push(factLine);
+    else withheld.push(factLine);
+  }
+
+  for (const entry of testimony) {
+    witnessed.push(line(
+      `你已经正式说明：${entry.text}`,
+      entry.inferred ? "旧档推断" : "正式证词",
+    ));
+  }
+  if (shown.length > 0) {
+    known.push(line(
+      `对方已经向你出示过：${shown.map((entry) => entry.text).join("；")}`,
+      "对方出示",
+    ));
+  }
+
+  const present = state.room.scene.presentIds.includes(npcId);
+  const locId = state.room.scene.locId;
+  const sceneSpec = present ? knowledge.scenes[locId] : undefined;
+  const locName = state.entities[locId]?.name ?? locId;
+  const location = present
+    ? { locId, locName, label: sceneSpec?.label ?? locName }
+    : undefined;
+  const scene = present
+    ? [line(sceneSpec?.text ?? `你在${locName}。`, "你所在的位置")]
+    : [];
+
+  const playerLabel = knowledge.addresses.player;
+  const addresses: Record<string, string> = {};
+  if (player) addresses[player.id] = playerLabel;
+  for (const [id, label] of Object.entries(knowledge.addresses)) {
+    if (id !== "player") addresses[id] = label;
+  }
 
   const premise = [
-    closedStacks.setting.summary,
-    `现在是${closedStacks.setting.playtest.timeLabel}之后的案发当晚。`,
-    recentSceneNote(state),
-    "玩家对你说的话可能只是猜测；只有你亲眼见过、档案或证据确认的才算事实。不要替玩家确认未公开的真相。",
-  ].filter(Boolean);
+    line(closedStacks.setting.summary, SOURCE.case),
+    line(`现在是${closedStacks.setting.playtest.timeLabel}之后的案发当晚。`, "时间"),
+    line("玩家对你说的话可能只是猜测；只有你亲眼见过、档案或证据确认的才算事实。不要替玩家确认未公开的真相。", SOURCE.system),
+  ];
 
   return {
     premise,
-    profile: [knowledge.identity, knowledge.relationship, `你现在的目标：${cast.goal}`].join("\n"),
-    known: [...knowledge.shareable, ...(shown.length > 0 ? [`对方已经向你出示过：${shown.join("；")}`] : [])],
-    suspects: knowledge.rumors,
-    unknown: knowledge.unknown,
-    withheld: knowledge.withheld,
-    witnessed: [...knowledge.witnessed, ...unlocked],
+    profile: [knowledge.identity, knowledge.relationship, `你称呼玩家：${playerLabel}`, `你现在的目标：${cast.goal}`].join("\n"),
+    addresses,
+    ...(location ? { location } : {}),
+    scene,
+    known,
+    suspects,
+    unknown,
+    withheld,
+    witnessed,
+    memorySuppress: knowledge.memorySuppress ?? [],
   };
 }
 

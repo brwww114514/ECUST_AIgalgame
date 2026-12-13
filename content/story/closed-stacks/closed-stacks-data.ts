@@ -35,7 +35,7 @@ const Script = z.object({
 });
 const Profile = z.object({
   id: text, role: text, traits: notes, line: text, mutter: text,
-  appearance: text, memory: text,
+  appearance: text,
 });
 const Testimony = z.object({ id: text, npcId: text, text });
 const Task = z.object({
@@ -66,10 +66,30 @@ const Case = z.object({
   evidence: z.array(Evidence).min(1),
   endings: z.array(Ending).length(4),
 });
+const FactCondition = z.object({
+  beforeStep: text.optional(),
+  stepAtLeast: text.optional(),
+  testimonyDelivered: text.optional(),
+  evidenceShown: text.optional(),
+}).strict();
+const FactSource = z.enum(["self", "witness", "record", "case", "hearsay", "inference", "system"]);
+const FactStance = z.enum(["shareable", "witnessed", "rumor", "unknown", "withheld", "assumption"]);
+const KnowledgeFact = z.object({
+  id: text,
+  text,
+  source: FactSource,
+  stance: FactStance,
+  activeWhen: FactCondition.optional(),
+  discloseWhen: FactCondition.optional(),
+}).strict();
+const SceneView = z.object({ label: text, text });
 const Knowledge = z.object({
   npcId: text, identity: text, relationship: text,
-  shareable: notes, witnessed: notes, rumors: notes, unknown: notes,
-  withheld: notes, secret: notes,
+  addresses: z.record(text),
+  scenes: z.record(SceneView),
+  facts: z.array(KnowledgeFact).min(1),
+  memorySuppress: notes.default([]),
+  secret: notes,
 });
 
 export const closedStacks = Script.parse(scriptJson);
@@ -120,7 +140,26 @@ const badTasks = closedTasks.some((task, index) =>
   (task.doneOnTalk !== undefined && !task.testimony) ||
   (task.testimony !== undefined && task.testimony.npcId !== task.doneOnTalk),
 );
-const badKnowledge = closedKnowledge.some((entry) => !npcs.has(entry.npcId));
+const factIds = new Set<string>();
+const testimonyIds = new Set(testimonies.map((entry) => entry.id));
+function badCondition(condition: { beforeStep?: string; stepAtLeast?: string; testimonyDelivered?: string; evidenceShown?: string } | undefined): boolean {
+  if (!condition) return false;
+  return (condition.beforeStep !== undefined && !stepIndex.has(condition.beforeStep)) ||
+    (condition.stepAtLeast !== undefined && !stepIndex.has(condition.stepAtLeast)) ||
+    (condition.testimonyDelivered !== undefined && !testimonyIds.has(condition.testimonyDelivered)) ||
+    (condition.evidenceShown !== undefined && !evidenceIds.has(condition.evidenceShown));
+}
+const badKnowledge = closedKnowledge.some((entry) =>
+  !npcs.has(entry.npcId) ||
+  !entry.addresses.player ||
+  Object.keys(entry.addresses).some((key) => key !== "player" && !npcs.has(key)) ||
+  Object.keys(entry.scenes).some((locId) => !locs.has(locId)) ||
+  entry.facts.some((fact) => {
+    if (factIds.has(fact.id)) return true;
+    factIds.add(fact.id);
+    return badCondition(fact.activeWhen) || badCondition(fact.discloseWhen);
+  }),
+);
 const badEnding = new Set(closedCase.endings.map(({ id }) => id)).size !== 4 ||
   new Set(closedCase.endings.map(({ route }) => route)).size !== 4;
 const badSteps = closedTasks.at(-1)!.yield.length !== 0 ||

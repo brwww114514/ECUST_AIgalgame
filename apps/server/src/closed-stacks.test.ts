@@ -342,8 +342,12 @@ it("旧《闭架》档只按已完成步骤回填交付过的线索，不猜查�
     expect(ids).not.toContain("ev_door_lock");
     expect(view.verify?.missing.map((entry) => entry.id)).toContain("ev_door_lock");
     const shownLin = evidenceShownToNpc(state, "npc_closed_lin");
-    expect([...shownLin]).toEqual(expect.arrayContaining(["ev_work_id", "ev_keyboard"]));
-    expect(shownLin).not.toContain("ev_card_record");
+    // 旧档只有 step；不能据此认定玩家向林静出示过 ev_work_id/ev_keyboard。
+    expect([...shownLin]).toEqual([]);
+    const linView = knowledgeDiagnostics(state, "npc_closed_lin")!;
+    expect(linView.text).toContain("旧档推断");
+    expect(linView.text).toContain("周文英今晚值班");
+    expect(linView.text).not.toContain("ev_work_id");
   } finally {
     await app.close();
     await rm(dataDir, { recursive: true, force: true });

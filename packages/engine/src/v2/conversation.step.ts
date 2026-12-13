@@ -216,7 +216,8 @@ function historyFor(ctx: StepCtx, npcId: ActorId): HistoryLine[] {
   for (const r of rounds) {
     for (const d of r.deliveries) {
       if (d.to !== npcId) continue;
-      lines.push({ turn: r.turn, text: formatDeliveryFor(npcId, ctx.actors, d) });
+      const content = fitMemoryContent(`${d.content ?? ""}${d.action ? ` (${d.action})` : ""}`.trim());
+      lines.push({ turn: r.turn, text: formatDeliveryFor(npcId, ctx.actors, d), ...(content ? { content } : {}) });
     }
   }
   let total = 0;
@@ -359,11 +360,21 @@ async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResul
       ...(loc.locName ? { tags: [loc.locName] } : {}),
       about: [ctx.playerId, utterance?.speaker].filter((x): x is ActorId => typeof x === "string" && x !== ""),
     });
+    const history = historyFor(ctx, npcId);
+    // 历史里已经有的“自己说过”不再在记忆段重复；保留带回合的真实历史，只去重。
+    const historyContents = new Set(history.flatMap((line) => (line.content ? [line.content] : [])));
     const own = ownSpeechLines(recentBySession.get(s) ?? [], npcId)
       .split("\n")
       .filter(Boolean)
-      .map((line) => ({ content: line, line, tags: [] as string[] }));
-    const memoryEntries = mergeMemoryEntries(own, memoryEntriesFor(recalled, loc.locName));
+      .map((line) => ({
+        content: line.replace(/^-\s*\[[^\]]*\]\s*你说过：/, "").trim(),
+        line,
+        tags: [] as string[],
+      }))
+      .filter((entry) => !historyContents.has(entry.content));
+    const recalledEntries = memoryEntriesFor(recalled, loc.locName)
+      .filter((entry) => !(historyContents.has(entry.content) && entry.tags?.includes("dialogue")));
+    const memoryEntries = mergeMemoryEntries(own, recalledEntries);
     const memoryText = memoryEntries.map((entry) => entry.line).join("\n");
     const r = await deps.npc.decide({
       npcId,
@@ -371,7 +382,7 @@ async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResul
       turnKey: s.turn,
       state,
       deliveries: hits,
-      history: historyFor(ctx, npcId),
+      history,
       sceneText: deps.scene.render(s.id),
       memoryText,
       memoryEntries,

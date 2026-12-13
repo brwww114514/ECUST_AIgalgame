@@ -23,6 +23,30 @@ import { LlmSwitch } from "./llm-switch.ts";
 import { registerRoutes } from "./routes.ts";
 
 const headers = { origin: "https://galgame.test", "x-user-id": "u_g1a" };
+
+const LEGACY_SEEDS_7335306: Readonly<Record<string, string>> = {
+  npc_closed_lin: `林静，图书馆流通部管理员，闭架库老馆员。你话少，记性好。
+林晓是图书馆学生助理，你认识她，但只是工作上的照面。
+今晚是十月二十八日 20:10 左右，地点在图书馆。玩家是来查案的林晓；你对她说的话可能是猜测，不要替她确认你没见过的真相。`,
+  npc_closed_yan: `顾青，古籍部老师，1985 年捐赠人顾明远的儿子。你讲版本学，体面，怕查旧账。
+林晓是图书馆学生助理，你在馆里见过她，但不熟。
+今晚是十月二十八日 20:10 左右，地点在图书馆。玩家是来查案的林晓；你对她说的话可能是猜测，不要替她确认你没见过的真相。`,
+  npc_closed_ma: `陈默，林晓的同寝室室友，也是图书馆学生助理。你嘴碎，怕担责。
+林晓是你同寝室的室友，你认识她，平时会借她的东西。
+今晚是十月二十八日 20:10 左右，地点在图书馆。玩家是来查案的林晓；你对她说的话可能是猜测，不要替她确认你没见过的真相。`,
+  npc_closed_zhou: `陆廷，图书馆馆长。你场面话满分，急着保住学校评估。
+林晓是图书馆学生助理，你认得她这张脸。
+今晚是十月二十八日 20:10 左右，地点在图书馆。玩家是来查案的林晓；你对她说的话可能是猜测，不要替她确认你没见过的真相。`,
+  npc_closed_jin: `老赵，一食堂小卖部老板，私下收旧书。你认钱不认人。
+林晓是常来食堂的学生，你见过她，不知道她叫什么。
+今晚是十月二十八日 20:10 左右，地点在图书馆。玩家是来查案的林晓；你对她说的话可能是猜测，不要替她确认你没见过的真相。`,
+  npc_closed_bai: `老许，刑警，负责闭架库命案。你只认证据，不急着抓人。
+林晓是图书馆学生助理，你允许她看证物袋里的书柜钥匙。
+今晚是十月二十八日 20:10 左右，地点在图书馆。玩家是来查案的林晓；你对她说的话可能是猜测，不要替她确认你没见过的真相。`,
+  npc_closed_lu: `老孙，保卫处夜班，在闭架库外巡逻。你怕丢工作，嘴硬心软。
+林晓是图书馆学生助理，你夜里见过她进出。
+今晚是十月二十八日 20:10 左右，地点在图书馆。玩家是来查案的林晓；你对她说的话可能是猜测，不要替她确认你没见过的真相。`,
+};
 const prevScan = process.env.GALGAME_GOSSIP_SCAN_MS;
 afterAll(() => {
   if (prevScan === undefined) delete process.env.GALGAME_GOSSIP_SCAN_MS;
@@ -149,6 +173,26 @@ function accept() {
   return { decide: async () => ({ answers: {
     verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1, grounded: 1,
   } }) };
+}
+
+async function appendLegacyMemory(f: Fx, npcId: string, content: string, tags: string[]): Promise<void> {
+  const seq = (await f.deps.store.events(f.roomId, 0)).length + 1;
+  const cause = {
+    v: 1 as const,
+    id: `evt_legacy_${f.roomId}_${seq}`,
+    roomId: f.roomId,
+    seq,
+    ts: Date.now(),
+    actorId: npcId,
+    type: "room.bootstrap" as const,
+    payload: {},
+  };
+  const res = await f.deps.arbiter.apply(f.roomId, [{
+    op: "memory.write",
+    args: { ownerId: npcId, content, tags, salience: 8, visibility: "private", about: [f.actorId] },
+    reason: "7335306 legacy fixture",
+  }], cause);
+  expect(res.ok, JSON.stringify(res)).toBe(true);
 }
 
 async function advance(f: Fx, stepCount: number, start = 0): Promise<void> {
@@ -335,6 +379,90 @@ it("G1a 生产 SSE 寻址：林晓称呼可落到玩家，未知/自指/陌生�
     const jinDelivery = hush.find((e) => e.type === "conversation.utterance" && e.data.delivery.to === "npc_closed_jin");
     expect(playerDelivery?.data.delivery.content).toBe("收到。");
     expect(jinDelivery?.data.delivery.content).toBeUndefined();
+  } finally {
+    f.restore();
+    await f.app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("G1a 核对后权威顺序：旧回避不双计，正式交付压在本轮输入前", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g1a-authority-"));
+  const f = await boot(dataDir);
+  try {
+    f.deps.storyJudge = accept();
+    await inspect(f, "t1", "lib_stretcher");
+    f.model.content = "我不接这个话，先把来意说清楚。";
+    const avoided = await talkSse(f, "npc_closed_lin", "工作证上写着周文英，她今晚是在这里值班吗？");
+    expect(avoided.some((e) => e.type === "conversation.committed")).toBe(true);
+
+    const v = await verify(f, {
+      step: "t1", target: "npc_closed_lin",
+      text: "我把工作证给你看：上面写着周文英，闭架库管理员。她今晚是在这里值班吗？",
+      clientTurnId: "g1a-authority-t1",
+    });
+    expect(v.statusCode, v.body).toBe(200);
+    expect(v.json().accepted, v.body).toBe(true);
+
+    f.model.content = "我没说谁。名字是你先递过来的。";
+    await talkSse(f, "npc_closed_lin", "你刚才说谁值班？她今晚为什么会在这里？");
+    const prompt = f.calls.at(-1)!.prompt;
+    // 旧回避只在真实历史里保留一份；不能同时作为“你说过”和“更早的对话”重复。
+    expect(prompt.split("我不接这个话").length - 1).toBe(1);
+    const oldLine = prompt.indexOf("我不接这个话");
+    expect(oldLine).toBeGreaterThan(prompt.indexOf("【更早的对话】"));
+    const authority = prompt.indexOf("【已发生·权威顺序】");
+    expect(authority).toBeGreaterThan(prompt.indexOf("【更早的对话】"));
+    expect(authority).toBeLessThan(prompt.indexOf("【这一轮】"));
+    expect(prompt).toContain("第1步核对后");
+    expect(prompt).toContain("周文英今晚值班");
+    // t1 已交付，但 t2 的钥匙使用细节仍未解锁，不能因权威段被提前注入。
+    expect(prompt).not.toContain("另一把在古籍部");
+  } finally {
+    f.restore();
+    await f.app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("G1a 旧 seed：7335306 七人真实原文整条识别，老赵重启召回后仍被过滤", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g1a-legacy-"));
+  let f = await boot(dataDir);
+  try {
+    const snapshot = await f.deps.store.snapshot(f.roomId);
+    for (const [npcId, seed] of Object.entries(LEGACY_SEEDS_7335306)) {
+      expect(legacyClosedSeedContent(npcId), npcId).toBe(seed);
+      const view = closedStacksKnowledge(snapshot, npcId)!;
+      expect(memorySuppressed({ content: seed, line: seed, tags: ["认识", "同一所学校", "闭架"] }, view), npcId).toBe(true);
+      expect(memorySuppressed({
+        content: "林晓是常来食堂的学生，你见过她，不知道她叫什么。",
+        line: "林晓是常来食堂的学生，你见过她，不知道她叫什么。",
+        tags: ["独立"],
+      }, view), npcId).toBe(false);
+    }
+
+    const oldJin = LEGACY_SEEDS_7335306.npc_closed_jin!;
+    const independent = "林晓是常来食堂的学生，你见过她，不知道她叫什么。";
+    await appendLegacyMemory(f, "npc_closed_jin", oldJin, ["认识", "同一所学校", "闭架"]);
+    await appendLegacyMemory(f, "npc_closed_jin", independent, ["独立"]);
+    const roomId = f.roomId;
+    const actorId = f.actorId;
+    await f.app.close();
+    f.restore();
+
+    f = await boot(dataDir, { roomId, actorId });
+    const hits = await f.deps.memory.recall({
+      roomId, ownerId: "npc_closed_jin", budgetTokens: 2000, nowTurn: 0, about: [actorId],
+    });
+    expect(hits.some((hit) => hit.record.content === oldJin)).toBe(true);
+    expect(hits.some((hit) => hit.record.content === independent)).toBe(true);
+
+    await move(f, "loc_canteen");
+    await talkTo(f, "npc_closed_jin", "你认识林晓吗？");
+    const prompt = [...f.calls].reverse().find((call) => call.req.actorId === "npc_closed_jin")!.prompt;
+    expect(prompt).not.toContain(oldJin);
+    expect(prompt).not.toContain("今晚是十月二十八日 20:10 左右，地点在图书馆。玩家是来查案的林晓");
+    expect(prompt).toContain(independent);
   } finally {
     f.restore();
     await f.app.close();

@@ -7,6 +7,7 @@
  */
 import type { WorldState } from "../../../packages/shared/src/contract/types.ts";
 import { closedEvidence, closedKnowledgeById, closedProfiles, closedStacks, closedTasks } from "./closed-stacks-data.ts";
+import { LEGACY_CLOSED_SEED_OPENING, LEGACY_CLOSED_SEED_TAGS, LEGACY_CLOSED_SEEDS } from "./legacy-seed.ts";
 import {
   closedCompleted, closedProgress, closedStacksPlayer, deliveredTestimony, evidenceShownToNpc,
 } from "./closed-stacks.ts";
@@ -32,6 +33,8 @@ export interface ClosedStoryView {
   unknown: ClosedStoryLine[];
   withheld: ClosedStoryLine[];
   witnessed: ClosedStoryLine[];
+  /** 已由核对/对话提交、已对玩家交付的权威顺序；旧表态不得覆盖。 */
+  authoritative: ClosedStoryLine[];
   /** 旧档 seed/已核对证词的结构化过滤规则；按来源整条过滤，不屏蔽独立记忆。 */
   memorySuppress: ClosedMemorySuppression;
 }
@@ -78,13 +81,11 @@ function line(text: string, source?: string): ClosedStoryLine {
 }
 
 /**
- * G0 旧实现的整段开局 seed（三行）。只在投影层用于整条识别历史脏记忆，
- * 不是游戏事实；旧档过滤不能退化成“地点在图书馆”一类子串黑名单。
+ * 7335306 实际旧档的整段开局 seed（三行）。冻结历史原文，不用当前 knowledge 重造；
+ * 同时保留“旧标签 + 第三行开局特征”的兜底识别，避免角色文案后来改动后漏判。
  */
 export function legacyClosedSeedContent(npcId: string): string | undefined {
-  const knowledge = closedKnowledgeById.get(npcId);
-  if (!knowledge) return undefined;
-  return `${knowledge.identity}\n${knowledge.relationship}\n今晚是十月二十八日 20:10 左右，地点在图书馆。玩家是来查案的林晓；你对她说的话可能是猜测，不要替她确认你没见过的真相。`;
+  return LEGACY_CLOSED_SEEDS[npcId];
 }
 
 export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string): ClosedStoryView | undefined {
@@ -105,6 +106,7 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
   const unknown: ClosedStoryLine[] = [];
   const withheld: ClosedStoryLine[] = [];
   const witnessed: ClosedStoryLine[] = [];
+  const authoritative: ClosedStoryLine[] = [];
 
   for (const fact of knowledge.facts) {
     if (!conditionMet(state, npcId, fact.activeWhen)) continue;
@@ -122,6 +124,11 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
     witnessed.push(line(
       `你已经正式说明：${entry.text}`,
       entry.inferred ? "旧档推断" : "正式证词",
+    ));
+    const taskIndex = closedTasks.findIndex((task) => task.id === entry.taskId);
+    authoritative.push(line(
+      `第${taskIndex + 1}步核对后，你已正式向玩家交付：${entry.text}${entry.inferred ? "（旧档推断，不是本轮新对话）" : ""}`,
+      entry.inferred ? "旧档推断" : "已提交记录",
     ));
   }
   if (shown.length > 0) {
@@ -166,12 +173,16 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
     unknown,
     withheld,
     witnessed,
+    authoritative,
     memorySuppress: {
       exact: [legacyClosedSeedContent(npcId) ?? ""].filter(Boolean),
-      dedupe: testimony.map((entry) => ({
-        tags: ["story", "closed_stacks", "核对"],
-        contains: entry.text,
-      })),
+      dedupe: [
+        ...testimony.map((entry) => ({
+          tags: ["story", "closed_stacks", "核对"],
+          contains: entry.text,
+        })),
+        { tags: [...LEGACY_CLOSED_SEED_TAGS], contains: LEGACY_CLOSED_SEED_OPENING },
+      ],
     },
   };
 }

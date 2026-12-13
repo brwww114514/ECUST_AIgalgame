@@ -124,6 +124,14 @@ describe("v2 NPC agent（每个 NPC 独立一次 LLM）", () => {
     expect(withoutWithheld).not.toContain("【剧情·你知道但不能主动说】");
     expect(withoutWithheld).not.toContain("被问到时也不要确认或转述");
 
+    // 普通 sandbox 没有剧情称呼映射，target 必须继续用 ActorId；不能把剧情房规则套过去。
+    const sandbox = buildNpcPrompt({ ...base }, modes, policy);
+    expect(sandbox).toContain("一位的 ActorId");
+    expect(sandbox).not.toContain("一位的称呼");
+    const storyPrompt = buildNpcPrompt({ ...base, story }, modes, policy);
+    expect(storyPrompt).toContain("一位的称呼");
+    expect(storyPrompt).not.toContain("一位的 ActorId");
+
     const llm = new MockLlm({ responses: [JSON.stringify({ kind: "silent", reason: "先观察" })] });
     let captured = "";
     const agent = new NpcAgent({

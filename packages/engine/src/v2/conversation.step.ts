@@ -14,7 +14,9 @@ import { deliver, validateUtterance } from "./delivery.ts";
 import { shouldWake, type SceneManager } from "./scene.ts";
 import { fitMemoryContent, mentalFields, mentalProposal, memoryProposals, publicSceneText, utteranceFields } from "./conversation.helpers.ts";
 import type { ConversationDeps } from "./conversation.ts";
-import { formatDeliveryFor, type HistoryLine, type NpcDecisionResult, type PresentActor } from "./npc-agent.ts";
+import {
+  formatDeliveryFor, type HistoryLine, type MemoryPromptEntry, type NpcDecisionResult, type PresentActor,
+} from "./npc-agent.ts";
 import type { TalkChannel } from "./talk-budget.ts";
 
 /** 重放一次落盘失败所需的全部输入；宿主重试时用同一 cause + expectedSeq + expectAttrs 重新裁决 */
@@ -303,8 +305,8 @@ export function mergeMemoryText(own: string, recalled: string): string {
   return [...ownLines, ...rest].slice(0, MEMORY_LINES_MAX + 2).join("\n");
 }
 
-export function memoryLinesFor(hits: readonly MemoryHit[], locName?: string): string {
-  if (hits.length === 0) return "";
+export function memoryEntriesFor(hits: readonly MemoryHit[], locName?: string): MemoryPromptEntry[] {
+  if (hits.length === 0) return [];
   const maxTurn = hits.reduce((m, h) => Math.max(m, h.record.turn), -1);
   const pinned = hits.filter((h) => h.record.turn === maxTurn).slice(0, 2);
   const rest = hits.filter((h) => !pinned.includes(h));
@@ -314,9 +316,30 @@ export function memoryLinesFor(hits: readonly MemoryHit[], locName?: string): st
       const day = Math.floor(h.record.turn / 100) || 1;
       const tag = locName && h.record.tags.includes(locName) ? `·${locName}` : "";
       const mine = h.record.tags.includes("dialogue") ? "你说过：" : "";
-      return `- [第${day}天${tag}] ${mine}${h.record.content}`;
-    })
-    .join("\n");
+      return {
+        content: h.record.content,
+        tags: h.record.tags,
+        line: `- [第${day}天${tag}] ${mine}${h.record.content}`,
+      };
+    });
+}
+
+export function memoryLinesFor(hits: readonly MemoryHit[], locName?: string): string {
+  return memoryEntriesFor(hits, locName).map((entry) => entry.line).join("\n");
+}
+
+/** 自己的台词固定前置；按渲染正文去重，避免同一句出现两次。 */
+export function mergeMemoryEntries(
+  own: readonly MemoryPromptEntry[],
+  recalled: readonly MemoryPromptEntry[],
+): MemoryPromptEntry[] {
+  const key = (line: string) => line
+    .replace(/^-\s*\[[^\]]*\]\s*/, "")
+    .replace(/^你说过：/, "")
+    .trim();
+  const ownKeys = new Set(own.map((entry) => key(entry.line)));
+  const rest = recalled.filter((entry) => !ownKeys.has(key(entry.line)));
+  return [...own, ...rest].slice(0, MEMORY_LINES_MAX + 2);
 }
 
 /** ⑤ 每个在场 NPC 各自一次 LLM；玩家不在场时受 autonomousWhenPlayerAbsent 控制 */
@@ -328,7 +351,7 @@ async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResul
   const planned = planCalls(ctx, utterance);
   return Promise.all(planned.map(async ({ npcId, allowSpeak }) => {
     const hits = utterance ? deliver(utterance, { recipients: [npcId], modes: deps.modes, noticeFor: nameOf, nameOf }) : [];
-    const own = await deps.memory.recall({
+    const recalled = await deps.memory.recall({
       roomId: s.roomId,
       ownerId: npcId,
       budgetTokens: 500,
@@ -336,10 +359,12 @@ async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResul
       ...(loc.locName ? { tags: [loc.locName] } : {}),
       about: [ctx.playerId, utterance?.speaker].filter((x): x is ActorId => typeof x === "string" && x !== ""),
     });
-    const memoryText = mergeMemoryText(
-      ownSpeechLines(recentBySession.get(s) ?? [], npcId),
-      memoryLinesFor(own, loc.locName),
-    );
+    const own = ownSpeechLines(recentBySession.get(s) ?? [], npcId)
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => ({ content: line, line, tags: [] as string[] }));
+    const memoryEntries = mergeMemoryEntries(own, memoryEntriesFor(recalled, loc.locName));
+    const memoryText = memoryEntries.map((entry) => entry.line).join("\n");
     const r = await deps.npc.decide({
       npcId,
       npcName: nameOf(npcId),
@@ -349,6 +374,7 @@ async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResul
       history: historyFor(ctx, npcId),
       sceneText: deps.scene.render(s.id),
       memoryText,
+      memoryEntries,
       streak: s.npcSpeechStreak,
       playerPresent: !!ctx.playerId,
       hardCapReached: hardCap || !allowSpeak || listening,

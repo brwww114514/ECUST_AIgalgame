@@ -14,8 +14,9 @@ import type { Envelope, LlmRequest, LlmResult } from "../../../packages/shared/s
 import {
   closedKnowledge, closedProps, closedStacks, closedTasks,
 } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
-import { closedStacksKnowledge, knowledgeDiagnostics } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
+import { closedStacksKnowledge, knowledgeDiagnostics, legacyClosedSeedContent } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
 import { evidenceShownToNpc, heldEvidence } from "../../../content/story/closed-stacks/closed-stacks.ts";
+import { memorySuppressed } from "../../../packages/engine/src/v2/npc-agent.ts";
 import { createApp, type App } from "./bootstrap.ts";
 import type { ServerConfig } from "./config.ts";
 import { LlmSwitch } from "./llm-switch.ts";
@@ -46,6 +47,7 @@ interface Fx {
   actorId: string;
   calls: Call[];
   path: string;
+  model: { mode: string; target?: string; content: string };
   restore: () => void;
 }
 
@@ -53,10 +55,10 @@ async function boot(dataDir: string, reused?: { roomId: string; actorId: string 
   process.env.GALGAME_GOSSIP_SCAN_MS = "0";
   const deps = await createApp(config(dataDir));
   const sw = (deps.settings as unknown as { sw: LlmSwitch }).sw;
-  const holder = { actorId: reused?.actorId ?? "" };
+  const holder = { actorId: reused?.actorId ?? "", mode: "addressed", target: "林晓" as string | undefined, content: "收到。" };
   const calls: Call[] = [];
   const spy = vi.spyOn(sw, "chat").mockImplementation(async (req): Promise<LlmResult> => {
-    const raw = JSON.stringify({ kind: "speak", utterance: { mode: "addressed", target: holder.actorId, content: "收到。" } });
+    const raw = JSON.stringify({ kind: "speak", utterance: { mode: holder.mode, speaker: "npc_closed_lin", ...(holder.target ? { target: holder.target } : {}), content: holder.content } });
     calls.push({ req, prompt: req.messages.map((m) => `${m.role}:\n${m.content}`).join("\n\n") });
     return { raw, json: JSON.parse(raw), usage: { promptTokens: 1, completionTokens: 1, calls: 1 }, model: "mock", latencyMs: 0 };
   });
@@ -74,11 +76,30 @@ async function boot(dataDir: string, reused?: { roomId: string; actorId: string 
   }
   if (!roomId || !actorId) throw new Error("room missing");
   holder.actorId = actorId;
-  return { app, deps, roomId, actorId, calls, path: `/api/v1/rooms/${roomId}`, restore: () => spy.mockRestore() };
+  return { app, deps, roomId, actorId, calls, path: `/api/v1/rooms/${roomId}`, model: holder, restore: () => spy.mockRestore() };
 }
 
 async function post(f: Fx, url: string, payload: unknown) {
   return f.app.inject({ method: "POST", url, headers, payload: payload as Record<string, unknown> });
+}
+
+function sseEvents(body: string): Array<{ type: string; data: any }> {
+  return body.split("\n\n").flatMap((block) => {
+    const type = block.match(/^event: ([^\n]+)/m)?.[1];
+    const data = block.match(/^data: ([^\n]+)/m)?.[1];
+    if (!type || !data) return [];
+    try { return [{ type, data: JSON.parse(data) }]; } catch { return []; }
+  });
+}
+
+async function talkSse(f: Fx, npcId: string, content: string, mode = "addressed") {
+  const res = await post(f, `${f.path}/conversation`, {
+    actorId: f.actorId,
+    clientTurnId: `g1a-sse-${npcId}-${Date.now()}`,
+    utterance: { id: `utt_sse_${npcId}_${f.calls.length}`, mode, target: npcId, content },
+  });
+  expect(res.statusCode, res.body).toBe(200);
+  return sseEvents(res.body);
 }
 
 async function move(f: Fx, locId: string): Promise<void> {
@@ -96,6 +117,11 @@ async function inspect(f: Fx, step: string, propId: string): Promise<void> {
 async function verify(f: Fx, payload: Record<string, unknown>) {
   const res = await post(f, `${f.path}/story/verify`, payload);
   return { statusCode: res.statusCode, body: res.body, json: () => res.json() as Record<string, unknown> };
+}
+
+async function promptAt(f: Fx, npcId: string, locId: string, content = "你好"): Promise<string> {
+  await move(f, locId);
+  return talkTo(f, npcId, content);
 }
 
 async function talkTo(f: Fx, npcId: string, content = "你好"): Promise<string> {
@@ -134,7 +160,7 @@ async function advance(f: Fx, stepCount: number, start = 0): Promise<void> {
     }
     await move(f, task.doneAtLoc);
     const res = await verify(f, {
-      step: task.id, text: NATURAL[task.id]!,
+      step: task.id, text: (NATURAL[task.id] ?? task.verify.claims.join("；")) || "按剧情核对",
       ...(task.doneOnTalk ? { target: task.doneOnTalk } : {}),
       clientTurnId: `g1a-${task.id}`,
     });
@@ -247,6 +273,179 @@ it("G1a t1/t2/t4：解锁后证词延续、withheld 移除，t4 后老许/林静
   }
 }, 30_000);
 
+it("G1a 生产 SSE 寻址：林晓称呼可落到玩家，未知/自指/陌生人不通配，私语只给目标", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g1a-target-"));
+  const f = await boot(dataDir);
+  try {
+    const check = (events: Array<{ type: string; data: any }>, npcId: string) => {
+      const deliveries = events
+        .filter((e) => e.type === "conversation.utterance")
+        .map((e) => e.data.delivery)
+        .filter((d) => d.speaker === npcId && d.to === f.actorId);
+      const committed = events.find((e) => e.type === "conversation.committed");
+      const outcome = committed?.data.outcomes?.find((o: any) => o.npcId === npcId);
+      return { deliveries, committed, outcome };
+    };
+
+    // 实测形状：模型 target 是角色称呼“林晓”，不是玩家 ActorId。
+    const first = await talkSse(f, "npc_closed_lin", "周文英今晚是值班管理员吗？");
+    const firstCheck = check(first, "npc_closed_lin");
+    expect(firstCheck.deliveries).toHaveLength(1);
+    expect(firstCheck.deliveries[0].content).toBe("收到。");
+    expect(firstCheck.deliveries[0].channels).toContain("content");
+    expect(firstCheck.outcome?.kind).toBe("speak");
+    expect(firstCheck.committed).toBeTruthy();
+
+    // 模型没给 target 时，程序只为唯一定向本人的直问补回复对象。
+    f.model.target = undefined;
+    const noTarget = await talkSse(f, "npc_closed_lin", "你再说一遍？");
+    expect(check(noTarget, "npc_closed_lin").deliveries).toHaveLength(1);
+    expect(check(noTarget, "npc_closed_lin").outcome?.kind).toBe("speak");
+
+    // 未知名字/目标自指不能通配到玩家。
+    f.model.target = "陌生人";
+    const unknown = await talkSse(f, "npc_closed_lin", "你怎么看？");
+    expect(check(unknown, "npc_closed_lin").deliveries).toHaveLength(0);
+    expect(check(unknown, "npc_closed_lin").outcome?.kind).toBe("silent");
+    f.model.target = "你";
+    const self = await talkSse(f, "npc_closed_lin", "你怎么看？");
+    expect(check(self, "npc_closed_lin").deliveries).toHaveLength(0);
+    f.model.target = "林静";
+    const selfAlias = await talkSse(f, "npc_closed_lin", "你怎么看？");
+    expect(check(selfAlias, "npc_closed_lin").deliveries).toHaveLength(0);
+    const selfInput = await f.app.inject({
+      method: "POST", url: `${f.path}/conversation`, headers,
+      payload: { actorId: f.actorId, clientTurnId: "g1a-self", utterance: { mode: "addressed", target: f.actorId, content: "对自己说" } },
+    });
+    expect(selfInput.statusCode, selfInput.body).toBe(200);
+    const selfError = sseEvents(selfInput.body).find((e) => e.type === "conversation.error");
+    expect(selfError?.data.message).toBe("target must not be the speaker");
+
+    // 老赵不知道玩家姓名：同一句“林晓”必须安全失败，不能把陌生名字当玩家。
+    await move(f, "loc_canteen");
+    f.model.target = "林晓";
+    const jin = await talkSse(f, "npc_closed_jin", "你认识她吗？");
+    expect(check(jin, "npc_closed_jin").deliveries).toHaveLength(0);
+    expect(check(jin, "npc_closed_jin").outcome?.kind).toBe("silent");
+
+    // 私语只给目标；旁听的陈默/老赵不能收到 content。
+    f.model.mode = "dm";
+    const hush = await talkSse(f, "npc_closed_ma", "我只告诉你。", "dm");
+    const playerDelivery = hush.find((e) => e.type === "conversation.utterance" && e.data.delivery.speaker === "npc_closed_ma" && e.data.delivery.to === f.actorId);
+    const jinDelivery = hush.find((e) => e.type === "conversation.utterance" && e.data.delivery.to === "npc_closed_jin");
+    expect(playerDelivery?.data.delivery.content).toBe("收到。");
+    expect(jinDelivery?.data.delivery.content).toBeUndefined();
+  } finally {
+    f.restore();
+    await f.app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("G1a 阶段边界：早期不泄题、解锁后旧限制移除、角色普通事实保留", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g1a-boundary-"));
+  const f = await boot(dataDir);
+  try {
+    // t1 完成、t2 未完成：林静已有 t1 正式证词，但 t2 细节和“先拿工作证”旧限制都不应出现。
+    await advance(f, 1);
+    const linT2Before = await promptAt(f, "npc_closed_lin", "loc_library");
+    expect(linT2Before).toContain("周文英今晚值班");
+    expect(linT2Before).not.toContain("另一把");
+    expect(linT2Before).not.toContain("要等对方拿出工作证");
+    expect(linT2Before).toContain("闭架库平时不开");
+
+    // t2 完成、t3 未完成：官方 t2 证词进入，旧限制不能反过来压住它。
+    await advance(f, 2, 1);
+    const linT2After = await promptAt(f, "npc_closed_lin", "loc_library");
+    expect(linT2After).toContain("另一把在古籍部");
+    expect(linT2After).not.toContain("要等对方拿出工作证");
+    expect(linT2After).toContain("闭架库平时不开");
+
+    // t4 前：老许不能拿到真实伤情；老赵/馆长/保安/顾青的未解锁边界必须保留，普通事实仍在。
+    await advance(f, 3, 2);
+    const baiT4Before = await promptAt(f, "npc_closed_bai", "loc_health");
+    expect(baiT4Before).not.toContain("后脑");
+    expect(baiT4Before).not.toContain("一击");
+    expect(baiT4Before).not.toContain("法医说");
+    expect(baiT4Before).toContain("不凭口供定案");
+
+    const jinEarly = await promptAt(f, "npc_closed_jin", "loc_canteen");
+    expect(jinEarly).toContain("来路不太干净");
+    expect(jinEarly).not.toContain("上周有人卖给我");
+    expect(jinEarly).toContain("按品相");
+
+    const zhouEarly = await promptAt(f, "npc_closed_zhou", "loc_teaching_1");
+    expect(zhouEarly).toContain("压下去");
+    expect(zhouEarly).not.toContain("17:55 我签了字");
+    expect(zhouEarly).toContain("捐赠");
+
+    const luEarly = await promptAt(f, "npc_closed_lu", "loc_playground");
+    expect(luEarly).toContain("离过岗");
+    expect(luEarly).not.toContain("18:10 我看见");
+    expect(luEarly).toContain("巡逻");
+
+    const yanEarly = await promptAt(f, "npc_closed_yan", "loc_teaching_1");
+    expect(yanEarly).toContain("旧账");
+    expect(yanEarly).not.toContain("自卫");
+    expect(yanEarly).toContain("古籍部");
+
+    const maEarly = await promptAt(f, "npc_closed_ma", "loc_canteen");
+    expect(maEarly).not.toContain("不愿让警察知道");
+    expect(maEarly).toContain("我借你的卡");
+    expect(maEarly).toContain("学生助理");
+
+    // t4 完成：伤情才进入老许可说的范围；此时仍不应冒充 t14 已闭合。
+    await advance(f, 4, 3);
+    const baiT5 = await promptAt(f, "npc_closed_bai", "loc_health");
+    expect(baiT5).toContain("后脑");
+    expect(baiT5).toContain("一击");
+    expect(baiT5).not.toContain("证据链已经闭合");
+
+    // t8 前/后：保安的离岗限制在 t8 完成后移除，但不得清空其普通巡逻事实和本人已交付证词。
+    await advance(f, 7, 4);
+    const luBeforeT9 = await promptAt(f, "npc_closed_lu", "loc_playground");
+    expect(luBeforeT9).toContain("离过岗");
+    await advance(f, 8, 7);
+    const luAfterT9 = await promptAt(f, "npc_closed_lu", "loc_playground");
+    expect(luAfterT9).not.toContain("先说自己什么都没看见");
+    expect(luAfterT9).toContain("18:10 我看见");
+    expect(luAfterT9).toContain("巡逻");
+
+    // t12 后：陈默/老赵/馆长/保安的旧限制均已撤，正式证词和普通事实保留；顾青在 t14 前仍保留旧账边界。
+    await advance(f, 12, 8);
+    const jinAfter = await promptAt(f, "npc_closed_jin", "loc_canteen");
+    expect(jinAfter).not.toContain("不要承认收过馆里的东西");
+    expect(jinAfter).toContain("上周有人卖给我");
+    expect(jinAfter).toContain("按品相");
+    const maAfter = await promptAt(f, "npc_closed_ma", "loc_canteen");
+    expect(maAfter).not.toContain("被问到时先绕开");
+    expect(maAfter).toContain("我借你的卡");
+    expect(maAfter).toContain("学生助理");
+    const zhouAfter = await promptAt(f, "npc_closed_zhou", "loc_teaching_1");
+    expect(zhouAfter).not.toContain("被问到时先推给学校处理");
+    expect(zhouAfter).toContain("17:55 我签了字");
+    expect(zhouAfter).toContain("捐赠");
+    const yanT14Before = await promptAt(f, "npc_closed_yan", "loc_teaching_1");
+    expect(yanT14Before).toContain("被问到时先绕开");
+    expect(yanT14Before).not.toContain("自卫");
+
+    // t14 完成：顾青旧账边界撤除，老许不再“等物证”；正式证词和普通事实保留。
+    await advance(f, 14, 12);
+    const yanAfter = await promptAt(f, "npc_closed_yan", "loc_teaching_1");
+    expect(yanAfter).not.toContain("被问到时先绕开");
+    expect(yanAfter).toContain("自卫");
+    expect(yanAfter).toContain("古籍部");
+    const baiAfter = await promptAt(f, "npc_closed_bai", "loc_health");
+    expect(baiAfter).not.toContain("等物证");
+    expect(baiAfter).toContain("证据链已经闭合");
+    expect(baiAfter).toContain("后脑");
+  } finally {
+    f.restore();
+    await f.app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 60_000);
+
 it("G1a 记忆：拒绝/写入失败不写，接受只 ingest 已提交事件，重放不重复，重启一致", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "galgame-g1a-mem-"));
   let f = await boot(dataDir);
@@ -299,6 +498,22 @@ it("G1a 记忆：拒绝/写入失败不写，接受只 ingest 已提交事件，
     expect((await f.deps.store.events(f.roomId, 0)).length).toBe(eventCount);
     expect(f.deps.memory.all(f.roomId)).toHaveLength(2);
 
+    const snapshot = await f.deps.store.snapshot(f.roomId);
+    const linView = closedStacksKnowledge(snapshot, "npc_closed_lin")!;
+    const oldSeed = legacyClosedSeedContent("npc_closed_lin")!;
+    expect(oldSeed.split("\n")).toHaveLength(3);
+    expect(memorySuppressed({ content: oldSeed, line: oldSeed, tags: ["认识", "同一所学校", "闭架"] }, linView)).toBe(true);
+    expect(memorySuppressed({ content: "你收过一本旧书，地点在图书馆。", line: "你收过一本旧书，地点在图书馆。" }, linView)).toBe(false);
+    expect(memorySuppressed({
+      content: `对方向你出示了工作证，你承认：${closedTasks[0]!.testimony!.text}`,
+      line: `对方向你出示了工作证，你承认：${closedTasks[0]!.testimony!.text}`,
+      tags: ["story", "closed_stacks", "核对"],
+    }, linView)).toBe(true);
+    expect(memorySuppressed({
+      content: "你私下记得周文英今晚值班。",
+      line: "你私下记得周文英今晚值班。",
+      tags: ["独立"],
+    }, linView)).toBe(false);
     const beforeRestartView = JSON.stringify(closedStacksKnowledge(await f.deps.store.snapshot(f.roomId), "npc_closed_lin"));
     await f.restore();
     await f.app.close();

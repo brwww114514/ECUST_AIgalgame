@@ -43,7 +43,7 @@ const PolicyFileSchema = z.object({
     idleTimeoutMs: z.number().int().positive(), playerPresentGraceMs: z.number().int().nonnegative(),
   }).partial().optional(),
   messages: z.object({
-    unknownMode: z.string(), speakerAbsent: z.string(), targetRequired: z.string(), targetAbsent: z.string(),
+    unknownMode: z.string(), speakerAbsent: z.string(), targetRequired: z.string(), targetAbsent: z.string(), targetSelf: z.string(),
     actionRequired: z.string(), contentTooLong: z.string(), actionTooLong: z.string(), userPrompt: z.string(),
   }).partial().optional(),
 });
@@ -99,6 +99,7 @@ export function validateUtterance(
   const targets = Array.isArray(u.target) ? u.target : u.target && u.target !== "all" ? [u.target] : [];
   // requiresTarget 一律要求具名在场目标；"all" 只留给不需要目标的模式
   if (needsTarget && (!u.target || u.target === "all" || Array.isArray(u.target))) return { ok: false, code: "E_SCHEMA_INVALID", message: policy.messages.targetRequired };
+  if (targets.includes(u.speaker)) return { ok: false, code: "E_SCHEMA_INVALID", message: policy.messages.targetSelf };
   if (mode.targetPresence !== "any") {
     for (const t of targets) {
       if (!present.includes(t)) return { ok: false, code: "E_REF_NOT_FOUND", message: `${policy.messages.targetAbsent}: ${t}` };

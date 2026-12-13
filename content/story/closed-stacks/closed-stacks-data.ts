@@ -88,7 +88,6 @@ const Knowledge = z.object({
   addresses: z.record(text),
   scenes: z.record(SceneView),
   facts: z.array(KnowledgeFact).min(1),
-  memorySuppress: notes.default([]),
   secret: notes,
 });
 

@@ -40,3 +40,10 @@
 - `buildNpcPrompt` 在剧情段增加【你眼前的场景】；有剧情视图时不再叠加玩家视角 `sceneText`；当前地点用角色本人位置；在场者用角色自己的称呼且不显示底层 ActorId；旧 seed 的固定地点行按数据抑制。
 - `content/story/closed-stacks/knowledge.json` 改为七名 NPC 的事实/来源/stance/activeWhen/discloseWhen/称呼/本人场景；`closed-stacks-knowledge.ts` 只做投影，不再按 step 回填 require。
 - 提示词前缀变化，`CONVERSATION_PROMPT_VERSION` `2026-12-11.2` → `2026-12-13.1`。
+
+## 2026-12-13.2（G1a 目标解析与记忆过滤收口）
+
+- `buildNpcPrompt` 静态协议补一条 target 约束：只能写【在场者】中一位的称呼，不写自己/不在场者/数组/@所有人；无唯一直接问话时省略。
+- `NpcAgent` 的 target 先按 ActorId、剧情全称呼、去括号短称呼做**唯一精确匹配**；未知/自指/重名/数组安全失败，不再静默落到“玩家”。
+- 记忆改为结构化过滤：整条旧多行 seed 按内容精确删除；“故事核对”记忆要求 `story + closed_stacks + 核对` 标签且包含已交付证词正文；普通同词记忆保留。
+- 提示词前缀变化，`CONVERSATION_PROMPT_VERSION` `2026-12-13.1` → `2026-12-13.2`。内容数据（knowledge.json）可随存档/阶段变化，不单独 bump。

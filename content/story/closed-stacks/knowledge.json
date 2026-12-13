@@ -19,9 +19,6 @@
         "text": "一楼流通台的灯亮着，借还书台前没有别人；楼上闭架库方向拉起警戒线，你在一楼看不见里面的情况。"
       }
     },
-    "memorySuppress": [
-      "地点在图书馆"
-    ],
     "facts": [
       {
         "id": "lin_share_closed",
@@ -96,9 +93,6 @@
         "text": "古籍部办公室，日光灯管有一根在响；1985 年的捐赠名册锁在这层办公室。"
       }
     },
-    "memorySuppress": [
-      "地点在图书馆"
-    ],
     "facts": [
       {
         "id": "yan_share_donation",
@@ -177,9 +171,6 @@
         "text": "一食堂小卖部，晚饭后的油烟味还没散；旧书按斤收，账本压在柜台下面。"
       }
     },
-    "memorySuppress": [
-      "地点在图书馆"
-    ],
     "facts": [
       {
         "id": "ma_share_work",
@@ -248,9 +239,6 @@
         "text": "第一教学楼古籍部办公室外，日光灯管有一根在响；你约了人谈 1985 年的名册。"
       }
     },
-    "memorySuppress": [
-      "地点在图书馆"
-    ],
     "facts": [
       {
         "id": "zhou_share_donation",
@@ -323,9 +311,6 @@
         "text": "一食堂小卖部，油锅刚停；旧书堆在柜台后面，账本压在柜台下面。"
       }
     },
-    "memorySuppress": [
-      "地点在图书馆"
-    ],
     "facts": [
       {
         "id": "jin_share_oldbooks",
@@ -394,16 +379,13 @@
         "text": "校医院走廊，消毒水味很重；你在核对案卷和物证，需要时会调阅报告。"
       }
     },
-    "memorySuppress": [
-      "地点在图书馆"
-    ],
     "facts": [
       {
         "id": "bai_share_forensic",
         "text": "法医说周文英后脑被从后上方一击，几秒内失去意识。",
         "source": "record",
-        "stance": "withheld",
-        "discloseWhen": {
+        "stance": "shareable",
+        "activeWhen": {
           "stepAtLeast": "t5"
         }
       },
@@ -429,7 +411,10 @@
         "id": "bai_unknown_killer",
         "text": "凶手是谁、凶器在哪里，还要等物证比对。",
         "source": "self",
-        "stance": "unknown"
+        "stance": "unknown",
+        "activeWhen": {
+          "beforeStep": "t15"
+        }
       },
       {
         "id": "bai_withheld_procedure",
@@ -463,9 +448,6 @@
         "text": "操场侧门，路灯坏了一盏；18:00 到 18:10 的监控是空的。"
       }
     },
-    "memorySuppress": [
-      "地点在图书馆"
-    ],
     "facts": [
       {
         "id": "lu_share_patrol",

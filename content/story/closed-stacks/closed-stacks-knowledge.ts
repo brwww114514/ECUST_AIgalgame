@@ -16,6 +16,11 @@ export interface ClosedStoryLine {
   source?: string;
 }
 
+export interface ClosedMemorySuppression {
+  exact?: readonly string[];
+  dedupe?: readonly { tags: readonly string[]; contains: string }[];
+}
+
 export interface ClosedStoryView {
   premise: ClosedStoryLine[];
   profile?: string;
@@ -27,8 +32,8 @@ export interface ClosedStoryView {
   unknown: ClosedStoryLine[];
   withheld: ClosedStoryLine[];
   witnessed: ClosedStoryLine[];
-  /** 旧档 seed 记忆的整行抑制词；只删旧拼接，不屏蔽独立记忆。 */
-  memorySuppress: string[];
+  /** 旧档 seed/已核对证词的结构化过滤规则；按来源整条过滤，不屏蔽独立记忆。 */
+  memorySuppress: ClosedMemorySuppression;
 }
 
 const SOURCE: Record<string, string> = {
@@ -70,6 +75,16 @@ function conditionMet(state: Readonly<WorldState>, npcId: string, condition: Fac
 
 function line(text: string, source?: string): ClosedStoryLine {
   return source ? { text, source } : { text };
+}
+
+/**
+ * G0 旧实现的整段开局 seed（三行）。只在投影层用于整条识别历史脏记忆，
+ * 不是游戏事实；旧档过滤不能退化成“地点在图书馆”一类子串黑名单。
+ */
+export function legacyClosedSeedContent(npcId: string): string | undefined {
+  const knowledge = closedKnowledgeById.get(npcId);
+  if (!knowledge) return undefined;
+  return `${knowledge.identity}\n${knowledge.relationship}\n今晚是十月二十八日 20:10 左右，地点在图书馆。玩家是来查案的林晓；你对她说的话可能是猜测，不要替她确认你没见过的真相。`;
 }
 
 export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string): ClosedStoryView | undefined {
@@ -151,7 +166,13 @@ export function closedStacksKnowledge(state: Readonly<WorldState>, npcId: string
     unknown,
     withheld,
     witnessed,
-    memorySuppress: knowledge.memorySuppress ?? [],
+    memorySuppress: {
+      exact: [legacyClosedSeedContent(npcId) ?? ""].filter(Boolean),
+      dedupe: testimony.map((entry) => ({
+        tags: ["story", "closed_stacks", "核对"],
+        contains: entry.text,
+      })),
+    },
   };
 }
 

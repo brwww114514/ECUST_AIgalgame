@@ -144,20 +144,63 @@ describe("v2 NPC agent（每个 NPC 独立一次 LLM）", () => {
     expect(captured).toContain("【剧情·基础】");
   });
 
-  it("memorySuppress 只删旧 seed 整行，独立记忆仍保留", () => {
+  it("memorySuppress 按来源整条过滤旧 seed/核对记忆，保留普通同词记忆", () => {
+    const oldSeed = "你是林静。\n你认识林晓。\n今晚是十月二十八日 20:10 左右，地点在图书馆。";
     const story = {
       premise: [{ text: "副本被撕" }],
       known: [{ text: "你知道 A" }],
       suspects: [], unknown: [], withheld: [], witnessed: [],
-      memorySuppress: ["地点在图书馆"],
+      memorySuppress: {
+        exact: [oldSeed],
+        dedupe: [{ tags: ["story", "closed_stacks", "核对"], contains: "周文英今晚值班" }],
+      },
     };
     const prompt = buildNpcPrompt({
       ...base,
       story,
-      memoryText: "- [第1天] 你是林静，今晚是十月二十八日 20:10 左右，地点在图书馆。\n- [第2天] 你收过一本旧书。",
+      memoryText: "",
+      memoryEntries: [
+        { content: oldSeed, line: `- [第1天·图书馆] ${oldSeed}`, tags: ["认识", "闭架"] },
+        { content: "你收过一本旧书，地点在图书馆。", line: "- [第2天·图书馆] 你收过一本旧书，地点在图书馆。", tags: ["独立"] },
+        { content: "对方向你出示了工作证，你承认：周文英今晚值班。", line: "- [第1天] 对方向你出示了工作证，你承认：周文英今晚值班。", tags: ["story", "closed_stacks", "核对"] },
+        { content: "你私下记得周文英今晚值班。", line: "- [第2天] 你私下记得周文英今晚值班。", tags: ["独立"] },
+      ],
     }, modes, policy);
-    expect(prompt).not.toContain("地点在图书馆");
-    expect(prompt).toContain("你收过一本旧书");
+    expect(prompt).not.toContain("你是林静。");
+    expect(prompt).not.toContain("对方向你出示了工作证");
+    expect(prompt).toContain("你收过一本旧书，地点在图书馆。");
+    expect(prompt).toContain("你私下记得周文英今晚值班。");
+  });
+
+  it("剧情寻址：唯一称呼映射；重名/未知/自指 fail closed，直问补默认目标", async () => {
+    const present = [
+      { id: "plr_self", name: "你", kind: "plr" },
+      { id: "npc_lin", name: "林静", kind: "npc" },
+      { id: "npc_ma", name: "陈默", kind: "npc" },
+    ];
+    const story = {
+      premise: [{ text: "基础" }], known: [], suspects: [], unknown: [], withheld: [], witnessed: [],
+      addresses: { plr_self: "林晓（学生助理）", npc_lin: "林馆员", npc_ma: "陈默" },
+    };
+    const call = async (target: string | undefined) => {
+      const llm = new MockLlm({ responses: [JSON.stringify({ kind: "speak", utterance: { mode: "addressed", ...(target ? { target } : {}), content: "好。" } })] });
+      return new NpcAgent({ llm, modes, policy }).decide({
+        ...base, present, story,
+        deliveries: [{ to: "npc_lin", target: "npc_lin", speaker: "plr_self", utteranceId: "u1", mode: "addressed", channels: ["content"], content: "直问" }],
+      });
+    };
+    const unique = await call("林晓");
+    expect(unique.decision.kind).toBe("speak");
+    if (unique.decision.kind === "speak") expect(unique.decision.utterance.target).toBe("plr_self");
+    const defaulted = await call(undefined);
+    expect(defaulted.decision.kind).toBe("speak");
+    if (defaulted.decision.kind === "speak") expect(defaulted.decision.utterance.target).toBe("plr_self");
+    expect((await call("陌生人")).decision.kind).toBe("silent");
+    expect((await call("你")).decision.kind).toBe("silent");
+    const duplicate = await new NpcAgent({ llm: new MockLlm({ responses: [JSON.stringify({ kind: "speak", utterance: { mode: "addressed", target: "林晓", content: "好。" } })] }), modes, policy }).decide({
+      ...base, present, story: { ...story, addresses: { plr_self: "林晓", npc_ma: "林晓", npc_lin: "林馆员" } },
+    });
+    expect(duplicate.decision.kind).toBe("silent");
   });
 
   it("非 JSON 输出降级 silent；提示词静态协议在动态段之前", async () => {

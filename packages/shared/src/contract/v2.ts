@@ -184,6 +184,7 @@ export interface ConversationPolicy {
     speakerAbsent: string;
     targetRequired: string;
     targetAbsent: string;
+    targetSelf: string;
     actionRequired: string;
     contentTooLong: string;
     actionTooLong: string;
@@ -228,6 +229,7 @@ export const DEFAULT_CONVERSATION_POLICY: ConversationPolicy = {
     speakerAbsent: "speaker is not present",
     targetRequired: "exactly one present target is required",
     targetAbsent: "target is not present",
+    targetSelf: "target must not be the speaker",
     actionRequired: "an action is required",
     contentTooLong: "content exceeds the limit",
     actionTooLong: "action exceeds the limit",
@@ -377,5 +379,5 @@ export type GossipEvent =
   | { type: "gossip.error"; code: string; message: string; retryable?: boolean };
 
 /** dev/v2 两条独立提示词版本线：会话群聊 / 微信八卦，互不覆盖 */
-export const CONVERSATION_PROMPT_VERSION = "2026-12-13.1" as const;
+export const CONVERSATION_PROMPT_VERSION = "2026-12-13.2" as const;
 export const GOSSIP_PROMPT_VERSION = "2026-11-19.1" as const;

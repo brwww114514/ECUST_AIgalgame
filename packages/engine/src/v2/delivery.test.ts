@@ -137,7 +137,8 @@ describe("v2 投递解释器", () => {
     const policy = await loadConversationPolicy(POLICY);
     expect(validateUtterance(u({ mode: "whisper", target: ["npc_lin"], content: "hi", action: "耳语" }), modes, policy, present).ok).toBe(false);
     expect(validateUtterance(u({ mode: "addressed", target: "all", content: "hi" }), modes, policy, present).ok).toBe(false);
-    expect(validateUtterance(u({ mode: "addressed", target: "npc_lin", content: "hi" }), modes, policy, present).ok).toBe(true);
+    expect(validateUtterance(u({ mode: "addressed", target: "npc_lin", content: "hi" }), modes, policy, present).code).toBe("E_SCHEMA_INVALID");
+    expect(validateUtterance(u({ mode: "addressed", target: "npc_ma", content: "hi" }), modes, policy, present).ok).toBe(true);
     expect(validateUtterance(u({ mode: "broadcast", target: "all", content: "hi" }), modes, policy, present).ok).toBe(true);
   });
 

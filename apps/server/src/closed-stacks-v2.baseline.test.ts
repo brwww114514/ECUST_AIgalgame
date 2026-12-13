@@ -1,51 +1,35 @@
 /**
  * G0 可重跑基线（只加测试，不改生产逻辑）：
- * 用真实 HTTP 路由 + 真实 ConversationHostV2/Arbiter/FileStore/Memory，只把 LLM 换成
- * 会记录请求的 MockLlm，断言 NPC 实际收到的 messages、玩家实际收到的投递、核对后的上下文、
- * 重启恢复与同 clientTurnId 幂等；不断言任何模型台词。
+ * 使用 createApp 的原装 ConversationHostV2/SceneManager/TalkBudget/快照恢复，只把
+ * LlmSwitch.chat 这个模型端口换成记录器；断言 NPC 实际收到的 messages、玩家实际收到的投递、
+ * 核对后的上下文、重启恢复与同 clientTurnId 幂等。不断言任何模型台词。
+ *
+ * 明确的边界：
+ * - 本文件不手动 new ConversationHostV2 / NpcAgent / SceneManager，也不覆盖 deps.conversation；
+ *   这些装配错误应由本基线暴露，而不是被测试夹具掩盖。
+ * - “重启后更早的对话是否保留”是独立审计项，本基线只验证会话恢复、证词和幂等，不在此处混判。
  */
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
 import type { FastifyInstance } from "fastify";
-import { afterAll, describe, expect, it } from "vitest";
-import type { LlmRequest, WorldState } from "../../../packages/shared/src/contract/types.ts";
-import { MockLlm } from "../../../packages/llm/src/mock.ts";
-import {
-  AuditGate,
-  DEFAULT_AUDIT_POLICY,
-  NoopAudit,
-} from "../../../packages/engine/src/index.ts";
-import {
-  ConversationAudit,
-  ConversationHostV2,
-  NpcAgent,
-  SceneManager,
-  loadConversationPolicy,
-  loadModes,
-  loadSnapshot,
-  sessionSnapshotPath,
-  type NpcAgentDeps,
-  type SceneAgentPort,
-} from "../../../packages/engine/src/v2/index.ts";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import type { LlmRequest, LlmResult } from "../../../packages/shared/src/contract/types.ts";
 import { closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
-import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
-import type { EventLog } from "../../../packages/engine/src/store.ts";
 import { createApp, type App } from "./bootstrap.ts";
-import { registerRoutes } from "./routes.ts";
 import type { ServerConfig } from "./config.ts";
-import { loadLorebook, selectWorldInfo } from "./lorebook.ts";
+import { LlmSwitch } from "./llm-switch.ts";
+import { registerRoutes } from "./routes.ts";
 
 const CONTENT = "content";
-const MODES = `${CONTENT}/v2/utterance-modes.json`;
-const POLICY = `${CONTENT}/v2/conversation-policy.json`;
 const headers = { origin: "https://galgame.test", "x-user-id": "u_g0" };
-
 const prevScan = process.env.GALGAME_GOSSIP_SCAN_MS;
+
 afterAll(() => {
   if (prevScan === undefined) delete process.env.GALGAME_GOSSIP_SCAN_MS;
   else process.env.GALGAME_GOSSIP_SCAN_MS = prevScan;
+  vi.restoreAllMocks();
 });
 
 function testConfig(dataDir: string): ServerConfig {
@@ -62,6 +46,8 @@ function testConfig(dataDir: string): ServerConfig {
 }
 
 type Sse = { type: string; data: Record<string, unknown> };
+type Call = { req: LlmRequest; prompt: string };
+
 function sse(body: string): Sse[] {
   return body
     .split("\n\n")
@@ -73,13 +59,10 @@ function sse(body: string): Sse[] {
     });
 }
 
-function promptOf(req: LlmRequest | undefined): string {
-  return req?.messages.map((m) => m.content).join("\n") ?? "";
-}
-
-/** 只取对应 actorId 的最近一次真实请求 */
-function lastPrompt(llm: MockLlm, npcId: string): string {
-  return promptOf([...llm.requests].reverse().find((r) => r.actorId === npcId));
+function commitOf(events: Sse[]): Record<string, unknown> {
+  const ev = events.find((entry) => entry.type === "conversation.committed");
+  expect(ev, JSON.stringify(events)).toBeTruthy();
+  return ev!.data;
 }
 
 interface Fixture {
@@ -87,105 +70,58 @@ interface Fixture {
   deps: App;
   roomId: string;
   actorId: string;
-  llm: MockLlm;
+  calls: Call[];
   path: string;
   dataDir: string;
+  restore: () => void;
 }
 
 /**
- * 真实 createApp + 真实路由；只替换 LLM。worldInfo 按 bootstrap.ts 同一算法注入，
- * 这样模型请求里能同时看到全局 lorebook 与逐 NPC 剧情视图。
+ * 真实 createApp + 真实路由。只 spy LlmSwitch.chat（模型端口）；不构造 host、
+ * 不手抄 worldInfo、不手动 restoreSessions，因此装配/恢复断线会直接让本基线失败。
  */
-async function setup(
-  dataDir: string,
-  opts: { roomId?: string; actorId?: string; restored?: boolean } = {},
-): Promise<Fixture> {
+async function boot(dataDir: string, opts: { roomId?: string; actorId?: string } = {}): Promise<Fixture> {
   process.env.GALGAME_GOSSIP_SCAN_MS = "0";
   const deps = await createApp(testConfig(dataDir));
+  const sw = (deps.settings as unknown as { sw: LlmSwitch }).sw;
   const holder = { actorId: opts.actorId ?? "" };
-  const llm = new MockLlm({
-    handler: (req: LlmRequest) => JSON.stringify({
+  const calls: Call[] = [];
+  const spy = vi.spyOn(sw, "chat").mockImplementation(async (req): Promise<LlmResult> => {
+    const raw = JSON.stringify({
       kind: "speak",
-      utterance: { mode: "addressed", target: holder.actorId, content: `${req.actorId ?? "npc"} 的回复` },
-    }),
+      utterance: { mode: "addressed", target: holder.actorId, content: "收到。" },
+    });
+    calls.push({ req, prompt: req.messages.map((m) => `${m.role}:\n${m.content}`).join("\n\n") });
+    return { raw, json: JSON.parse(raw), usage: { promptTokens: 1, completionTokens: 1, calls: 1 }, model: "mock", latencyMs: 0 };
   });
+
+  const app = Fastify();
+  registerRoutes(app, deps);
 
   let roomId = opts.roomId;
   let actorId = opts.actorId;
   if (!roomId) {
-    // 真实 HTTP 路由建房：先注册一个只用于建房的 app（conversation 尚未装配，/conversation 不会注册）
-    const boot = Fastify();
-    registerRoutes(boot, deps);
-    const res = await boot.inject({
-      method: "POST",
-      url: "/api/v1/rooms",
-      headers,
+    const res = await app.inject({
+      method: "POST", url: "/api/v1/rooms", headers,
       payload: { mode: "solo", scenarioId: closedStacks.scenarioId },
     });
-    await boot.close();
     expect(res.statusCode, res.body).toBe(200);
     ({ roomId, actorId } = res.json<{ roomId: string; actorId: string }>());
   }
   if (!roomId || !actorId) throw new Error("fixture room missing");
   holder.actorId = actorId;
 
-  const modes = await loadModes(MODES);
-  const policy = await loadConversationPolicy(POLICY);
-  const lorebook = await loadLorebook(CONTENT);
-  const worldInfo: NpcAgentDeps["worldInfo"] = lorebook
-    ? (state: Readonly<WorldState>, _npcId, input: string) => {
-        const loc = state.entities[state.room.scene.locId]?.name ?? "";
-        const present = state.room.scene.presentIds
-          .map((id) => state.entities[id]?.name)
-          .filter((name): name is string => typeof name === "string");
-        return {
-          ...(lorebook.authorNote ? { authorNote: lorebook.authorNote } : {}),
-          entries: selectWorldInfo(lorebook, [input, loc, ...present].join("\n")),
-        };
-      }
-    : undefined;
-
-  const scene: SceneAgentPort = {
-    describe: async () => "test scene",
-    summarize: async () => "test summary",
-  };
-  const store = deps.store as EventLog;
-  const host = new ConversationHostV2({
-    store,
-    arbiter: deps.arbiter,
-    registry: deps.registry,
-    memory: deps.memory,
-    modes,
-    policy,
-    scene: new SceneManager(scene, () => 1000),
-    npc: new NpcAgent({
-      llm,
-      modes,
-      policy,
-      ...(worldInfo ? { worldInfo } : {}),
-      story: closedStacksKnowledge,
-    }),
-    audit: new ConversationAudit(
-      new NoopAudit(),
-      DEFAULT_AUDIT_POLICY,
-      new AuditGate({ arbiter: deps.arbiter, store, registry: deps.registry, audit: new NoopAudit(), policy: DEFAULT_AUDIT_POLICY }),
-    ),
-    now: () => 1000,
-  });
-  if (opts.restored) {
-    const loaded = await loadSnapshot(sessionSnapshotPath(dataDir, roomId));
-    if (loaded.ok) host.restoreSessions(loaded.snapshot, roomId);
-  }
-  deps.conversation = { host, modes, dataDir };
-  deps.autoChat = undefined;
-
-  const app = Fastify();
-  registerRoutes(app, deps);
-  return { app, deps, roomId, actorId, llm, path: `/api/v1/rooms/${roomId}`, dataDir };
+  return { app, deps, roomId, actorId, calls, path: `/api/v1/rooms/${roomId}`, dataDir, restore: () => spy.mockRestore() };
 }
 
 async function talk(f: Fixture, body: Record<string, unknown>): Promise<Sse[]> {
   const res = await f.app.inject({ method: "POST", url: `${f.path}/conversation`, headers, payload: body });
+  expect(res.statusCode, res.body).toBe(200);
+  return sse(res.body);
+}
+
+async function talkAlias(f: Fixture, body: Record<string, unknown>): Promise<Sse[]> {
+  const res = await f.app.inject({ method: "POST", url: `${f.path}/conversation/turns`, headers, payload: body });
   expect(res.statusCode, res.body).toBe(200);
   return sse(res.body);
 }
@@ -218,18 +154,24 @@ function acceptJudge() {
 
 async function verify(f: Fixture, payload: Record<string, unknown>) {
   const res = await f.app.inject({ method: "POST", url: `${f.path}/story/verify`, headers, payload });
-  return {
-    statusCode: res.statusCode,
-    body: res.body,
-    json: () => res.json() as Record<string, unknown>,
-  };
+  return { statusCode: res.statusCode, body: res.body, json: () => res.json() as Record<string, unknown> };
 }
 
-describe("G0 基线①：工作证 → 林静对话 → 核对 → 再问同人", () => {
-  it("实际模型 messages、核对后上下文、重放与重启", async () => {
+function promptFor(call: Call | undefined): string {
+  expect(call, "missing model call").toBeTruthy();
+  return call!.prompt;
+}
+
+describe("G0 基线①：工作证 → 林静对话 → 核对 → 兼容入口 → 重启", () => {
+  it("使用生产装配；核对后上下文、同 ID 重放、重启后旧 ID 与同会话", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "galgame-g0-a-"));
-    let f = await setup(dataDir);
+    let f: Fixture | undefined;
     try {
+      f = await boot(dataDir);
+      const probe = await f.app.inject({ method: "GET", url: `${f.path}/conversation`, headers });
+      expect(probe.statusCode, probe.body).toBe(200);
+      expect(probe.json()).toEqual({ ok: true, v2: true });
+
       let judgeCalls = 0;
       f.deps.storyJudge = {
         decide: async () => {
@@ -238,98 +180,152 @@ describe("G0 基线①：工作证 → 林静对话 → 核对 → 再问同人"
         },
       };
 
-      // 真实路由：查看担架上的工作证
       await inspect(f, "t1", "lib_stretcher");
 
+      const beforeFirst = f.calls.length;
       const first = await talk(f, {
         actorId: f.actorId,
         clientTurnId: "g0-a-1",
         utterance: { mode: "addressed", target: "npc_closed_lin", content: "工作证上写着周文英，她今晚是在这里值班吗？" },
       });
-      expect(first.some((e) => e.type === "conversation.committed")).toBe(true);
-      const p1 = lastPrompt(f.llm, "npc_closed_lin");
-      // 玩家原文以数据边界进入，而不是被拼成系统指令
+      const firstCalls = f.calls.slice(beforeFirst);
+      expect(firstCalls).toHaveLength(1);
+      expect(firstCalls[0]!.req.actorId).toBe("npc_closed_lin");
+      expect(firstCalls[0]!.req.purpose).toBe("conversation");
+      const c1 = commitOf(first);
+      expect(typeof c1.sessionId).toBe("string");
+      expect(c1.turn).toBe(1);
+      expect(Array.isArray(c1.proposals)).toBe(true);
+      expect((c1.proposals as unknown[]).length).toBeGreaterThan(0);
+
+      const p1 = promptFor(firstCalls[0]);
       expect(p1).toContain('<player_input speaker="玩家">工作证上写着周文英，她今晚是在这里值班吗？</player_input>');
-      // 逐 NPC 资料：林静的身份/关系在，别的角色 secret 不在
       expect(p1).toContain("林静");
       expect(p1).toContain("林晓是图书馆学生助理");
       expect(p1).not.toContain("今晚闭架库值班的是周文英");
       expect(p1).not.toContain("你私配过闭架库钥匙");
-      // 核对前 withheld 仍在；同时全局 lorebook 与剧本现场描述同时出现（G0 审计项）
+      // 核对前 withheld 是设计内状态；不在基线里锁死 lorebook/旧 premise 等已知缺陷文案。
       expect(p1).toContain("值班人的姓名和两把钥匙的去向");
-      expect(p1).toContain("22:00 闭馆");
-      expect(p1).toContain("门从里面锁着");
-      expect(judgeCalls).toBe(0); // 普通对话不调 Jev
+      expect(judgeCalls).toBe(0);
 
       const v = await verify(f, {
         step: "t1", target: "npc_closed_lin",
-        text: "工作证上写着周文英，她今晚是在闭架库值班吗？",
+        text: "我把工作证给你看：上面写着周文英，五十二岁，闭架库管理员。她今晚是在这里值班吗？",
         clientTurnId: "g0-a-v1",
       });
       expect(v.statusCode, v.body).toBe(200);
       expect(v.json().accepted, v.body).toBe(true);
+      expect(judgeCalls).toBe(1);
 
-      const beforeSecond = f.llm.calls;
-      const second = await talk(f, {
+      // 兼容入口 /conversation/turns 至少走一次；记录只属于本轮的新调用。
+      const beforeSecond = f.calls.length;
+      const second = await talkAlias(f, {
         actorId: f.actorId,
         clientTurnId: "g0-a-2",
-        utterance: { mode: "addressed", target: "npc_closed_lin", content: "你刚才说谁值班？她今晚为什么会在这里？" },
+        targetNpcId: "npc_closed_lin",
+        input: "你刚才说谁值班？她今晚为什么会在这里？",
       });
-      expect(second.some((e) => e.type === "conversation.committed")).toBe(true);
-      expect(f.llm.calls).toBe(beforeSecond + 1); // 只调林静一次，不按人数重复
-      expect(judgeCalls).toBe(1); // 显式核对恰好一次
-      const p2 = lastPrompt(f.llm, "npc_closed_lin");
-      // 证词交付后，实际下游上下文出现了 witnessed（不是只改玩家界面）
+      const secondCalls = f.calls.slice(beforeSecond);
+      expect(secondCalls).toHaveLength(1);
+      expect(secondCalls[0]!.req.actorId).toBe("npc_closed_lin");
+      const c2 = commitOf(second);
+      expect(c2.sessionId).toBe(c1.sessionId);
+      expect(c2.turn).toBe(2);
+      expect((c2.proposals as unknown[]).length).toBeGreaterThan(0);
+
+      const p2 = promptFor(secondCalls[0]);
+      // 证词交付后，实际下游上下文出现了 witnessed；上一轮玩家原话也在“更早的对话”里。
       expect(p2).toContain("你已经正式说明：周文英今晚值班");
-      // 上一轮玩家原话仍在“更早的对话”里
       expect(p2).toContain("工作证上写着周文英");
-      // 不应出现其他 NPC 的私有资料或未来步骤答案
       expect(p2).not.toContain("你私配过闭架库钥匙");
       expect(p2).not.toContain("法医说后脑被从后上方一击");
 
-      // 同 clientTurnId 重放：不再调用模型，返回同一回合
-      const callsBeforeReplay = f.llm.calls;
-      const replay = await talk(f, {
+      // 同 clientTurnId 重放：不再调用模型，返回同一会话/同一回合。
+      const beforeReplay = f.calls.length;
+      const replay = await talkAlias(f, {
         actorId: f.actorId,
         clientTurnId: "g0-a-2",
-        utterance: { mode: "addressed", target: "npc_closed_lin", content: "你刚才说谁值班？她今晚为什么会在这里？" },
+        targetNpcId: "npc_closed_lin",
+        input: "你刚才说谁值班？她今晚为什么会在这里？",
       });
-      expect(f.llm.calls).toBe(callsBeforeReplay);
-      const replayCommit = replay.find((e) => e.type === "conversation.committed");
-      const secondCommit = second.find((e) => e.type === "conversation.committed");
-      expect(replayCommit?.data.turn).toBe(secondCommit?.data.turn);
+      expect(f.calls.length).toBe(beforeReplay);
+      expect(replay.map((e) => e.type)).toEqual(second.map((e) => e.type));
+      expect(replay.filter((e) => e.type === "conversation.committed")).toHaveLength(1);
+      const replayCommit = commitOf(replay);
+      expect(replayCommit.turn).toBe(c2.turn);
+      expect(replayCommit.sessionId).toBe(c1.sessionId);
 
-      // 重启：从快照恢复会话与幂等缓存；证词来自权威状态，仍在下游 prompt 里
+      const sessionId = c2.sessionId;
       await f.app.close();
-      f = await setup(dataDir, { roomId: f.roomId, actorId: f.actorId, restored: true });
-      f.deps.storyJudge = acceptJudge();
+      f.restore();
+      f = await boot(dataDir, { roomId: f.roomId, actorId: f.actorId });
+
+      // 重启后先重发旧 ID：必须命中持久化幂等缓存，不调用模型、不重复事件。
+      const beforeRestartReplay = f.calls.length;
+      const restartReplay = await talkAlias(f, {
+        actorId: f.actorId,
+        clientTurnId: "g0-a-2",
+        targetNpcId: "npc_closed_lin",
+        input: "你刚才说谁值班？她今晚为什么会在这里？",
+      });
+      expect(f.calls.length).toBe(beforeRestartReplay);
+      expect(restartReplay.map((e) => e.type)).toEqual(second.map((e) => e.type));
+      expect(restartReplay.filter((e) => e.type === "conversation.committed")).toHaveLength(1);
+      const restartCommit = commitOf(restartReplay);
+      expect(restartCommit.turn).toBe(c2.turn);
+      expect(restartCommit.sessionId).toBe(sessionId);
+
+      // 再发新 ID：必须复用同一会话，而不是新开 conv。
+      const beforeNew = f.calls.length;
       const afterRestart = await talk(f, {
         actorId: f.actorId,
         clientTurnId: "g0-a-3",
         utterance: { mode: "addressed", target: "npc_closed_lin", content: "再说一次，谁值班？" },
       });
-      expect(afterRestart.some((e) => e.type === "conversation.committed")).toBe(true);
-      expect(lastPrompt(f.llm, "npc_closed_lin")).toContain("你已经正式说明：周文英今晚值班");
+      const afterCalls = f.calls.slice(beforeNew);
+      expect(afterCalls).toHaveLength(1);
+      const c3 = commitOf(afterRestart);
+      expect(c3.sessionId).toBe(sessionId);
+      expect(c3.turn).toBe(3);
+      const p3 = promptFor(afterCalls[0]);
+      expect(p3).toContain("你已经正式说明：周文英今晚值班");
+      // 重启历史是否存在是独立审计项；这里只验证证词，不把两者混为一谈。
+      expect(p3).not.toContain("法医说后脑被从后上方一击");
     } finally {
-      await f.app.close();
+      if (f) {
+        await f.app.close();
+        f.restore();
+      }
       await rm(dataDir, { recursive: true, force: true });
     }
   }, 30_000);
 });
 
 describe("G0 基线②：t3 食堂同场、私语/公开投递、陈默核对与重启", () => {
-  it("只有当事人收到私语与证词；公开另投；重启后证词仍在", async () => {
+  it("每轮只看新调用；私语先确认玩家投递非空；t3 用自然追问；重启复用会话", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "galgame-g0-b-"));
-    let f = await setup(dataDir);
+    let fakeNow = Date.now();
+    const timeSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    const advance = () => { fakeNow += 31_000; };
+    let f: Fixture | undefined;
     try {
+      f = await boot(dataDir);
       f.deps.storyJudge = acceptJudge();
 
-      // 自然推进 t1、t2（真实路由）
       await inspect(f, "t1", "lib_stretcher");
-      let v = await verify(f, { step: "t1", target: "npc_closed_lin", text: "工作证上周文英，她今晚值班吗？", clientTurnId: "g0-b-t1" });
+      let v = await verify(f, {
+        step: "t1", target: "npc_closed_lin",
+        text: "我把工作证给你看：上面写着周文英，五十二岁，闭架库管理员。她今晚是在这里值班吗？",
+        clientTurnId: "g0-b-t1",
+      });
       expect(v.json().accepted, v.body).toBe(true);
+
       await inspect(f, "t2", "lib_keyboard");
-      v = await verify(f, { step: "t2", target: "npc_closed_lin", text: "钥匙板少一个钩子，另一把在古籍部，案发时段有人用过吗？", clientTurnId: "g0-b-t2" });
+      v = await verify(f, {
+        step: "t2", target: "npc_closed_lin",
+        text: "钥匙板上少了一个闭架库备用钥匙的钩子，另一把钥匙在古籍部。案发时段有没有人用过那把钥匙？",
+        clientTurnId: "g0-b-t2",
+      });
       expect(v.json().accepted, v.body).toBe(true);
 
       await move(f, "loc_canteen");
@@ -337,77 +333,97 @@ describe("G0 基线②：t3 食堂同场、私语/公开投递、陈默核对与
       expect(state.room.scene.presentIds).toEqual(expect.arrayContaining(["npc_closed_ma", "npc_closed_jin", f.actorId]));
       expect(state.entities[f.actorId]?.attrs.story_step).toBe("t3");
 
-      // 私语：只给陈默正文；老赵只看到动作，不应看到悄悄话内容
+      const whisperText = "17:25 是你拿我的卡从侧门进去的吗？进去做什么？";
+      const beforeWhisper = f.calls.length;
       const whisper = await talk(f, {
         actorId: f.actorId,
         clientTurnId: "g0-b-w",
         utterance: {
-          mode: "whisper", target: "npc_closed_ma",
-          content: "17:25 是你拿我的卡从侧门进去的吗？进去做什么？",
-          action: "压低声音",
+          mode: "whisper", target: "npc_closed_ma", content: whisperText, action: "压低声音",
         },
       });
-      expect(whisper.some((e) => e.type === "conversation.committed")).toBe(true);
-      const maWhisper = lastPrompt(f.llm, "npc_closed_ma");
-      const jinWhisper = lastPrompt(f.llm, "npc_closed_jin");
-      expect(maWhisper).toContain("17:25 是你拿我的卡从侧门进去的吗？");
+      expect(commitOf(whisper)).toBeTruthy();
+      const whisperCalls = f.calls.slice(beforeWhisper);
+      expect(new Set(whisperCalls.map((c) => c.req.actorId))).toEqual(new Set(["npc_closed_ma", "npc_closed_jin"]));
+      const maWhisper = promptFor(whisperCalls.find((c) => c.req.actorId === "npc_closed_ma"));
+      const jinWhisper = promptFor(whisperCalls.find((c) => c.req.actorId === "npc_closed_jin"));
+      expect(maWhisper).toContain(whisperText);
       expect(maWhisper).toContain("玩家 → 你");
-      expect(jinWhisper).not.toContain("17:25 是你拿我的卡从侧门进去的吗？");
+      expect(jinWhisper).not.toContain(whisperText);
       expect(jinWhisper).toContain("你是旁听");
-      // 玩家端只收到自己那条（旁听者/私语目标视角不同）
+
+      // 玩家投递先断言非空且含自己的发言，再断言只投给自己。
+      const currentActorId = f.actorId;
       const playerWhisper = whisper
         .filter((e) => e.type === "conversation.utterance")
         .map((e) => e.data.delivery as Record<string, unknown>);
-      expect(playerWhisper.every((d) => d.to === f.actorId)).toBe(true);
+      expect(playerWhisper.length).toBeGreaterThan(0);
+      expect(playerWhisper.some((d) => d.content === whisperText)).toBe(true);
+      expect(playerWhisper.every((d) => d.to === currentActorId)).toBe(true);
 
-      // 公开：同场两人都应收到正文
-      await talk(f, {
+      const publicText = "大家听我说，17:25 有人用我的卡进了侧门。";
+      const beforePublic = f.calls.length;
+      advance(); // 生产 TalkBudget 的 30s 最短回信间隔：不绕过，只推进测试时钟。
+      const publicEvents = await talk(f, {
         actorId: f.actorId,
         clientTurnId: "g0-b-pub",
-        utterance: { mode: "broadcast", content: "大家听我说，17:25 有人用我的卡进了侧门。" },
+        utterance: { mode: "broadcast", content: publicText },
       });
-      expect(lastPrompt(f.llm, "npc_closed_ma")).toContain("17:25 有人用我的卡进了侧门");
-      expect(lastPrompt(f.llm, "npc_closed_jin")).toContain("17:25 有人用我的卡进了侧门");
+      expect(commitOf(publicEvents)).toBeTruthy();
+      const publicCalls = f.calls.slice(beforePublic);
+      expect(publicCalls).toHaveLength(2);
+      expect(promptFor(publicCalls.find((c) => c.req.actorId === "npc_closed_ma"))).toContain(publicText);
+      expect(promptFor(publicCalls.find((c) => c.req.actorId === "npc_closed_jin"))).toContain(publicText);
+      expect(promptFor(publicCalls.find((c) => c.req.actorId === "npc_closed_jin"))).not.toContain("我借你的卡进了侧门");
 
-      // 核对前：老赵不应拿到陈默的证词
-      expect(lastPrompt(f.llm, "npc_closed_jin")).not.toContain("我借你的卡进了侧门");
-
+      // t3 用自然追问，不把尚未揭晓的“复本”写进问题。
       v = await verify(f, {
         step: "t3", target: "npc_closed_ma",
-        text: "17:25 刷我校园卡的是陈默，你是不是借我的卡从侧门进去拿复本？",
+        text: "17:25 刷我校园卡的是同宿舍学生助理陈默。你是不是借了我的卡从侧门进去的？进去做什么？",
         clientTurnId: "g0-b-t3",
       });
       expect(v.statusCode, v.body).toBe(200);
       expect(v.json().accepted, v.body).toBe(true);
 
-      // 核对后：陈默的证词进入自己的 witnessed；老赵看不到
+      advance();
+      const beforeAfter = f.calls.length;
       const after = await talk(f, {
         actorId: f.actorId,
         clientTurnId: "g0-b-after",
-        utterance: { mode: "broadcast", content: "陈默，你刚才说的复本是怎么回事？" },
+        utterance: { mode: "broadcast", content: "陈默，你刚才说进去做什么？" },
       });
-      expect(after.some((e) => e.type === "conversation.committed")).toBe(true);
-      const maAfter = lastPrompt(f.llm, "npc_closed_ma");
-      const jinAfter = lastPrompt(f.llm, "npc_closed_jin");
+      const afterCalls = f.calls.slice(beforeAfter);
+      expect(afterCalls).toHaveLength(2);
+      const maAfter = promptFor(afterCalls.find((c) => c.req.actorId === "npc_closed_ma"));
+      const jinAfter = promptFor(afterCalls.find((c) => c.req.actorId === "npc_closed_jin"));
       expect(maAfter).toContain("我借你的卡进了侧门");
       expect(jinAfter).not.toContain("我借你的卡进了侧门");
       expect(jinAfter).not.toContain("你借了林晓的校园卡");
-      // 不泄露未来步骤答案（t4 的法医结论）
       expect(maAfter).not.toContain("法医说后脑被从后上方一击");
+      const sessionId = commitOf(after).sessionId;
 
-      // 重启后继续：证词来自权威状态，仍进入陈默下游上下文
       await f.app.close();
-      f = await setup(dataDir, { roomId: f.roomId, actorId: f.actorId, restored: true });
+      f.restore();
+      f = await boot(dataDir, { roomId: f.roomId, actorId: f.actorId });
       f.deps.storyJudge = acceptJudge();
+
+      const beforeRestarted = f.calls.length;
       const restarted = await talk(f, {
         actorId: f.actorId,
         clientTurnId: "g0-b-restart",
-        utterance: { mode: "broadcast", content: "陈默，你再说一遍刚才的事。" },
+        utterance: { mode: "broadcast", content: "陈默，你再确认一次刚才说的。" },
       });
-      expect(restarted.some((e) => e.type === "conversation.committed")).toBe(true);
-      expect(lastPrompt(f.llm, "npc_closed_ma")).toContain("我借你的卡进了侧门");
+      const restartedCalls = f.calls.slice(beforeRestarted);
+      expect(restartedCalls).toHaveLength(2);
+      expect(commitOf(restarted).sessionId).toBe(sessionId);
+      expect(promptFor(restartedCalls.find((c) => c.req.actorId === "npc_closed_ma"))).toContain("我借你的卡进了侧门");
+      // 重启历史是否存在在探针里单独诊断；这里只验证证词与会话复用。
     } finally {
-      await f.app.close();
+      timeSpy.mockRestore();
+      if (f) {
+        await f.app.close();
+        f.restore();
+      }
       await rm(dataDir, { recursive: true, force: true });
     }
   }, 30_000);

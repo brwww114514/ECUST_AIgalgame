@@ -7,11 +7,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
+import type { Entity } from "../../../packages/shared/src/contract/types.ts";
 import { closedEvidence, closedProps, closedTasks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
-import { evidenceViews } from "../../../content/story/closed-stacks/closed-stacks.ts";
+import { evidenceViews, heldEvidence } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import {
-  T3_QUESTIONS, buildT3Context, decodeT3Answers, planT3, transitionT3, type T3ContextInput,
+  T3_QUESTIONS, buildT3Context, decideT3Once, planT3, transitionT3, type T3ContextInput,
 } from "../../../content/story/closed-stacks/closed-stacks-t3.ts";
 import {
   boot, deliveriesTo, headers, move, say, type Fx,
@@ -72,6 +73,10 @@ it("真实路由到 t3：食堂现场与可见记录能构造纯函数请求，�
     expect(state.room.scene.locId).toBe("loc_canteen");
     expect(state.room.scene.presentIds).toContain(MA);
 
+    // 旧档回归：即使显式证据列表为空，heldEvidence 仍按 t2 yield 返回刷卡记录。
+    const legacy = { id: player.id, attrs: { story_step: "t3", story_evidence: "" } } as unknown as Entity;
+    expect(heldEvidence(legacy).has("ev_card_record")).toBe(true);
+
     // 普通聊天：真实路由走一次；判分替身计数保持 0（聊天不调 Jev）。
     let judgeCalls = 0;
     const captured: Array<{ context: unknown; questions: unknown }> = [];
@@ -85,20 +90,47 @@ it("真实路由到 t3：食堂现场与可见记录能构造纯函数请求，�
     f.replies.set(MA, JSON.stringify({ kind: "speak", utterance: { content: "我在食堂。", mode: "addressed", target: "林晓（同寝室室友）" } }));
     const chat = await say(f, MA, "你下午去哪了？", "addressed", "t3-route-chat");
     expect(judgeCalls).toBe(0);
+    // 老赵真实插话：不得混入陈默的消歧历史。
+    f.replies.set("npc_closed_jin", JSON.stringify({ kind: "speak", utterance: { content: "我什么也没看见。", mode: "addressed", target: "林晓（同寝室室友）" } }));
+    const jinChat = await say(f, "npc_closed_jin", "老赵，你刚才听说了什么？", "addressed", "t3-route-jin");
+    expect(judgeCalls).toBe(0);
 
-    // 同场同目标可见的上一轮投递，作为有限历史（只取实际交付给玩家的行）。
-    const history = deliveriesTo(chat.events, f.actorId)
+    // 兼容入口 /conversation/turns 也只走普通对话，不调用 Jev。
+    f.replies.set(MA, JSON.stringify({ kind: "speak", utterance: { content: "在。", mode: "addressed", target: "林晓（同寝室室友）" } }));
+    const alias = await f.app.inject({
+      method: "POST", url: `${f.path}/conversation/turns`, headers,
+      payload: { actorId: f.actorId, input: "兼容入口问一句。", clientTurnId: "t3-route-alias", targetNpcId: MA },
+    });
+    expect(alias.statusCode, alias.body).toBe(200);
+    expect(judgeCalls).toBe(0);
+
+    // 同场同目标、双方实际可见的直问投递才作历史；老赵的投递不得混入。
+    const pairs = [...deliveriesTo(chat.events, f.actorId), ...deliveriesTo(jinChat.events, f.actorId)];
+    const history = pairs
       .filter((delivery) => delivery.content)
+      .filter((delivery) =>
+        (delivery.speaker === f.actorId && delivery.mode === "addressed" && delivery.target === MA) ||
+        (delivery.speaker === MA && delivery.target === f.actorId),
+      )
       .map((delivery, index) => ({
         speaker: delivery.speaker === f.actorId ? "player" as const : "npc" as const,
         text: String(delivery.content),
         at: index + 1,
       }));
+    expect(history.length).toBeGreaterThan(0);
+    expect(history.some((turn) => turn.speaker === "npc" && turn.text.includes("没看见"))).toBe(false);
+    expect(history.some((turn) => turn.text.includes("老赵"))).toBe(false);
 
     const knowledge = closedStacksKnowledge(state, MA)!;
     const playerLabel = knowledge.addresses?.[player.id] ?? player.name;
     const task = closedTasks.find((entry) => entry.id === "t3")!;
     const record = closedEvidence.get("ev_card_record")!;
+    const deliveredCardFact = () => {
+      const reveal = closedTasks[1]!.reveal;
+      const sentence = reveal.split("。").map((part) => part.trim()).find((part) => part.includes("17:25 刷"));
+      if (!sentence) throw new Error("t2 card sentence missing");
+      return [{ ref: "t2", text: `${sentence}。` }];
+    };
     const visible = evidenceViews(player).filter((entry) => entry.id === "ev_card_record");
     expect(visible).toHaveLength(1);
     expect(visible[0]!.text).toBe(record.text);
@@ -108,12 +140,12 @@ it("真实路由到 t3：食堂现场与可见记录能构造纯函数请求，�
       npc: { id: MA, name: state.entities[MA]!.name, address: knowledge.addresses?.[MA] ?? state.entities[MA]!.name },
       locationLabel: task.location,
       evidence: visible.map((entry) => ({ id: entry.id, name: entry.name, text: entry.text })),
-      delivered: [{ ref: "t2", text: closedTasks[1]!.testimony!.text }],
+      delivered: deliveredCardFact(),
       history,
-      progressNotes: [],
+      prior: "",
       utterance: "你借我的卡进侧门做什么？",
     };
-    const context = buildT3Context({ ...input, history });
+    const context = buildT3Context(input);
     expect(context.utterance).toBe(input.utterance);
     expect(context.evidence[0]!.text).toContain("17:25");
     expect(context.location).toContain("一食堂");
@@ -127,21 +159,39 @@ it("真实路由到 t3：食堂现场与可见记录能构造纯函数请求，�
     expect(joined).not.toContain(task.gateReply);
     expect(joined).not.toContain(task.reveal);
 
-    // 通过现有 judge 端口实调一次替身，捕获实际 state/questions。
-    // JSON 传输边界：上下文按普通对象序列化给判定端口，这与 jeev 客户端实际发送形状一致。
-    const decision = await f.deps.storyJudge!.decide(context as unknown as Record<string, unknown>, T3_QUESTIONS);
+    // 通过现有 judge 端口实调一次替身（复用离线调用函数），捕获实际 state/questions。
+    // JSON 传输边界：上下文按普通对象序列化给判定端口，这与 Jeev 客户端实际发送形状一致。
+    const called = await decideT3Once(f.deps.storyJudge!, context as unknown as Record<string, unknown>);
     expect(judgeCalls).toBe(1);
     expect(Object.keys(T3_QUESTIONS)).toEqual(["a", "b", "x"]);
     expect(JSON.stringify(captured[0]!.questions)).not.toContain(input.utterance);
-    const decoded = decodeT3Answers(decision.answers);
-    expect(decoded.ok).toBe(true);
-    if (!decoded.ok) throw new Error(decoded.message);
-    const transition = transitionT3("", decoded.answers, { hitThreshold: 0.6 });
-    expect(transition).toEqual({ result: "partial", points: "A" });
+    expect(called.ok).toBe(true);
+    if (!called.ok) throw new Error(called.code);
+    const transition = transitionT3("", called.answers, { hitThreshold: 0.6 });
+    expect(transition).toEqual({ result: "partial", points: "A", hitThisRound: "A" });
     expect(planT3(transition)).toEqual({ stepDelta: 0, testimonyDelta: 0 });
     // 旧核对分支仍在：未核对前 t3 没有交付证词。
     const after = await f.deps.store.snapshot(f.roomId);
     expect(after.entities[MA]!.attrs["story_testimony"]).toBeUndefined();
+
+    // 另起真实新房：t1 未检查所需道具就核对 → 缺证据前置 409，零调用。
+    let preCalls = 0;
+    f.deps.storyJudge = { decide: async () => { preCalls += 1; return { answers: { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1 } }; } };
+    const second = await f.app.inject({
+      method: "POST", url: "/api/v1/rooms", headers,
+      payload: { mode: "solo", scenarioId: "closed-stacks" },
+    });
+    const { roomId: room2, actorId: actor2 } = second.json<{ roomId: string; actorId: string }>();
+    await f.app.inject({
+      method: "POST", url: `/api/v1/rooms/${room2}/map/travel`, headers,
+      payload: { actorId: actor2, locId: closedTasks[0]!.doneAtLoc },
+    });
+    const missing = await f.app.inject({
+      method: "POST", url: `/api/v1/rooms/${room2}/story/verify`, headers,
+      payload: { step: "t1", target: closedTasks[0]!.doneOnTalk, text: "两把钥匙", clientTurnId: "t3-missing" },
+    });
+    expect(missing.statusCode, missing.body).toBe(409);
+    expect(preCalls).toBe(0);
   } finally {
     f.restore();
     await f.app.close();

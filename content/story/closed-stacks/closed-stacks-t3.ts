@@ -40,7 +40,7 @@ export const T3_QUESTIONS = Object.freeze({
     type: "choice",
     instructions:
       `${FIXED_STATEMENT} 判断：玩家本句是否在向陈默追问——他这次进入的目的、要做的事情，或核实一种目的。` +
-      "不要求玩家说出物品；只要本轮已经明确在谈陈默这次进入，就可以算。" +
+      "必须在本句询问或核实进入的目的或所做的事。此次进入可由紧邻话题消歧，仅确认是否进入不算，不要求说出物品名。" +
       "问去哪、问时间不算；否定自己在问目的、没有明确所指的“干嘛”不算。",
     criteria: {
       hit: "本句在追问/核实陈默这次进入的目的或要做的事。",
@@ -119,8 +119,9 @@ export function buildT3Context(
 }
 
 /**
- * 先按 at 圈住最近 N 个真实轮次（同轮多句算一轮），再在窗口内逐句过滤。
- * 超长/坏句整条丢弃；窗口内出现丢弃时不回补更早轮次，宁可切断旧消歧。
+ * 先按 at 圈住最近 N 个真实轮次（同轮多句算一轮），再在窗口内过滤。
+ * 以“最后一个含无效行的轮次”为屏障：只保留严格晚于屏障的完整有效轮；
+ * 最新轮无效则历史为空；同轮有一条无效即整轮丢弃；绝不倒退取旧句。
  */
 function foldHistory(
   history: ReadonlyArray<T3HistoryTurn>,
@@ -128,22 +129,19 @@ function foldHistory(
   maxLine: number,
 ): Array<{ speaker: "player" | "npc"; text: string }> {
   if (maxTurns === 0) return [];
-  const rounds = [...new Set(history.map((turn) => turn.at))].sort((left, right) => left - right);
-  const window = new Set(rounds.slice(-maxTurns));
-  const inWindow = history.filter((turn) => window.has(turn.at));
-  const kept = inWindow.filter((turn) =>
+  const valid = (turn: T3HistoryTurn): boolean =>
     (turn.speaker === "player" || turn.speaker === "npc") &&
     typeof turn.text === "string" &&
     turn.text.trim().length > 0 &&
-    turn.text.trim().length <= maxLine,
-  );
-  // 有丢弃就不回补更早轮次：只保留窗口里最近一轮，避免把已切题的历史补回来。
-  if (kept.length < inWindow.length) {
-    const newest = Math.max(...kept.map((turn) => turn.at), Number.NEGATIVE_INFINITY);
-    const last = kept.filter((turn) => turn.at === newest);
-    return sortAndMap(last);
+    turn.text.trim().length <= maxLine;
+  const rounds = [...new Set(history.map((turn) => turn.at))].sort((left, right) => left - right);
+  const window = new Set(rounds.slice(-maxTurns));
+  const inWindow = history.filter((turn) => window.has(turn.at)).sort((left, right) => left.at - right.at);
+  let barrier: number | undefined;
+  for (const turn of inWindow) {
+    if (!valid(turn)) barrier = barrier === undefined ? turn.at : Math.max(barrier, turn.at);
   }
-  return sortAndMap(kept);
+  return sortAndMap(inWindow.filter((turn) => (barrier === undefined || turn.at > barrier) && valid(turn)));
 }
 
 function sortAndMap(turns: ReadonlyArray<T3HistoryTurn>): Array<{ speaker: "player" | "npc"; text: string }> {
@@ -311,7 +309,9 @@ export async function decideT3Once(judge: T3JudgeLike, context: Record<string, u
     decision = await judge.decide(context, T3_QUESTIONS);
   } catch (error) {
     const kind = typeof (error as { kind?: unknown })?.kind === "string" ? String((error as { kind: string }).kind) : "";
-    return { ok: false, code: kind === "timeout" ? "timeout" : "unavailable" };
+    // 客户端 schema 错（非 JSON/顶层坏包）属于响应不合法，不是传输不可用。
+    const code = kind === "timeout" ? "timeout" : kind === "schema" ? "invalid_response" : "unavailable";
+    return { ok: false, code };
   }
   const decoded = decodeT3Answers(decision.answers);
   return decoded.ok ? { ok: true, answers: decoded.answers } : { ok: false, code: "invalid_response" };

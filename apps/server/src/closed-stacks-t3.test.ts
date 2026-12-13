@@ -2,7 +2,8 @@
  * G3.1 离线纯函数测试：白名单上下文、严格解码、三态判定、点合并与反馈分类。
  * 不接生产路由；替身只用来证明协议与状态转移，不宣称模型语义已通过。
  */
-import { expect, it } from "vitest";
+import { afterAll, expect, it } from "vitest";
+import { OpenRouterDecisionsClient } from "./jev-client.ts";
 import {
   FIXED_STATEMENT, T3_QUESTIONS, buildT3Context, decideT3Once, decodeT3Answers, planT3, t3Feedback,
   transitionT3, triStateOf, type T3Answer, type T3Calibration, type T3ContextInput, type T3JudgeLike, type T3Prior,
@@ -150,7 +151,14 @@ it("上下文：只按白名单重建字段，原话只出现一次，进度由 
   expect(() => buildT3Context(baseInput({ utterance: "   " }))).toThrow();
 });
 
-it("历史：按真实轮分组、0 轮为空、超长丢弃不回补旧轮、跨角色只保留给定行", () => {
+const originalKey = process.env.OPENROUTER_API_KEY;
+process.env.OPENROUTER_API_KEY = "test-key";
+afterAll(() => {
+  if (originalKey === undefined) delete process.env.OPENROUTER_API_KEY;
+  else process.env.OPENROUTER_API_KEY = originalKey;
+});
+
+it("历史：按真实轮分组、0 轮为空、以最后无效轮为屏障、同轮不残留半句", () => {
   const turns = (specs: Array<[number, "player" | "npc", string]>) =>
     specs.map(([at, speaker, text]) => ({ at, speaker, text }));
   // 同轮多句只算一轮：4 个轮次里的第 4 轮有两句，窗口仍取 2/3/4。
@@ -163,12 +171,22 @@ it("历史：按真实轮分组、0 轮为空、超长丢弃不回补旧轮、�
   expect(grouped.history.map((turn) => turn.text)).toEqual(["旧话题二", "回应三", "本轮第一句", "本轮第二句"]);
   // maxHistoryTurns:0 必须为空，不能退化成全部历史。
   expect(buildT3Context(baseInput({ history: turns([[1, "player", "旧一句"]]) }), { maxHistoryTurns: 0 }).history).toEqual([]);
-  // 超长整条丢弃，且不把更早轮次补回来：只保留最近一轮。
-  const dropped = buildT3Context(baseInput({
+  // 最新轮超长：屏障在最新轮 → 历史为空，绝不倒退取旧句。
+  const latestDropped = buildT3Context(baseInput({
     history: turns([[1, "player", "更早"], [2, "player", "最近一轮"], [3, "player", "超".repeat(401)]]),
   }));
-  expect(dropped.history.map((turn) => turn.text)).toEqual(["最近一轮"]);
-  // 不认识的说话人/空句直接忽略。
+  expect(latestDropped.history).toEqual([]);
+  // 同轮一条超长：整轮丢弃，不残留同轮另一句。
+  const sameRound = buildT3Context(baseInput({
+    history: turns([[1, "player", "旧轮"], [2, "player", "本该保留"], [2, "npc", "超".repeat(401)]]),
+  }));
+  expect(sameRound.history).toEqual([]);
+  // 中间轮超长：屏障前全丢，只保留严格晚于屏障的完整有效轮。
+  const middle = buildT3Context(baseInput({
+    history: turns([[1, "player", "更早"], [2, "player", "超".repeat(401)], [3, "player", "第三轮"], [3, "npc", "第三轮回应"]]),
+  }));
+  expect(middle.history.map((turn) => turn.text)).toEqual(["第三轮", "第三轮回应"]);
+  // 不认识的说话人/空句所在轮次同样成为屏障。
   const mixed = buildT3Context(baseInput({
     history: [
       { at: 1, speaker: "player", text: "问到陈默" },
@@ -176,7 +194,15 @@ it("历史：按真实轮分组、0 轮为空、超长丢弃不回补旧轮、�
       { at: 2, speaker: "npc", text: "  " },
     ],
   }));
-  expect(mixed.history.map((turn) => turn.text)).toEqual(["问到陈默"]);
+  expect(mixed.history).toEqual([]);
+  // 屏障在更早轮：只保留其后的完整有效轮。
+  const older = buildT3Context(baseInput({
+    history: [
+      { at: 1, speaker: "other" as never, text: "旧坏轮" },
+      { at: 2, speaker: "player", text: "有效一轮" },
+    ],
+  }));
+  expect(older.history.map((turn) => turn.text)).toEqual(["有效一轮"]);
 });
 
 it("注入与替身：玩家文本里的判分指令没有效力，questions 不含玩家原话", () => {
@@ -194,16 +220,33 @@ it("注入与替身：玩家文本里的判分指令没有效力，questions 不
   }
 });
 
-it("离线调用：一次 decide 分开 timeout/unavailable/invalid_response/成功，不吞成语义拒绝", async () => {
+it("离线调用：客户端 schema/坏包/超时/503 经 decideT3Once 分开，不吞成语义拒绝", async () => {
+  const stub = (impl: () => Promise<Response> | Response) =>
+    new OpenRouterDecisionsClient({ fetchImpl: (async () => impl()) as typeof fetch });
+  const codeOf = async (client: unknown) => {
+    const result = await decideT3Once(client as never, {});
+    return result.ok ? "ok" : result.code;
+  };
+  const nonJson = stub(() => new Response("not json", { status: 200 }));
+  const topBad = stub(() => new Response(JSON.stringify({ foo: 1 }), { status: 200 }));
+  const answersBad = stub(() => new Response(JSON.stringify({ model: "m", answers: { a: "hit" } }), { status: 200 }));
+  const timeoutFetch = stub(() => Promise.reject(Object.assign(new Error("t"), { name: "TimeoutError" })));
+  const busy = stub(() => new Response("{}", { status: 503 }));
+  expect(await codeOf(nonJson)).toBe("invalid_response");
+  expect(await codeOf(topBad)).toBe("invalid_response");
+  expect(await codeOf(answersBad)).toBe("invalid_response");
+  expect(await codeOf(timeoutFetch)).toBe("timeout");
+  expect(await codeOf(busy)).toBe("unavailable");
+
   const context = { utterance: "x" } as Record<string, unknown>;
-  const timeout = { decide: async () => { throw Object.assign(new Error("t"), { kind: "timeout" }); } };
-  const unavailable = { decide: async () => { throw Object.assign(new Error("u"), { kind: "transport" }); } };
-  const bad = { decide: async () => ({ answers: { a: "hit" } }) };
-  const ok = { decide: async () => ({ answers: { a: hit(), b: miss(), x: miss() } }) };
-  expect(await decideT3Once(timeout as T3JudgeLike, context)).toEqual({ ok: false, code: "timeout" });
-  expect(await decideT3Once(unavailable as T3JudgeLike, context)).toEqual({ ok: false, code: "unavailable" });
-  expect(await decideT3Once(bad as T3JudgeLike, context)).toEqual({ ok: false, code: "invalid_response" });
-  expect((await decideT3Once(ok as T3JudgeLike, context)).ok).toBe(true);
+  const portTimeout = { decide: async () => { throw Object.assign(new Error("t"), { kind: "timeout" }); } };
+  const portUnavailable = { decide: async () => { throw Object.assign(new Error("u"), { kind: "transport" }); } };
+  const portBad = { decide: async () => ({ answers: { a: "hit" } }) };
+  const portOk = { decide: async () => ({ answers: { a: hit(), b: miss(), x: miss() } }) };
+  expect(await decideT3Once(portTimeout as T3JudgeLike, context)).toEqual({ ok: false, code: "timeout" });
+  expect(await decideT3Once(portUnavailable as T3JudgeLike, context)).toEqual({ ok: false, code: "unavailable" });
+  expect(await decideT3Once(portBad as T3JudgeLike, context)).toEqual({ ok: false, code: "invalid_response" });
+  expect((await decideT3Once(portOk as T3JudgeLike, context)).ok).toBe(true);
   // 每次都只调用一次，不重试。
   let calls = 0;
   await decideT3Once({ decide: async () => { calls += 1; return { answers: { a: hit(), b: miss(), x: miss() } }; } }, context);

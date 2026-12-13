@@ -90,8 +90,8 @@ it("真实路由到 t3：食堂现场与可见记录能构造纯函数请求，�
     f.replies.set(MA, JSON.stringify({ kind: "speak", utterance: { content: "我在食堂。", mode: "addressed", target: "林晓（同寝室室友）" } }));
     const chat = await say(f, MA, "你下午去哪了？", "addressed", "t3-route-chat");
     expect(judgeCalls).toBe(0);
-    // 老赵真实插话：不得混入陈默的消歧历史。
-    f.replies.set("npc_closed_jin", JSON.stringify({ kind: "speak", utterance: { content: "我什么也没看见。", mode: "addressed", target: "林晓（同寝室室友）" } }));
+    // 老赵真实插话（公开广播，不需要他知道玩家真名）：不得混入陈默的消歧历史。
+    f.replies.set("npc_closed_jin", JSON.stringify({ kind: "speak", utterance: { content: "我什么也没看见。", mode: "broadcast" } }));
     const jinChat = await say(f, "npc_closed_jin", "老赵，你刚才听说了什么？", "addressed", "t3-route-jin");
     expect(judgeCalls).toBe(0);
 
@@ -104,21 +104,31 @@ it("真实路由到 t3：食堂现场与可见记录能构造纯函数请求，�
     expect(alias.statusCode, alias.body).toBe(200);
     expect(judgeCalls).toBe(0);
 
-    // 同场同目标、双方实际可见的直问投递才作历史；老赵的投递不得混入。
-    const pairs = [...deliveriesTo(chat.events, f.actorId), ...deliveriesTo(jinChat.events, f.actorId)];
+    // 先证明老赵确实投递，再证明它不会进入陈默的直问历史。
+    const jinDelivered = deliveriesTo(jinChat.events, f.actorId)
+      .filter((delivery) => delivery.speaker === "npc_closed_jin" && String(delivery.content ?? "").includes("没看见"));
+    expect(jinDelivered.length).toBeGreaterThan(0);
+    // 同一回合按实际 turn 分组：陈默这一回合的玩家句与回复同属一轮。
+    const pairs = [
+      ...deliveriesTo(chat.events, f.actorId).map((delivery) => ({ delivery, at: 1 })),
+      ...deliveriesTo(jinChat.events, f.actorId).map((delivery) => ({ delivery, at: 2 })),
+    ];
     const history = pairs
-      .filter((delivery) => delivery.content)
-      .filter((delivery) =>
+      .filter(({ delivery }) => delivery.content)
+      .filter(({ delivery }) =>
         (delivery.speaker === f.actorId && delivery.mode === "addressed" && delivery.target === MA) ||
         (delivery.speaker === MA && delivery.target === f.actorId),
       )
-      .map((delivery, index) => ({
+      .map(({ delivery, at }) => ({
         speaker: delivery.speaker === f.actorId ? "player" as const : "npc" as const,
         text: String(delivery.content),
-        at: index + 1,
+        at,
       }));
-    expect(history.length).toBeGreaterThan(0);
-    expect(history.some((turn) => turn.speaker === "npc" && turn.text.includes("没看见"))).toBe(false);
+    // 玩家自己的话不作为“已交付给玩家”的历史行；只保留陈默对本回合的回复，且属同一 turn。
+    expect(history.length).toBe(1);
+    expect(history[0]!.text).toBe("我在食堂。");
+    expect(new Set(history.map((turn) => turn.at)).size).toBe(1);
+    expect(history.some((turn) => turn.text.includes("没看见"))).toBe(false);
     expect(history.some((turn) => turn.text.includes("老赵"))).toBe(false);
 
     const knowledge = closedStacksKnowledge(state, MA)!;

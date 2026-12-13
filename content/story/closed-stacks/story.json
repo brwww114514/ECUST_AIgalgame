@@ -6,7 +6,8 @@
     "arc": "story_arc",
     "step": "story_step",
     "route": "story_route",
-    "receipt": "story_verify_receipt"
+    "receipt": "story_verify_receipt",
+    "points": "story_t3_points"
   },
   "briefing": {
     "identity": "林晓 · 历史系大二 · 图书馆学生助理",

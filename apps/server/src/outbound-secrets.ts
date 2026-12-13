@@ -16,10 +16,11 @@ import { projectProposals, stripPlotSecrets } from "../../../packages/engine/src
 /**
  * 不出站的内部属性：
  * - sim_lease：NPC 动作租约，只给 tick/对话/调试用；
- * - story_verify_receipt：显式核对回执（含请求指纹/作用域摘要），只给服务端重放用。
+ * - story_verify_receipt：显式核对回执（含请求指纹/作用域摘要），只给服务端重放用；
+ * - story_t3_points：t3 私有单点进度，只给服务端核对批次用。
  * 任何玩家可读出口都必须剥掉，不能只依赖 registry visibility。
  */
-const ENGINE_INTERNAL_ATTRS = ["sim_lease", "story_verify_receipt"] as const;
+const ENGINE_INTERNAL_ATTRS = ["sim_lease", "story_verify_receipt", "story_t3_points"] as const;
 const INTERNAL_ATTR_SET = new Set<string>(ENGINE_INTERNAL_ATTRS);
 
 /**

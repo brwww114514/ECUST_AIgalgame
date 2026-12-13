@@ -134,7 +134,7 @@ function buildContext(
   };
 }
 
-function proposeAccepted(
+export function proposeAccepted(
   player: Entity,
   state: Readonly<WorldState>,
   task: (typeof closedTasks)[number],

@@ -121,3 +121,37 @@ describe("story_verify_receipt 出站脱敏", () => {
     expect(out.ops).toEqual([]);
   });
 });
+
+describe("story_t3_points 出站脱敏", () => {
+  const points = "story_t3_points";
+
+  it("attr.changed from/to、state、turn.patch.state/ops 都不带私有单点", () => {
+    const event = {
+      roomId: "r1", seq: 6, ts: 1, actorId: "plr_1", type: "attr.changed",
+      payload: { entityId: "plr_1", key: points, from: null, to: "A" },
+      causedBy: "story.verify.v1:r1:5:1",
+    } as unknown as Envelope;
+    expect(projectEventsForPlayer([event])).toEqual([]);
+
+    const state = {
+      entities: { plr_1: { id: "plr_1", kind: "plr", attrs: { [points]: "A" } } },
+      plots: [],
+    };
+    const clean = projectStateForPlayer(state as never) as unknown as {
+      entities: { plr_1: { attrs: Record<string, unknown> } };
+    };
+    expect(clean.entities.plr_1!.attrs[points]).toBeUndefined();
+
+    const proposal = {
+      op: "attr.set", args: { entityId: "plr_1", key: points, value: "A" }, reason: "点", by: "story.verify",
+    } as unknown as Proposal;
+    const patch = {
+      type: "turn.patch",
+      state,
+      ops: [proposal],
+    };
+    const out = projectTurnEventForPlayer(patch);
+    expect(JSON.stringify(out)).not.toContain(points);
+    expect(out.ops).toEqual([]);
+  });
+});

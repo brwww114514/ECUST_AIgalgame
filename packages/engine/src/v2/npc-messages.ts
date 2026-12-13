@@ -112,7 +112,8 @@ function permitGate(
   const direct = args.deliveries.filter((d) => d.to === args.npcId && d.speaker === player && d.target === args.npcId);
   if (direct.length !== 1) return false;
   const mode = modes.get(direct[0]!.mode);
-  if (!mode || mode.visibility === "private" || mode.visibility === "secret") return false;
+  // 正向要求公开的具名直问；广播等不需要具名目标的模式即便 target 恰好是本人，也不算直问。
+  if (!mode || mode.visibility !== "public" || mode.requiresTarget !== true) return false;
   // 别的说话人也直接点本人：多义，回退（不替玩家选一个许可对象）。
   if (args.deliveries.some((d) => d.to === args.npcId && d.speaker !== player && d.target === args.npcId)) return false;
   return true;
@@ -168,7 +169,7 @@ function trustedContext(
   if (story?.authoritative?.length) {
     lines.push(
       "【已发生·已确认优先】",
-      "以下内容来自已经提交的核对/对话，并已对玩家交付。它们只表示已确认事实优先，不表示每条核对都晚于全部历史；若与旧回避、猜测或旧对话冲突，以本段为准。",
+      "以下内容来自已经提交的核对/对话，并已对玩家交付。它们只表示已确认事实优先，不表示每条核对都晚于全部历史；若与旧回避、猜测或旧对话冲突，以本段为准。追问时可以用自己的话自然改述，但含义、人物、时间、确定度和来源不能变。",
       ...story.authoritative.map(storyRow),
     );
   }

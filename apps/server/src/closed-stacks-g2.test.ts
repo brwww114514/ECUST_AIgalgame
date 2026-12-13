@@ -450,31 +450,40 @@ it("P2 悄悄话历史：不完整记录用 history_record 形状，隔离/重�
     const r1 = await say(f, MA, "只给你看的第一句。", "whisper", "p2-w1", "把纸条折好");
     const r1Replies = deliveriesTo(r1.events, f.actorId).filter((d) => d.speaker === MA);
     expect(r1Replies).toHaveLength(1);
-    // 隔离：老赵只收到动作通道，看不到悄悄话内容。
+    // 悄悄话：本人只收到正文通道；老赵只收到动作通道，看不到悄悄话内容。
+    expect(r1Replies[0]!.content).toBe("第一句悄悄话。");
+    expect(r1Replies[0]!.action).toBeUndefined();
     const jin1 = only(r1.calls, JIN).req.messages.map((m) => m.content).join("\n");
     expect(jin1).not.toContain("第一句悄悄话");
     expect(jin1).not.toContain("只给你看的第一句");
 
-    // 第二轮：陈默自己的第一条回复在历史里只能是不完整记录（他只收到自己的动作通道）。
+    // 第二轮：陈默自己的第一条回复在历史里只能是不完整记录（悄悄话本人只收到正文通道，缺动作）。
     f.replies.set(MA, speak({ mode: "whisper", target: "林晓", action: "压低声音", content: "第二句悄悄话。" }));
     const r2 = await say(f, MA, "第二句。", "whisper", "p2-w2", "再折一次");
+    const r2Replies = deliveriesTo(r2.events, f.actorId).filter((d) => d.speaker === MA);
+    expect(r2Replies).toHaveLength(1);
+    expect(r2Replies[0]!.content).toBe("第二句悄悄话。");
     const call2 = only(r2.calls, MA);
+    const jin2 = only(r2.calls, JIN).req.messages.map((m) => m.content).join("\n");
+    expect(jin2).not.toContain("第一句悄悄话");
+    expect(jin2).not.toContain("第二句悄悄话");
     const assistant2 = call2.req.messages.filter((m) => m.role === "assistant").map((m) => m.content);
     expect(assistant2.length).toBeGreaterThanOrEqual(1);
-    for (const raw of assistant2) {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (parsed.kind === "speak") {
-        // 完整的历史才可以保留 speak JSON；既然保留就必须是完整可复现的示例。
-        expect((parsed.utterance as Record<string, unknown>).content, raw).toBeTruthy();
-        expect((parsed.utterance as Record<string, unknown>).action, raw).toBeTruthy();
-      } else {
-        expect(parsed.type, raw).toBe("history_record");
-        expect(parsed.turn, raw).toBeGreaterThan(0);
-      }
-    }
-    expect(assistant2.join("\n")).toContain("history_record");
-    // 历史记录不能是缺字段的 speak 示例。
-    expect(assistant2.join("\n")).not.toMatch(/"kind":"speak","utterance":\{[^}]*"action"/);
+    const parsed2 = assistant2.map((raw) => JSON.parse(raw) as Record<string, unknown>);
+    const firstRecord = parsed2.find((p) => p.content === "第一句悄悄话。");
+    expect(firstRecord, assistant2.join("\n")).toMatchObject({
+      type: "history_record",
+      content: "第一句悄悄话。",
+      action: null,
+      mode: "whisper",
+    });
+    expect(firstRecord!.turn).toBeGreaterThan(0);
+    // 不伪造字段：历史记录不是 speak 示例，也没有 utterance/kind/伪造动作。
+    expect(firstRecord!.utterance).toBeUndefined();
+    expect(firstRecord!.kind).toBeUndefined();
+    expect(Object.keys(firstRecord!).sort()).toEqual(
+      ["action", "content", "mode", "note", "target", "turn", "type"].sort(),
+    );
 
     // 缺动作仍拒绝：只给台词不给 action 的悄悄话必须整轮沉默、零投递。
     f.replies.set(MA, speak({ mode: "whisper", target: "林晓", content: "没有动作。" }));
@@ -482,12 +491,15 @@ it("P2 悄悄话历史：不完整记录用 history_record 形状，隔离/重�
     expect(deliveriesTo(r3.events, f.actorId).filter((d) => d.speaker === MA)).toEqual([]);
     expect(outcomeOf(r3.events, MA)).toMatchObject({ kind: "silent" });
 
-    // 重启后历史仍在，且仍以 history_record 记录不完整台词。
+    // 重启后历史仍在：两句各出现一次，仍以 history_record 记录不完整台词。
     f = await restart(f, dataDir);
     f.replies.set(MA, SILENT);
     const r4 = await say(f, MA, "还记得吗？", "whisper", "p2-w4", "敲了敲桌");
     const call4 = only(r4.calls, MA);
-    expect(call4.req.messages.filter((m) => m.role === "assistant").map((m) => m.content).join("\n")).toContain("history_record");
+    const assistant4 = call4.req.messages.filter((m) => m.role === "assistant").map((m) => m.content).join("\n");
+    expect(assistant4).toContain("history_record");
+    expect(assistant4.split("第一句悄悄话。").length - 1).toBe(1);
+    expect(assistant4.split("第二句悄悄话。").length - 1).toBe(1);
   } finally {
     f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
   }

@@ -254,7 +254,7 @@ export function storyPromptLines(story: NpcStoryView): string[] {
   if (story.permit) {
     lines.push(
       "【剧情·本轮许可（脚本真源）】",
-      "本轮你有明确许可：下面必须说清的事实按原文说（不扩写、不增删细节）；这只是本轮许可，不等于已经对玩家交付过。",
+      "本轮你有明确许可：下面必须说清的事实按原文说——这是通用自然改述规则的特例，只要求这几句保留原文、不扩写/不增删细节，其余仍可自然改述；这只是本轮许可，不等于已经对玩家交付过。",
       ...story.permit.required.map(storyRow),
     );
     if (story.permit.allowed.length > 0) {

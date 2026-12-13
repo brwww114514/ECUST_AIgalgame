@@ -10,7 +10,7 @@ import type {
   ActorId, AttrExpectation, ConversationEvent, ConversationSessionV2, ConversationTurnInput,
   Delivery, Envelope, Id, MemoryHit, NpcOutcome, Proposal, Utterance, WorldState,
 } from "../../../shared/src/index.ts";
-import { deliver, validateUtterance } from "./delivery.ts";
+import { deliver, validateUtterance, type InternalDelivery } from "./delivery.ts";
 import { shouldWake, type SceneManager } from "./scene.ts";
 import { fitMemoryContent, mentalFields, mentalProposal, memoryProposals, publicSceneText, utteranceFields } from "./conversation.helpers.ts";
 import type { ConversationDeps } from "./conversation.ts";
@@ -34,7 +34,7 @@ export class StoreFlushError extends Error {
     readonly applied: ArbiterApplyResult,
     message = "store.flush failed",
     readonly retry?: StoreRetry,
-    readonly fresh: Delivery[] = [],
+    readonly fresh: InternalDelivery[] = [],
     readonly outcomes: NpcOutcome[] = [],
   ) {
     super(message);
@@ -57,7 +57,7 @@ export function recentOf(s: ConversationSessionV2): readonly RecentRound[] {
   return rounds.slice(-MAX_RECENT_ROUNDS);
 }
 
-export function rememberRecent(s: ConversationSessionV2, turn: number, fresh: readonly Delivery[]): void {
+export function rememberRecent(s: ConversationSessionV2, turn: number, fresh: readonly InternalDelivery[]): void {
   if (!fresh.length) return;
   const rounds = [...recentOf(s), { turn, deliveries: [...fresh] }];
   (s as SessionWithRecent).recent = rounds.slice(-MAX_RECENT_ROUNDS);
@@ -89,8 +89,10 @@ interface StepCtx {
   commit: CommitFn;
   proposals: Proposal[];
   /** 本轮通过审核的投递，提交成功后才写入 recentBySession */
-  fresh: Delivery[];
+  fresh: InternalDelivery[];
   outcomes: NpcOutcome[];
+  /** 本步内各角色当时的剧情视图（称呼表）；按角色缓存，投递与历史渲染共用 */
+  views: Map<ActorId, ReturnType<ConversationDeps["npc"]["storyView"]>>;
 }
 
 /** 统一 turn 口径：day*100+tick（#135；写入侧同口径，老存档在 memory 里归一） */
@@ -103,6 +105,22 @@ function targetsOf(u: Utterance | undefined): ActorId[] {
   if (!t || t === "all") return [];
   return Array.isArray(t) ? [...t] : [t];
 }
+
+/** 接收者 `to` 当时怎么称呼 `who`：剧情房间用角色自己的称呼表，普通房间用实体名（玩家统一「玩家」） */
+function labelFor(ctx: StepCtx, to: ActorId, who: ActorId): string {
+  let view = ctx.views.get(to);
+  if (view === undefined) {
+    view = ctx.deps.npc.storyView(ctx.state, to);
+    ctx.views.set(to, view);
+  }
+  const alias = view?.addresses?.[who];
+  if (alias) return alias;
+  const entity = ctx.state.entities[who];
+  if (!entity) return who;
+  return entity.kind === "plr" ? "玩家" : entity.name;
+}
+
+const labeler = (ctx: StepCtx) => (to: ActorId, who: ActorId): string => labelFor(ctx, to, who);
 
 /** ① 插话：切 phase；若同一请求带了台词，就继续走玩家发言流程（#136 不再丢这句话） */
 function interject(ctx: StepCtx): boolean {
@@ -168,7 +186,7 @@ async function playerStep(ctx: StepCtx): Promise<PlayerResult> {
       ctx.proposals.push({ op: "attr.delta", args: { entityId: utterance.speaker, key: actionKey, delta: -cost, mustKeep: true }, reason: "行动消耗" });
     }
   }
-  const deliveries: ConversationEvent[] = deliver(utterance, { recipients: present, modes: deps.modes, noticeFor: nameOf, nameOf })
+  const deliveries: ConversationEvent[] = deliver(utterance, { recipients: present, modes: deps.modes, noticeFor: nameOf, nameOf, labelFor: labeler(ctx) })
     .map((d) => ({ type: "conversation.utterance" as const, delivery: d }));
   return { aborted: false, utterance, deliveries };
 }
@@ -215,8 +233,11 @@ function historyFor(ctx: StepCtx, npcId: ActorId): HistoryLine[] {
   for (const r of rounds) {
     for (const d of r.deliveries) {
       if (d.to !== npcId) continue;
-      const content = fitMemoryContent(`${d.content ?? ""}${d.action ? ` (${d.action})` : ""}`.trim());
-      lines.push({ turn: r.turn, text: formatDeliveryFor(npcId, ctx.actors, d), ...(content ? { content } : {}) });
+      lines.push({
+        turn: r.turn,
+        text: formatDeliveryFor(npcId, ctx.actors, viewFor(ctx, npcId, d)),
+        ...(d.memoryId ? { memoryId: d.memoryId } : {}),
+      });
     }
   }
   let total = 0;
@@ -228,6 +249,21 @@ function historyFor(ctx: StepCtx, npcId: ActorId): HistoryLine[] {
     kept.unshift(line);
   }
   return kept;
+}
+
+/**
+ * 渲染前补齐称呼：旧副本（没有冻结标签）按当前知识表重算，点名提示也一并重渲染，
+ * 绝不把当时写进快照的真名带回来。新副本原样返回——已经发生的那一行不随后来的变化改写。
+ */
+function viewFor(ctx: StepCtx, npcId: ActorId, d: InternalDelivery): InternalDelivery {
+  if (d.speakerLabel !== undefined && (d.target === undefined || d.targetLabel !== undefined)) return d;
+  const next: InternalDelivery = { ...d, speakerLabel: d.speakerLabel ?? labelFor(ctx, npcId, d.speaker) };
+  if (d.target) next.targetLabel = d.targetLabel ?? labelFor(ctx, npcId, d.target);
+  const mode = ctx.deps.modes.get(d.mode);
+  if (d.target && d.notice && mode?.addressedNotice && mode.addressedNoticeText?.includes("{target}")) {
+    next.notice = mode.addressedNoticeText.replaceAll("{target}", next.targetLabel!);
+  }
+  return next;
 }
 
 /** 候选排序 + 准入（#133）：点名目标优先 → 最近没说过的人优先；每波调用上限按人数截断 */
@@ -275,34 +311,32 @@ const MEMORY_LINES_MAX = 5;
  * 避免「当天刚说的话」被 5 条高分旧记忆挤出窗口（P1-c）。
  */
 /** 最近 1–2 条自己的台词（来自本会话已发生的投递；同日 tick 恒 0 时比 maxTurn 可靠） */
-export function ownSpeechLines(rounds: readonly RecentRound[], npcId: ActorId): string {
+export function ownSpeechEntries(rounds: readonly RecentRound[], npcId: ActorId): MemoryPromptEntry[] {
   const seen = new Set<string>();
-  const out: string[] = [];
+  const out: MemoryPromptEntry[] = [];
   for (const r of rounds) {
     for (const d of r.deliveries) {
       if (d.speaker !== npcId) continue;
       // 与 memoryProposals 同一拼法（content + " (action)"）+ 同一 500 字截断，
-      // 否则 >500 字符时召回行被截成前缀、自己这行是全文，去重失效、同一句占两行（#146）
+      // 保证与召回行的正文一致（#146）；去重本身只看身份，不看正文。
       const text = fitMemoryContent(`${d.content ?? ""}${d.action ? ` (${d.action})` : ""}`.trim());
-      if (!text || seen.has(text)) continue;
-      seen.add(text);
-      out.push(`- [第${Math.floor(r.turn / 100) || 1}天] 你说过：${text}`);
+      if (!text) continue;
+      // 同一次发言的多份副本只算一次：有记录 id 用它；旧副本退回「轮次+说话人+utteranceId」；
+      // 两者都没有就不去重——宁可多一行，也不吞掉别的轮次。
+      const identity = d.memoryId ?? (d.utteranceId ? `${r.turn}\u0000${d.speaker}\u0000${d.utteranceId}` : undefined);
+      if (identity) {
+        if (seen.has(identity)) continue;
+        seen.add(identity);
+      }
+      out.push({
+        ...(d.memoryId ? { id: d.memoryId } : {}),
+        content: text,
+        tags: ["dialogue"],
+        line: `- [第${Math.floor(r.turn / 100) || 1}天] 你说过：${text}`,
+      });
     }
   }
-  return out.slice(-2).join("\n");
-}
-
-/** 自己的台词固定前置；与记忆召回行按「正文」去重，避免同一句出现两次 */
-export function mergeMemoryText(own: string, recalled: string): string {
-  const ownLines = own.split("\n").filter(Boolean);
-  // 去掉「- [第N天·地点] 」与可选的「你说过：」前缀再比，避免任一来源缺前缀时去重失效
-  const key = (line: string) => line
-    .replace(/^-\s*\[[^\]]*\]\s*/, "")
-    .replace(/^你说过：/, "")
-    .trim();
-  const ownKeys = new Set(ownLines.map(key));
-  const rest = recalled.split("\n").filter((l) => l && !ownKeys.has(key(l)));
-  return [...ownLines, ...rest].slice(0, MEMORY_LINES_MAX + 2).join("\n");
+  return out.slice(-2);
 }
 
 export function memoryEntriesFor(hits: readonly MemoryHit[], locName?: string): MemoryPromptEntry[] {
@@ -317,6 +351,7 @@ export function memoryEntriesFor(hits: readonly MemoryHit[], locName?: string): 
       const tag = locName && h.record.tags.includes(locName) ? `·${locName}` : "";
       const mine = h.record.tags.includes("dialogue") ? "你说过：" : "";
       return {
+        id: h.record.id,
         content: h.record.content,
         tags: h.record.tags,
         line: `- [第${day}天${tag}] ${mine}${h.record.content}`,
@@ -324,22 +359,53 @@ export function memoryEntriesFor(hits: readonly MemoryHit[], locName?: string): 
     });
 }
 
-export function memoryLinesFor(hits: readonly MemoryHit[], locName?: string): string {
-  return memoryEntriesFor(hits, locName).map((entry) => entry.line).join("\n");
-}
-
-/** 自己的台词固定前置；按渲染正文去重，避免同一句出现两次。 */
+/**
+ * 自己的台词固定前置；只按记忆记录 id 去重。
+ * 正文相同但不是同一条（别的轮次、别的来源）必须各自保留；旧副本没有 id 时无法证明是同一条，就都留着。
+ */
 export function mergeMemoryEntries(
   own: readonly MemoryPromptEntry[],
   recalled: readonly MemoryPromptEntry[],
 ): MemoryPromptEntry[] {
-  const key = (line: string) => line
-    .replace(/^-\s*\[[^\]]*\]\s*/, "")
-    .replace(/^你说过：/, "")
-    .trim();
-  const ownKeys = new Set(own.map((entry) => key(entry.line)));
-  const rest = recalled.filter((entry) => !ownKeys.has(key(entry.line)));
+  const ownIds = new Set(own.flatMap((entry) => (entry.id ? [entry.id] : [])));
+  const rest = recalled.filter((entry) => !entry.id || !ownIds.has(entry.id));
   return [...own, ...rest].slice(0, MEMORY_LINES_MAX + 2);
+}
+
+/**
+ * 本轮 memory.write 落库后，把记录 id 挂到同一次发言的每份投递上：
+ * 之后历史与记忆按 id 去重，不靠正文猜。同一次发言按「说话人 + utteranceId」归并，一句话只配一个 id。
+ */
+export function linkMemoryIds(
+  fresh: readonly InternalDelivery[],
+  events: readonly Envelope[],
+  roomId: string,
+): InternalDelivery[] {
+  const byOwner = new Map<string, string[]>();
+  for (const ev of events) {
+    if (ev.roomId !== roomId || ev.type !== "memory.written") continue;
+    const p = ev.payload as { memoryId?: unknown; ownerId?: unknown; tags?: unknown };
+    if (typeof p.memoryId !== "string" || typeof p.ownerId !== "string") continue;
+    if (!Array.isArray(p.tags) || !p.tags.includes("dialogue")) continue;
+    const list = byOwner.get(p.ownerId) ?? [];
+    list.push(p.memoryId);
+    byOwner.set(p.ownerId, list);
+  }
+  const used = new Map<string, number>();
+  const assigned = new Map<string, string>();
+  return fresh.map((d) => {
+    const key = `${d.speaker}\u0000${d.utteranceId}`;
+    let id = assigned.get(key);
+    if (id === undefined) {
+      const list = byOwner.get(d.speaker);
+      const n = used.get(d.speaker) ?? 0;
+      if (!list || n >= list.length) return d;
+      used.set(d.speaker, n + 1);
+      id = list[n]!;
+      assigned.set(key, id);
+    }
+    return { ...d, memoryId: id };
+  });
 }
 
 /** ⑤ 每个在场 NPC 各自一次 LLM；玩家不在场时受 autonomousWhenPlayerAbsent 控制 */
@@ -350,7 +416,7 @@ async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResul
   const loc = deps.scene.location(s.id) ?? { locId: state.room.scene.locId };
   const planned = planCalls(ctx, utterance);
   return Promise.all(planned.map(async ({ npcId, allowSpeak }) => {
-    const hits = utterance ? deliver(utterance, { recipients: [npcId], modes: deps.modes, noticeFor: nameOf, nameOf }) : [];
+    const hits = utterance ? deliver(utterance, { recipients: [npcId], modes: deps.modes, noticeFor: nameOf, nameOf, labelFor: labeler(ctx) }) : [];
     const recalled = await deps.memory.recall({
       roomId: s.roomId,
       ownerId: npcId,
@@ -360,19 +426,13 @@ async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResul
       about: [ctx.playerId, utterance?.speaker].filter((x): x is ActorId => typeof x === "string" && x !== ""),
     });
     const history = historyFor(ctx, npcId);
-    // 历史里已经有的“自己说过”不再在记忆段重复；保留带回合的真实历史，只去重。
-    const historyContents = new Set(history.flatMap((line) => (line.content ? [line.content] : [])));
-    const own = ownSpeechLines(recentOf(s), npcId)
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => ({
-        content: line.replace(/^-\s*\[[^\]]*\]\s*你说过：/, "").trim(),
-        line,
-        tags: [] as string[],
-      }))
-      .filter((entry) => !historyContents.has(entry.content));
+    // 历史里已经有的那次发言不再在记忆段重复：只认记录 id。
+    // 旧副本/旧记忆没有可核对的 id 时一律保留——宁可多给一句，也不吞掉别的轮次或别的来源。
+    const inHistory = new Set(history.flatMap((line) => (line.memoryId ? [line.memoryId] : [])));
+    const own = ownSpeechEntries(recentOf(s), npcId)
+      .filter((entry) => !entry.id || !inHistory.has(entry.id));
     const recalledEntries = memoryEntriesFor(recalled, loc.locName)
-      .filter((entry) => !(historyContents.has(entry.content) && entry.tags?.includes("dialogue")));
+      .filter((entry) => !inHistory.has(entry.id!));
     const memoryEntries = mergeMemoryEntries(own, recalledEntries);
     const memoryText = memoryEntries.map((entry) => entry.line).join("\n");
     const r = await deps.npc.decide({
@@ -414,7 +474,7 @@ async function auditStep(ctx: StepCtx, decisions: NpcResult[], utterance?: Utter
     }
     if (d.decision.kind === "speak") {
       const u = d.decision.utterance;
-      const spoken = deliver(u, { recipients: present, modes: deps.modes, noticeFor: nameOf, nameOf });
+      const spoken = deliver(u, { recipients: present, modes: deps.modes, noticeFor: nameOf, nameOf, labelFor: labeler(ctx) });
       // 空 speak（所有通道都没内容）不投、也不占冷却（#133）
       if (spoken.length === 0) {
         ctx.outcomes.push({ ...outcomeOf(d, "silent"), reason: "empty" });
@@ -465,7 +525,7 @@ function restorePhase(ctx: StepCtx, utterance?: Utterance, listening = false): v
 }
 
 /** ⑧ 唯一写入口：整批 Proposal 一次裁决；无提案也发 committed 让对端收口 */
-async function commitStep(ctx: StepCtx, utterance?: Utterance): Promise<boolean> {
+async function commitStep(ctx: StepCtx, utterance?: Utterance): Promise<{ ok: boolean; events: Envelope[] }> {
   const { deps, s, input, out, now, seq } = ctx;
   const { store, arbiter, memory, policy } = deps;
   const cause = {
@@ -479,7 +539,7 @@ async function commitStep(ctx: StepCtx, utterance?: Utterance): Promise<boolean>
   };
   if (!ctx.proposals.length) {
     await finish({ ok: true, mode: "atomic", seq: seq + 1, stateAfter: ctx.state, applied: [], rejected: [], events: [] });
-    return true;
+    return { ok: true, events: [] };
   }
   // #138：提案基于本步开头的 ctx.state 快照算出；交裁决前复核被改动的属性，
   // 若期间被别的提交改过（后台 tick / 另一请求）→ 整批 E_PRECONDITION，不叠加旧值 delta。
@@ -498,7 +558,7 @@ async function commitStep(ctx: StepCtx, utterance?: Utterance): Promise<boolean>
       code: applied.error?.code ?? applied.rejected[0]?.code ?? "E_MODULE_FAULT",
       message: applied.error?.message ?? policy.messages.memoryRejected,
     });
-    return false;
+    return { ok: false, events: [] };
   }
   for (const ev of applied.events) memory.ingest(ev); // PR#4 P0-1：写了必须能读到
   try {
@@ -508,7 +568,7 @@ async function commitStep(ctx: StepCtx, utterance?: Utterance): Promise<boolean>
     throw new StoreFlushError(s.roomId, applied, deps.policy.messages.storeFlushFailed, undefined, ctx.fresh, ctx.outcomes);
   }
   await finish(applied);
-  return true;
+  return { ok: true, events: applied.events };
 }
 
 export async function runStep(
@@ -545,6 +605,7 @@ export async function runStep(
     proposals: [],
     fresh: [],
     outcomes: [],
+    views: new Map(),
   };
   if (interject(ctx)) return;
   const player = await playerStep(ctx);
@@ -561,7 +622,8 @@ export async function runStep(
   restorePhase(ctx, player.utterance, listening);
   const decisions = await decideStep(ctx, player.utterance);
   await auditStep(ctx, decisions, player.utterance);
-  if (await commitStep(ctx, player.utterance)) rememberRecent(s, s.turn, ctx.fresh);
+  const done = await commitStep(ctx, player.utterance);
+  if (done.ok) rememberRecent(s, s.turn, linkMemoryIds(ctx.fresh, done.events, s.roomId));
 }
 
 export type { Id };

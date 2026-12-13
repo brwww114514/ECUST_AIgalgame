@@ -8,6 +8,7 @@
 import type {
   ActorId, ConversationEvent, Id, Plot, Proposal, Registry, WorldState,
 } from "../../../shared/src/index.ts";
+import { toPublicDelivery } from "./delivery.ts";
 
 /** 心理/私密记忆标签：即便 memory.write 写了 public 也不能把这些 tag 下发 */
 const SECRET_MEMORY_TAGS = new Set(["mental", "secret"]);
@@ -87,9 +88,11 @@ export function projectConversationEvents(
         break;
       case "conversation.utterance":
         if (allowed && ev.delivery.to === viewer) {
+          // 引擎内部的称呼与记忆身份不出站
+          const delivery = toPublicDelivery(ev.delivery);
           // 只有被指名的那一方能看到 target；旁听者拿到 target 等于泄露"谁在跟谁说悄悄话"
-          const { target, ...rest } = ev.delivery;
-          out.push({ ...ev, delivery: viewer === target ? ev.delivery : rest });
+          if (viewer !== delivery.target) delete delivery.target;
+          out.push({ ...ev, delivery });
         }
         break;
       case "conversation.committed":

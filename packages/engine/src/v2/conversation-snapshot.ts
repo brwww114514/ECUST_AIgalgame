@@ -53,6 +53,11 @@ const deliverySchema = z.object({
   content: z.string().optional(),
   action: z.string().optional(),
   notice: z.string().optional(),
+  // 引擎内部字段（投递时冻结的称呼、这次发言的记忆记录 id）。旧 v2 快照没有这些字段：
+  // 缺字段不算坏档，读出后由编排层按当前知识表重算，不靠正文猜。
+  speakerLabel: z.string().optional(),
+  targetLabel: z.string().optional(),
+  memoryId: z.string().optional(),
 });
 export const MAX_RECENT_ROUNDS = 6;
 const recentRoundSchema = z.object({

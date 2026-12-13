@@ -9,8 +9,7 @@ const MEMORY_CONTENT_MAX = 500;
 
 /**
  * 组合文本统一收口到 memory.write 的内容上限，避免字段各自合法、拼接后整批被拒。
- * 导出给 ownSpeechLines 复用（#146）：注入行与落库行必须按同一规则截断，否则 >500 字符时
- * 「自己的话」是完整句、召回行是前缀，mergeMemoryText 的前缀去重会失效、同一句占两行。
+ * 「自己的话」注入行与落库行共用同一截断（#146），保证两边正文一致；去重本身只看身份，不看正文。
  */
 export function fitMemoryContent(text: string): string {
   return text.slice(0, MEMORY_CONTENT_MAX);

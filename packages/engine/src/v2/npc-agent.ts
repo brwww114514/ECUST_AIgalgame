@@ -25,15 +25,15 @@ import type {
   WorldState,
 } from "../../../shared/src/index.ts";
 import { mentalFraming } from "./scene.ts";
-import { validateUtterance } from "./delivery.ts";
+import { validateUtterance, type InternalDelivery } from "./delivery.ts";
 import type { MentalActivity } from "../../../shared/src/index.ts";
 
 /** 更早对话的一行（已由编排层按接收者裁切、排序、去重） */
 export interface HistoryLine {
   turn: number;
   text: string;
-  /** 与记忆行比对用的正文；只用于去重，不直接渲染。 */
-  content?: string;
+  /** 这一行对应的那次发言写进记忆后的记录 id；与召回行按 id 去重，不按正文去重。 */
+  memoryId?: string;
 }
 
 export interface PresentActor {
@@ -99,6 +99,8 @@ export interface MemoryPromptEntry {
   content: string;
   line: string;
   tags?: readonly string[];
+  /** 记忆记录 id；历史行与「自己说过」行靠它证明是同一次发言。 */
+  id?: string;
 }
 
 export interface NpcPromptArgs {
@@ -222,13 +224,15 @@ export function formatDeliveryFor(
   d: Delivery,
   aliases?: Readonly<Record<string, string>>,
 ): string {
+  const frozen = d as InternalDelivery;
   const speakerIsMe = d.speaker === npcId;
   const speakerIsPlayer = d.speaker === PLAYER_LABEL || d.speaker.startsWith("plr_");
   const speaker = speakerIsMe
     ? "你"
     : speakerIsPlayer
       ? PLAYER_LABEL
-      : nameFor(present, d.speaker, aliases);
+      // 投递时冻结的称呼优先：说话人离场/改名后，历史行仍是他当时被怎么称呼的
+      : (frozen.speakerLabel ?? nameFor(present, d.speaker, aliases));
   // 原话、动作、系统提示分开：notice 绝不能包进 <player_input>（否则模型会把系统提示当成玩家原话的延续）。
   const plain = (text: string) => speakerIsPlayer ? text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") : text;
   const text = [
@@ -239,6 +243,7 @@ export function formatDeliveryFor(
   // 玩家界面身份保持「玩家」；角色自己的称呼只出现在 present/关系段，不混进投递协议。
   const ch = d.channels.join("+");
   const target = d.target;
+  const targetLabel = target ? (frozen.targetLabel ?? nameFor(present, target, aliases)) : "";
   if (!target || target === "all") {
     return `${speaker}公开说（${ch}）：${text}`;
   }
@@ -247,9 +252,9 @@ export function formatDeliveryFor(
   }
   // 自己说的话不是「旁听」：投给玩家的密语/定向话显示「你说 → 玩家」
   if (speakerIsMe) {
-    return `${speaker}说 → ${nameFor(present, target, aliases)}（${ch}）：${text}`;
+    return `${speaker}说 → ${targetLabel}（${ch}）：${text}`;
   }
-  return `${speaker} → ${nameFor(present, target, aliases)}（你是旁听，${ch}）：${text}`;
+  return `${speaker} → ${targetLabel}（你是旁听，${ch}）：${text}`;
 }
 
 /** 兼容旧调用：等价于 formatDeliveryFor(args.npcId, args.present, d, args.aliases) */
@@ -454,6 +459,14 @@ export function parseDecision(raw: string): RawDecision | null {
 
 export class NpcAgent {
   constructor(private readonly deps: NpcAgentDeps) {}
+
+  /**
+   * 编排层在投递时取「这个角色当时怎么称呼别人」：与 decide 用的是同一个钩子。
+   * 不带语境文本——称呼表只取决于世界状态。
+   */
+  storyView(state: Readonly<WorldState>, npcId: ActorId): NpcStoryView | undefined {
+    return this.deps.story?.(state, npcId, "");
+  }
 
   async decide(args: NpcPromptArgs): Promise<NpcDecisionResult> {
     const contextText = worldContextText(args);

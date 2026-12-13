@@ -14,7 +14,6 @@ import type {
   UtteranceModeDef,
   ConversationPolicy,
   Registry,
-  Delivery,
   NpcOutcome,
   WorldState,
 } from "../../../shared/src/index.ts";
@@ -26,7 +25,8 @@ import { parseConversationSnapshot, type ConversationSnapshot, type RestoreResul
 import type { SceneManager } from "./scene.ts";
 import type { NpcAgent } from "./npc-agent.ts";
 import type { ConversationAudit } from "./audit.ts";
-import { StoreFlushError, recentOf, rememberRecent, runStep, type StoreRetry } from "./conversation.step.ts";
+import type { InternalDelivery } from "./delivery.ts";
+import { StoreFlushError, linkMemoryIds, recentOf, rememberRecent, runStep, type StoreRetry } from "./conversation.step.ts";
 
 export interface ConversationDeps {
   store: EventLog;
@@ -56,7 +56,7 @@ interface PendingFlush {
   applied: ArbiterApplyResult;
   out: ConversationEvent[];
   /** 本轮已审核的投递；只有重放提交成功才进入下一轮上下文 */
-  fresh: Delivery[];
+  fresh: InternalDelivery[];
   /** 仅 arbiter 写盘失败时存在：提案从未落库，要用同一 cause/expectedSeq 重新裁决 */
   retry?: StoreRetry;
   /** flush 失败前的 lastLocId；仅当期间未被别的回合推进时才用当前快照前移 */
@@ -324,7 +324,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
       const all = [...pending.out, done];
       // 落盘重试成功后也要记账，否则同一轮 auto 会被重复放行
       if (pending.auto) pending.s.autoRounds = (pending.s.autoRounds ?? 0) + 1;
-      rememberRecent(pending.s, pending.s.turn, pending.fresh);
+      rememberRecent(pending.s, pending.s.turn, linkMemoryIds(pending.fresh, applied.events, pending.roomId));
       this.remember(key, all);
       this.pendingFlush.delete(key);
       return all;

@@ -8,7 +8,7 @@ import { loadConversationPolicy, loadModes } from "./delivery.ts";
 import { NpcAgent, buildNpcPrompt, formatDeliveryFor } from "./npc-agent.ts";
 import { SceneManager } from "./scene.ts";
 import { projectConversationEvents } from "./conversation.view.ts";
-import { memoryLinesFor, mergeMemoryText, ownSpeechLines, sanitizeReason } from "./conversation.step.ts";
+import { memoryEntriesFor, mergeMemoryEntries, ownSpeechEntries, sanitizeReason } from "./conversation.step.ts";
 import { memoryProposals } from "./conversation.helpers.ts";
 import { TalkBudget } from "./talk-budget.ts";
 import { normalizeTurn } from "../memory.ts";
@@ -249,8 +249,8 @@ describe("审阅 P1-c 同日：自己刚说的话固定置顶（tick 恒 0 场�
   }) as never;
   it("同日 5 条 100 分旧记忆 + 自己刚说的 60 分台词：自己的话仍在前两行", () => {
     const old = [hit("m1", 100, "旧1"), hit("m2", 100, "旧2"), hit("m3", 100, "旧3"), hit("m4", 100, "旧4"), hit("m5", 100, "旧5")];
-    const own = ownSpeechLines([{ turn: 100, deliveries: [{ speaker: "npc_lin", to: "npc_lin", channels: ["content"], content: "今天刚说的话" }] as never }], "npc_lin");
-    const text = mergeMemoryText(own, memoryLinesFor([...old, hit("m_today", 100, "今天刚说的话", 60)], "图书馆"));
+    const own = ownSpeechEntries([{ turn: 100, deliveries: [{ speaker: "npc_lin", to: "npc_lin", utteranceId: "u1", mode: "broadcast", channels: ["content"], content: "今天刚说的话", memoryId: "m_today" }] as never }], "npc_lin");
+    const text = mergeMemoryEntries(own, memoryEntriesFor([...old, hit("m_today", 100, "今天刚说的话", 60)], "图书馆")).map((e) => e.line).join("\n");
     const lines = text.split("\n");
     expect(lines[0]).toContain("今天刚说的话");
     expect(text.match(/今天刚说的话/g)).toHaveLength(1);
@@ -276,25 +276,25 @@ describe("审阅 #144 P1-c：当天台词固定占位", () => {
   }) as never;
   it("5 条高分旧记忆 + 当天台词：当天台词仍进注入行", () => {
     const hits = [hit("m1", 100, "旧1"), hit("m2", 100, "旧2"), hit("m3", 100, "旧3"), hit("m4", 100, "旧4"), hit("m5", 100, "旧5"), hit("m_today", 500, "今天刚说的话")];
-    const text = memoryLinesFor(hits);
+    const text = memoryEntriesFor(hits).map((e) => e.line).join("\n");
     expect(text).toContain("今天刚说的话");
     expect(text.split("\n")[0]).toContain("今天刚说的话");
     expect(text.split("\n")).toHaveLength(5);
   });
-  it("空召回返回空串", () => expect(memoryLinesFor([])).toBe(""));
+  it("空召回返回空列表", () => expect(memoryEntriesFor([])).toEqual([]));
   it("#146 >500 字符：自己这行与召回行按同一截断去重（同一句不占两行）", () => {
     const long = "长".repeat(520);
-    const own = ownSpeechLines([{ turn: 100, deliveries: [{ speaker: "npc_lin", to: "npc_lin", channels: ["content"], content: long }] as never }], "npc_lin");
+    const own = ownSpeechEntries([{ turn: 100, deliveries: [{ speaker: "npc_lin", to: "npc_lin", utteranceId: "u1", mode: "broadcast", channels: ["content"], content: long, memoryId: "m_long" }] as never }], "npc_lin");
     // memory.write 落库时已被 fitMemoryContent 截到 500 字，召回行只能拿到前缀
-    const recalled = memoryLinesFor([hit("m_long", 100, long.slice(0, 500))], "图书馆");
-    const text = mergeMemoryText(own, recalled);
+    const recalled = memoryEntriesFor([hit("m_long", 100, long.slice(0, 500))], "图书馆");
+    const text = mergeMemoryEntries(own, recalled).map((e) => e.line).join("\n");
     expect(text.match(/长/g)).toHaveLength(500);
   });
 
   it("带 action 的自己台词与召回行按同一拼法去重（不重复占位）", () => {
-    const own = ownSpeechLines([{ turn: 100, deliveries: [{ speaker: "npc_lin", to: "npc_lin", channels: ["content", "action"], content: "第1句台词", action: "抬眼" }] as never }], "npc_lin");
-    const recalled = memoryLinesFor([hit("m_today", 100, "第1句台词 (抬眼)")], "图书馆");
-    const text = mergeMemoryText(own, recalled);
+    const own = ownSpeechEntries([{ turn: 100, deliveries: [{ speaker: "npc_lin", to: "npc_lin", utteranceId: "u1", mode: "broadcast", channels: ["content", "action"], content: "第1句台词", action: "抬眼", memoryId: "m_today" }] as never }], "npc_lin");
+    const recalled = memoryEntriesFor([hit("m_today", 100, "第1句台词 (抬眼)")], "图书馆");
+    const text = mergeMemoryEntries(own, recalled).map((e) => e.line).join("\n");
     expect(text.match(/第1句台词/g)).toHaveLength(1);
   });
 });

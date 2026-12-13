@@ -80,6 +80,25 @@ export interface ValidateResult {
 }
 
 /**
+ * 引擎内部投递：契约 Delivery 的加法字段，只给引擎自己用（提示词渲染 / 近期历史 / 去重）。
+ * 不进 shared 契约、不下发：出站前由 toPublicDelivery 剥掉。
+ */
+export interface InternalDelivery extends Delivery {
+  /** 接收者当时可知的说话人称呼（投递时冻结；说话人本人一律渲染成「你」） */
+  speakerLabel?: string;
+  /** 接收者当时可知的目标称呼（投递时冻结；目标本人一律渲染成「你」） */
+  targetLabel?: string;
+  /** 这句话写进说话人记忆后的记录 id：用来证明「同一次发言」，不靠正文猜 */
+  memoryId?: string;
+}
+
+/** 出站裁剪：只保留契约字段，引擎内部的称呼与记忆身份留在服务端 */
+export function toPublicDelivery(d: Delivery): Delivery {
+  const { speakerLabel: _speaker, targetLabel: _target, memoryId: _memory, ...pub } = d as InternalDelivery;
+  return pub;
+}
+
+/**
  * 说话前的纯校验 + 规整。不写状态、不调模型。
  * 复用现有 E_SCHEMA_INVALID / E_OVER_LIMIT / E_REF_NOT_FOUND，不新增错误码（不动 check-contract）。
  */
@@ -139,29 +158,38 @@ export interface DeliverOptions {
   noticeFor?: (target: ActorId) => string;
   /** 目标 id → 显示名：数据模板里的 {target} 替换成名字，而不是裸 id */
   nameOf?: (target: ActorId) => string;
+  /**
+   * 接收者 `to` 当时怎么称呼 `who`；缺省退回 nameOf。
+   * 剧情房间传角色自己的称呼表：旁听者只看到自己可知的称呼，不看到真名。
+   */
+  labelFor?: (to: ActorId, who: ActorId) => string;
 }
 
 /** 按模式定义算每个接收方看到的通道；玩家也在 recipients 里，规则对所有人一致 */
-export function deliver(u: Utterance, opts: DeliverOptions): Delivery[] {
+export function deliver(u: Utterance, opts: DeliverOptions): InternalDelivery[] {
   const mode = opts.modes.get(u.mode);
   if (!mode) return [];
   // 纵深防御：即便调用方漏了 validateUtterance，私密模式也不得把 content 投向全场
   if (mode.requiresTarget && (!u.target || u.target === "all" || Array.isArray(u.target))) return [];
   const isTarget = (to: ActorId): boolean =>
     !u.target || u.target === "all" || (Array.isArray(u.target) ? u.target.includes(to) : to === u.target) || to === u.speaker;
-  const out: Delivery[] = [];
+  const out: InternalDelivery[] = [];
   for (const to of opts.recipients) {
     const channels = isTarget(to) ? mode.targetChannels : mode.otherChannels;
     if (channels.length === 0) continue;
     const targets = targetsOf(u);
-    const payload: Delivery = {
+    const shown = targets.includes(to) ? to : targets[0];
+    const label = (who: ActorId): string => (opts.labelFor ? opts.labelFor(to, who) : (opts.nameOf?.(who) ?? who));
+    const payload: InternalDelivery = {
       to,
       speaker: u.speaker,
       utteranceId: u.id,
       mode: u.mode,
       channels: [...channels],
       // 语义目标：收到者本人是目标时就是他；旁听者看到的是"这句话本来对谁说"
-      ...(targets.length ? { target: targets.includes(to) ? to : targets[0] } : {}),
+      ...(targets.length ? { target: shown } : {}),
+      // 称呼在投递时按接收者冻结：之后离场、改名、知识表变化都不改写已经发生的那一行
+      ...(opts.labelFor ? { speakerLabel: label(u.speaker), ...(shown ? { targetLabel: label(shown) } : {}) } : {}),
     };
     for (const ch of channels) {
       if (ch === "content" && u.content) payload.content = u.content;
@@ -175,7 +203,7 @@ export function deliver(u: Utterance, opts: DeliverOptions): Delivery[] {
           // 数据模板优先（addressedNoticeText 以前是死配置）；没有模板才回落到调用方的生成器
           payload.notice = targets
             .map((t) => (mode.addressedNoticeText
-              ? mode.addressedNoticeText.replaceAll("{target}", opts.nameOf?.(t) ?? t)
+              ? mode.addressedNoticeText.replaceAll("{target}", label(t))
               : (opts.noticeFor?.(t) ?? `to ${t}`)))
             .join("、");
         } else if (u.notice) payload.notice = u.notice;

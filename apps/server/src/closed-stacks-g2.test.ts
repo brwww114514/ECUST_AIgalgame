@@ -342,7 +342,7 @@ it("G2-B 陈默阶段与动机：普通/引导/已交付后追问，普通态不
     const ma1 = only(r1.calls, MA).prompt;
     expect(ma1).toContain("本轮阶段：普通交流");
     expect(ma1).toContain("你现在的目标：想解释清楚今天下午的行踪");
-    expect(ma1).toContain("行动路线、持续时长、在场目击者、经手人、精确时刻");
+    expect(ma1).toContain("行动路线、持续时长、在场者、经手人、精确时刻");
     expect(systemsOf(only(r1.calls, MA))).not.toContain("复本");
     expect(systemsOf(only(r1.calls, MA))).not.toContain("借了林晓的校园卡");
     expect(systemsOf(only(r1.calls, MA))).not.toContain("把借校园卡和复本的事说清楚");
@@ -373,8 +373,8 @@ it("G2-B 陈默阶段与动机：普通/引导/已交付后追问，普通态不
     expect(sys3).not.toContain("我借你的卡进了侧门");
     expect(sys3).not.toContain("室友能证明");
     expect(sys3).not.toContain("复本");
-    expect(sys3).not.toContain("已发生·已确认优先");
-    expect(sys3).not.toContain("本轮许可");
+    expect(sys3).not.toContain("【已发生·已确认优先】");
+    expect(sys3).not.toContain("【剧情·本轮许可（脚本真源）】");
 
     // t3 正式交付后：切到“已交付后追问”，只有陈默的 system 带证词，老赵不串。
     await advance(f, 2, 3);
@@ -386,7 +386,7 @@ it("G2-B 陈默阶段与动机：普通/引导/已交付后追问，普通态不
     expect(ma4).toContain("我借你的卡进了侧门");
     expect(ma4).toContain("你现在的目标：把已经正式说明的事说清楚");
     expect(ma4).toContain("来源：本人陈述");
-    expect(ma4).not.toContain("本轮许可");
+    expect(ma4).not.toContain("【剧情·本轮许可（脚本真源）】");
     expect(systemsOf(only(r4.calls, JIN))).not.toContain("复本");
     expect(systemsOf(only(r4.calls, JIN))).not.toContain("我借你的卡进了侧门");
 
@@ -395,6 +395,46 @@ it("G2-B 陈默阶段与动机：普通/引导/已交付后追问，普通态不
     f.replies.set(MA, SILENT);
     const r5 = await say(f, MA, "你再说一遍。", "addressed", "g2b-restart");
     expect(only(r5.calls, MA).prompt).toContain("本轮阶段：已交付后追问");
+  } finally {
+    f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+it("P2 事实来源：正式/追问不答非所问，旧错误台词只作历史", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g2-facts-"));
+  const f = await boot(dataDir);
+  try {
+    await move(f, "loc_canteen");
+    // 先让陈默说一句与剧情不符的旧台词（被玩家猜测带偏），下一轮它只能作为历史。
+    f.replies.set(MA, speak({ content: "对，我下午一直在库房，走的是正门。" }));
+    const r1 = await say(f, MA, "你下午是不是一直待在库房？", "addressed", "p2b-1");
+    expect(outcomeOf(r1.events, MA)).toMatchObject({ kind: "speak" });
+    await advance(f, 0, 2);
+    await advance(f, 2, 3);
+    f.replies.set(MA, SILENT);
+    const r2 = await say(f, MA, "你进侧门是去做什么？", "addressed", "p2b-2");
+    const call = only(r2.calls, MA);
+    const systems = systemsOf(call);
+    // 追问态：裁掉“答非所问”的压力策略，保留情绪；权威段只放本人陈述。
+    expect(systems).toContain("本轮阶段：已交付后追问");
+    expect(systems).toContain("不要答非所问");
+    expect(systems).not.toContain("答非所问，或者反过来追问");
+    expect(systems).toContain("本人陈述");
+    // 旧错误台词只出现在历史（assistant），不在 system 的事实段。
+    expect(systems).not.toContain("一直在库房");
+    expect(systems).not.toContain("走的是正门");
+    const assistant = call.req.messages.filter((m) => m.role === "assistant").map((m) => m.content).join("\n");
+    expect(assistant).toContain("一直在库房");
+    // 规则统一：事实含义/人物/时间/确定度/来源不能变，可自然改述，不换算/推论。
+    expect(systems).toContain("事实的含义、人物、时间、确定度和来源不能变");
+    expect(systems).toContain("可以自然改述");
+    expect(systems).toContain("案情只能来自有来源的可用事实、本轮许可和“已发生·已确认优先”权威段");
+    // 旁听：老赵的 system 不含陈默证词，也不含旧错误台词。
+    f.replies.set(JIN, SILENT);
+    const r3 = await say(f, JIN, "老赵，你刚才听到他说什么了吗？", "addressed", "p2b-3");
+    const jinSystems = systemsOf(only(r3.calls, JIN));
+    expect(jinSystems).not.toContain("我借你的卡进了侧门");
+    expect(jinSystems).not.toContain("一直在库房");
   } finally {
     f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
   }

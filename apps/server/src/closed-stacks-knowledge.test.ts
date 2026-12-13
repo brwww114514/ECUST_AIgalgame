@@ -261,8 +261,8 @@ it("五种投影的完整 messages 段落对照：许可段独立、权威段不
     const normalMsgs = build(normalState, closedStacksKnowledge(normalState, "npc_closed_ma")!);
     const normalSystems = normalMsgs.filter((m) => m.role === "system").map((m) => m.content).join("\n");
     const normalUsers = normalMsgs.filter((m) => m.role === "user");
-    expect(normalSystems).not.toContain("本轮许可");
-    expect(normalSystems).not.toContain("已发生·已确认优先");
+    expect(normalSystems).not.toContain("【剧情·本轮许可（脚本真源）】");
+    expect(normalSystems).not.toContain("【已发生·已确认优先】");
     expect(normalSystems).not.toContain("室友能证明");
     expect(normalSystems).toContain("17:50 已经回宿舍");
     expect(normalSystems).not.toContain("我猜是你刷了我的卡");
@@ -280,8 +280,8 @@ it("五种投影的完整 messages 段落对照：许可段独立、权威段不
     expect(formalSystems).toContain("【剧情·本轮许可（脚本真源）】");
     expect(formalSystems).toContain("我借你的卡进了侧门");
     expect(formalSystems).toContain("这只是本轮许可，不等于已经对玩家交付过");
-    expect(formalSystems).not.toContain("已发生·已确认优先");
-    expect(formalSystems.indexOf("本轮行为边界")).toBeLessThan(formalSystems.indexOf("本轮许可"));
+    expect(formalSystems).not.toContain("【已发生·已确认优先】");
+    expect(formalSystems.indexOf("本轮行为边界")).toBeLessThan(formalSystems.indexOf("【剧情·本轮许可（脚本真源）】"));
 
     // 已交付后追问：权威段按“本人陈述”标注，不再出现许可段。
     const doneState = structuredClone(formalState);
@@ -291,7 +291,7 @@ it("五种投影的完整 messages 段落对照：许可段独立、权威段不
     const doneSystems = doneMsgs.filter((m) => m.role === "system").map((m) => m.content).join("\n");
         expect(doneSystems).toContain("正式说明");
     expect(doneSystems).toContain("本人陈述");
-    expect(doneSystems).not.toContain("本轮许可");
+    expect(doneSystems).not.toContain("【剧情·本轮许可（脚本真源）】");
   } finally {
     await app.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -328,7 +328,7 @@ it("P1 预演候选只在真实直问且计划允许时生效，其余回退完�
     const system = (messages: { role: string; content: string }[]) =>
       messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
     const expectNoPermit = (text: string) => {
-      expect(text).not.toContain("本轮许可");
+      expect(text).not.toContain("【剧情·本轮许可（脚本真源）】");
       expect(text).not.toContain("我借你的卡进了侧门");
     };
 

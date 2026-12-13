@@ -278,7 +278,12 @@ function buildKnowledge(
     line(`性格：${knowledge.persona.traits.join("、")}。`, "人物设定"),
     line(knowledge.persona.bond, "关系"),
     line(knowledge.persona.tone, "语气"),
-    line(knowledge.persona.stress, "压力"),
+    line(
+      mode === knowledge.persona.modes.formal || mode === knowledge.persona.modes.followup
+        ? knowledge.persona.stressAssured ?? knowledge.persona.stress
+        : knowledge.persona.stress,
+      "压力",
+    ),
     ...(mode ? [line(`本轮阶段：${mode.label}。`, "披露阶段")] : []),
   ] : [];
   const stance: ClosedStoryLine[] = mode ? [

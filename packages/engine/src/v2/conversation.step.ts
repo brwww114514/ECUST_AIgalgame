@@ -11,6 +11,7 @@ import type {
   Delivery, Envelope, Id, MemoryHit, NpcOutcome, Proposal, Utterance, WorldState,
 } from "../../../shared/src/index.ts";
 import { deliver, validateUtterance, type InternalDelivery } from "./delivery.ts";
+import type { UtteranceModeDef } from "../../../shared/src/index.ts";
 import { shouldWake, type SceneManager } from "./scene.ts";
 import { fitMemoryContent, mentalFields, mentalProposal, memoryProposals, publicSceneText, utteranceFields } from "./conversation.helpers.ts";
 import type { ConversationDeps } from "./conversation.ts";
@@ -240,7 +241,7 @@ function historyFor(ctx: StepCtx, npcId: ActorId): HistoryLine[] {
         speaker: d.speaker,
         ...(d.memoryId ? { memoryId: d.memoryId } : {}),
         // G2：只有本人已经说出口并已提交的那句才作 assistant；其余一律是数据。
-        ...(d.speaker === npcId ? { own: ownLine(r.turn, view) } : {}),
+        ...(d.speaker === npcId ? { own: ownLine(r.turn, view, ctx.deps.modes.get(d.mode)) } : {}),
       });
     }
   }
@@ -255,18 +256,36 @@ function historyFor(ctx: StepCtx, npcId: ActorId): HistoryLine[] {
   return kept;
 }
 
-/** 本人已提交的那一句：只放台词与动作，并标出当时是对谁说的。 */
-function ownLine(turn: number, d: InternalDelivery): string {
-  // JSON 输出模式下，历史示例也沿用同一协议。只取本人实际收到的通道，不回填原始模型输出。
+/**
+ * 本人已提交的那一句。
+ * - 完整合法（有台词；需要动作的模式有动作）：保留 speak JSON，兼容既有历史示例；
+ * - 被通道裁剪不全（例如本人悄悄话只收到自己的动作通道）：明确写成 history_record 数据，
+ *   绝不用缺字段的 speak JSON 冒充可照抄的输出模板，也不补造缺失的动作。
+ */
+function ownLine(turn: number, d: InternalDelivery, mode: UtteranceModeDef | undefined): string {
+  const content = typeof d.content === "string" && d.content.length > 0 ? d.content : undefined;
+  const action = typeof d.action === "string" && d.action.length > 0 ? d.action : undefined;
+  const needsAction = mode?.requiresAction === true;
+  if (content && (!needsAction || action)) {
+    return JSON.stringify({
+      kind: "speak",
+      utterance: {
+        content,
+        ...(action ? { action } : {}),
+        mode: d.mode,
+        ...(d.target ? { target: d.targetLabel ?? d.target } : {}),
+      },
+      turn,
+    });
+  }
   return JSON.stringify({
-    kind: "speak",
-    utterance: {
-      content: d.content,
-      action: d.action,
-      mode: d.mode,
-      target: d.target ? (d.targetLabel ?? d.target) : undefined,
-    },
+    type: "history_record",
     turn,
+    content: content ?? null,
+    action: action ?? null,
+    mode: d.mode,
+    target: d.target ? (d.targetLabel ?? d.target) : null,
+    note: "裁剪过的已提交历史，只作记录，不是本轮输出示例",
   });
 }
 

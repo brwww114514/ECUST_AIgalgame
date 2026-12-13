@@ -400,6 +400,59 @@ it("G2-B 陈默阶段与动机：普通/引导/已交付后追问，普通态不
   }
 }, 60_000);
 
+it("P2 悄悄话历史：不完整记录用 history_record 形状，隔离/重启/缺动作/预算不退化", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "galgame-g2-ownline-"));
+  let f = await boot(dataDir);
+  try {
+    await move(f, "loc_canteen");
+    // 第一轮：玩家悄悄话（带动作）→ 陈默悄悄话回（带动作）。
+    f.replies.set(MA, speak({ mode: "whisper", target: "林晓", action: "压低声音", content: "第一句悄悄话。" }));
+    const r1 = await say(f, MA, "只给你看的第一句。", "whisper", "p2-w1", "把纸条折好");
+    const r1Replies = deliveriesTo(r1.events, f.actorId).filter((d) => d.speaker === MA);
+    expect(r1Replies).toHaveLength(1);
+    // 隔离：老赵只收到动作通道，看不到悄悄话内容。
+    const jin1 = only(r1.calls, JIN).req.messages.map((m) => m.content).join("\n");
+    expect(jin1).not.toContain("第一句悄悄话");
+    expect(jin1).not.toContain("只给你看的第一句");
+
+    // 第二轮：陈默自己的第一条回复在历史里只能是不完整记录（他只收到自己的动作通道）。
+    f.replies.set(MA, speak({ mode: "whisper", target: "林晓", action: "压低声音", content: "第二句悄悄话。" }));
+    const r2 = await say(f, MA, "第二句。", "whisper", "p2-w2", "再折一次");
+    const call2 = only(r2.calls, MA);
+    const assistant2 = call2.req.messages.filter((m) => m.role === "assistant").map((m) => m.content);
+    expect(assistant2.length).toBeGreaterThanOrEqual(1);
+    for (const raw of assistant2) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed.kind === "speak") {
+        // 完整的历史才可以保留 speak JSON；既然保留就必须是完整可复现的示例。
+        expect((parsed.utterance as Record<string, unknown>).content, raw).toBeTruthy();
+        expect((parsed.utterance as Record<string, unknown>).action, raw).toBeTruthy();
+      } else {
+        expect(parsed.type, raw).toBe("history_record");
+        expect(parsed.turn, raw).toBeGreaterThan(0);
+      }
+    }
+    expect(assistant2.join("\n")).toContain("history_record");
+    // 历史记录不能是缺字段的 speak 示例。
+    expect(assistant2.join("\n")).not.toMatch(/"kind":"speak","utterance":\{[^}]*"action"/);
+
+    // 缺动作仍拒绝：只给台词不给 action 的悄悄话必须整轮沉默、零投递。
+    f.replies.set(MA, speak({ mode: "whisper", target: "林晓", content: "没有动作。" }));
+    const r3 = await say(f, MA, "第三句。", "whisper", "p2-w3", "又折");
+    expect(deliveriesTo(r3.events, f.actorId).filter((d) => d.speaker === MA)).toEqual([]);
+    expect(outcomeOf(r3.events, MA)).toMatchObject({ kind: "silent" });
+
+    // 重启后历史仍在，且仍以 history_record 记录不完整台词。
+    f = await restart(f, dataDir);
+    f.replies.set(MA, SILENT);
+    const r4 = await say(f, MA, "还记得吗？", "whisper", "p2-w4", "敲了敲桌");
+    const call4 = only(r4.calls, MA);
+    expect(call4.req.messages.filter((m) => m.role === "assistant").map((m) => m.content).join("\n")).toContain("history_record");
+  } finally {
+    f.restore(); await f.app.close(); await rm(dataDir, { recursive: true, force: true });
+  }
+}, 60_000);
+
 it("G2 空白返回（连续两次）诊断：玩家只看到自己的话、回合已提交、同 ID 重放不新增调用", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "galgame-g2-blank-"));
   const f = await boot(dataDir);

@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 — 闭架 G5a-1（t1/t2 林静共享步骤判定与自动推进）
+
+- 新增 `content/story/closed-stacks/closed-stacks-step-judge.ts`：t1/t2 复用既有显式核对 verdict/complete 题形与 0.60/0.50 阈值，t1 判定“死者身份或今晚值班安排（‘你值班吗’不算、不预知姓名）”，t2 判定“备用钥匙保管归属或案发时段使用领用（保管/领用分清、不预知刷卡人）”，t3 复用冻结 candidate 题面/阈值/转移不变；题面不泄周文英/古籍部/17:25 等答案。
+- 自动与显式共用 `decideStep`、`stepJudgeInput`、同一上下文/解码/转移：说话人/目标安全称呼、地点、当前任务公开证据、本人已交付证词、最多 3 轮公开历史与本句原文；每次至多一次 Jev。`closed-stacks-knowledge` 的正式许可候选允许无 persona 的 NPC 在 preview 精确匹配时生成，陈默 t3 阶段/投影不变。
+- 服务端 t3 专用链路按 step profile 通用化（prior/batch/auto-plan/auto-progress/adapter/bridge，旧 t3 导出保留包装）；`g4C2b` 下 t1/t2/t3 共享 pending→一次判定→复核→许可/逐字交付→原子终批+v2 成功回执；`g4B2` 单独仍只消费 t3；默认关闭不变；自动/v2 记录格式与键算法不变，旧 v1/v2 显式与自动记录跨步骤可读。
+- 显式 `/story/verify` t1/t2 共享新判定与 prior/autoProgressHistoryError 检查，继续写 v1 回执（accepted/rejected/incomplete 与既有 facts）；t3 继续 v2；显式与自动交错不重复推进/发奖，旧 ID 同原文重放零判定零写入，改文 409，旧步新 ID 由 preflight 拒绝。
+- 新增 `closed-stacks-step-judge.test.ts`、`closed-stacks-g5a1.test.ts`、`closed-stacks-g5a1-explicit.test.ts`；覆盖工作证/钥匙板真实检查路径、t1→t2 自动逐字交付与 t2→t3 样板、显式/自动交错、跨步骤重放、缺证/私语/广播/错对象/否定/关键词/未审核不触发、Jev 超时 pending、占位/终批 append 失败、带快照/无快照重启、并发、审核拒绝、改写、沉默、默认关闭与仅 g4B2、六名其他 NPC 知识投影不含林静证词。
+- 验证：定向与全量双 worker、`typecheck`、`check:contract`、`git diff --check`；真实模型探针经游戏 HTTP 路由走业务 LLM/Jev 网关完成 t1/t2 显式正反例与自动 t1→t2 推进（结果见交付报告；环境未配置独立审核，审核为 Noop，未改审核/网关/密钥）。`CONVERSATION_PROMPT_VERSION`/`CONTRACT_VERSION`/13 op/事件/错误码/Web 未改；未 push/PR/部署/amend。
+
 ## 未发布 — 闭架 G3.2b-C6-R1（同轮第三人公开插话不丢整轮）
 
 - 修复 `story-t3-bridge`：最近一轮中，同回合已验证的其他在场 active NPC 公开 `broadcast` / 公开 `addressed` 插话不再以 `other_speaker` 清空整轮；其投递/Memory 只作为提交完整性证据，不进入 Jev 语境。

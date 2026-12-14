@@ -13,6 +13,7 @@ import { validateCommitInterval } from "./story-t3-bridge.interval.ts";
 import { validateInterjections, type Interjection } from "./story-t3-bridge.interjections.ts";
 import { classifyPlayer, uniqueRecipients, type PlayerTurn } from "./story-t3-bridge.classify.ts";
 import { decodeVerifyReceiptV2 } from "./story-verify-receipt-v2.ts";
+import { stepJudgeProfile } from "../../../content/story/closed-stacks/closed-stacks-step-judge.ts";
 import type {
   T3BridgeBarrier, T3BridgeBarrierCode, T3BridgeDelivery, T3BridgeInput, T3BridgeRound,
   T3BridgeSession, T3BridgeResult,
@@ -125,7 +126,7 @@ interface RoundContext {
 interface TargetReply { visible: T3BridgeDelivery; memoryId: string; seq: number; cause: string }
 
 function resolvePremise(input: T3BridgeInput): Premise | T3BridgeResult {
-  if (input.storyStep !== "t3") return empty("not_t3");
+  if (!stepJudgeProfile(input.storyStep)) return empty("not_t3");
   if (input.scene.locId !== input.locationId ||
     !input.scene.presentIds.includes(input.playerId) || !input.scene.presentIds.includes(input.targetId)) {
     return empty("not_present");
@@ -138,7 +139,7 @@ function resolvePremise(input: T3BridgeInput): Premise | T3BridgeResult {
   for (const event of input.events) {
     if (event.seq > input.currentSeq || event.roomId !== input.roomId || event.type !== "attr.changed") continue;
     const body = record(event.payload);
-    if (body?.entityId === input.playerId && body.key === "story_step" && body.to === "t3") {
+    if (body?.entityId === input.playerId && body.key === "story_step" && body.to === input.storyStep) {
       if (event.seq > t3StartSeq) t3StartSeq = event.seq;
     }
   }

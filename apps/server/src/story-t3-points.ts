@@ -35,3 +35,18 @@ export function writeT3PointsProposal(playerId: string, points: T3Points, reason
     reason,
   };
 }
+
+/** G5a：当前只有 t3 持久化单点进度；t1/t2 为单次完成步骤，不需要私有单点属性。 */
+export function stepPointsAttrFor(stepId: string): string | undefined {
+  return stepId === "t3" ? T3_POINTS_ATTR : undefined;
+}
+
+export function readStepPoints(stepId: string, raw: unknown): T3PointsRead {
+  if (stepId === "t3") return readT3Points(raw);
+  return { ok: true, points: "" };
+}
+
+export function writeStepPointsProposal(stepId: string, playerId: string, points: T3Points, reason: string): Proposal {
+  if (stepId === "t3") return writeT3PointsProposal(playerId, points, reason);
+  throw new Error(`步骤 ${stepId} 没有可写的单点进度`);
+}

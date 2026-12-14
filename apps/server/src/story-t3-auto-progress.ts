@@ -1,25 +1,26 @@
 /**
- * G4-C2b：自动推进成功回执（v2）与 applied EventLog 批次校验。
+ * G4-C2b / G5a：自动推进成功回执（v2）与 applied EventLog 批次校验。
  *
  * v1 committed 只证明 B2 消费；v2 committed 才证明本轮自动 partial/complete
  * 与真实业务变化一起落库。v2 记录只保存键/作用域/指纹、结果、新增单点与目标
  * 对话记忆摘要，不保存原话、证词或分值（分值仍是事件写入后的权威 attrs）。
+ * G5a 起按步骤 profile 通用化（t1/t2/t3 共用同一批次校验，不复制整套 t3 逻辑）。
  */
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Envelope, Proposal } from "../../../packages/shared/src/contract/types.ts";
-import { closedEvidence, closedTasks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
+import { closedEvidence, closedStacks, closedTasks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { mergeIds } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import { fitMemoryContent } from "../../../packages/engine/src/v2/conversation.helpers.ts";
-import { closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import {
-  AUTO_ATTEMPT_ATTR, AUTO_ATTEMPT_MAX, autoAttemptFinalCauseId, autoAttemptKeyOf,
-  autoAttemptPlaceholderCauseId, decodeAutoAttemptRecord,
+  stepJudgeProfile, type StepJudgeProfile, type StepPoint,
+} from "../../../content/story/closed-stacks/closed-stacks-step-judge.ts";
+import {
+  AUTO_ATTEMPT_ATTR, AUTO_ATTEMPT_MAX, autoAttemptKeyOf, decodeAutoAttemptRecord,
   type AutoAttemptExpectation,
 } from "./story-t3-auto-attempt.identity.ts";
-import { readT3Points, T3_POINTS_ATTR, type T3Point } from "./story-t3-points.ts";
-import { T3_STEP, T3_TARGET_ID } from "./story-verify-receipt-v2.ts";
-import { t3PriorBefore } from "./story-t3-prior.ts";
+import { stepPointsAttrFor } from "./story-t3-points.ts";
+import { playerStepBefore, stepPriorBefore } from "./story-t3-prior.ts";
 
 export const AUTO_PROGRESS_VERSION = 2;
 const HEX64 = /^[a-f0-9]{64}$/;
@@ -66,11 +67,11 @@ export function decodeAutoProgressRecord(raw: unknown): { ok: true; record: Auto
 
 export function progressAutoAttemptRecord(
   expectation: AutoAttemptExpectation,
-  transition: { result: "partial" | "complete"; added: readonly T3Point[] },
+  transition: { result: "partial" | "complete"; added: readonly StepPoint[] },
   targetMemoryText: string,
 ): AutoProgressRecord {
   if (!targetMemoryText || !targetMemoryText.trim()) throw new Error("自动成功记录缺少目标对话记忆");
-  let added: T3Point[];
+  let added: StepPoint[];
   if (transition.result === "partial") {
     if (transition.added.length !== 1) throw new Error("partial 自动记录必须恰好新增一个单点");
     added = [transition.added[0]!];
@@ -79,7 +80,7 @@ export function progressAutoAttemptRecord(
         new Set(transition.added).size !== transition.added.length) {
       throw new Error("complete 自动记录新增单点无效");
     }
-    added = [...transition.added].sort() as T3Point[];
+    added = [...transition.added].sort() as StepPoint[];
   }
   const key = autoAttemptKeyOf(expectation);
   const record: AutoProgressRecord = {
@@ -93,7 +94,7 @@ export function progressAutoAttemptRecord(
 
 export function progressAutoAttemptProposal(
   expectation: AutoAttemptExpectation,
-  transition: { result: "partial" | "complete"; added: readonly T3Point[] },
+  transition: { result: "partial" | "complete"; added: readonly StepPoint[] },
   targetMemoryText: string,
 ): { record: AutoProgressRecord; value: string; proposal: Proposal } {
   const record = progressAutoAttemptRecord(expectation, transition, targetMemoryText);
@@ -110,7 +111,7 @@ export function progressAutoAttemptProposal(
 }
 
 /**
- * 全日志守门：任何 `evt_conv_*` 批次只要写了 t3 业务属性或剧情记忆，就必须以
+ * 全日志守门：任何 `evt_conv_*` 批次只要写了剧情业务属性或剧情记忆，就必须以
  * 唯一 v2 自动成功回执收口。旧 v1 消费记录或伪造 v2 记录不能成为后续 prior。
  */
 export function autoProgressHistoryError(
@@ -148,11 +149,11 @@ export function autoProgressHistoryError(
 
 type Rec = Record<string, unknown>;
 type ProgressValidation =
-  | { ok: true; result: "partial" | "complete"; added: T3Point[] }
+  | { ok: true; result: "partial" | "complete"; added: StepPoint[] }
   | { ok: false; message: string };
 
 const ATTR_BUSINESS_KEYS = new Set([
-  closedStacks.keys.step, T3_POINTS_ATTR, "story_evidence", "story_known_evidence", "story_testimony",
+  closedStacks.keys.step, closedStacks.keys.points, "story_evidence", "story_known_evidence", "story_testimony",
 ]);
 const STORY_TAGS = ["story", "closed_stacks", "核对"] as const;
 
@@ -205,7 +206,10 @@ interface AttrEvent {
   payload: Rec;
 }
 
-function attrEvents(events: readonly Envelope[]): { events: AttrEvent[]; error?: string } {
+function attrEvents(
+  events: readonly Envelope[],
+  allowedKeys: ReadonlySet<string>,
+): { events: AttrEvent[]; error?: string } {
   const out: AttrEvent[] = [];
   for (const event of events) {
     if (event.type !== "attr.changed") continue;
@@ -214,7 +218,7 @@ function attrEvents(events: readonly Envelope[]): { events: AttrEvent[]; error?:
       return { events: out, error: "自动批次含无法校验的属性事件" };
     }
     if (payload.key === AUTO_ATTEMPT_ATTR) return { events: out, error: "自动批次含重复或夹带的尝试记录" };
-    if (!ATTR_BUSINESS_KEYS.has(payload.key)) return { events: out, error: "自动批次含无关属性写入" };
+    if (!allowedKeys.has(payload.key)) return { events: out, error: "自动批次含无关属性写入" };
     out.push({ key: payload.key, payload });
   }
   return { events: out };
@@ -224,6 +228,7 @@ function businessMemoryError(
   memories: readonly Envelope[],
   result: "partial" | "complete",
   playerId: string,
+  targetId: string,
   task: (typeof closedTasks)[number],
   evidence: readonly { id: string; name: string; text: string }[],
 ): string | undefined {
@@ -231,11 +236,11 @@ function businessMemoryError(
   if (result === "partial") {
     return storyMemories.length === 0 ? undefined : "partial 自动批次不能写业务记忆";
   }
-  if (storyMemories.length !== 2) return "complete 自动批次必须给本人和陈默各写一条核对记忆";
+  if (storyMemories.length !== 2) return "complete 自动批次必须给本人和目标各写一条核对记忆";
   const testimony = task.testimony;
   if (!testimony) return "complete 自动批次缺少剧本证词";
   const count = (ownerId: string) => storyMemories.filter((event) => pay(event)?.ownerId === ownerId).length;
-  if (count(playerId) !== 1 || count(T3_TARGET_ID) !== 1) return "complete 核对记忆所有者不正确";
+  if (count(playerId) !== 1 || count(targetId) !== 1) return "complete 核对记忆所有者不正确";
   const evidenceNames = evidence.map((entry) => entry.name).join("、");
   const expectedPlayer = task.reveal.slice(0, 480).trim();
   const expectedTarget = `对方向你出示了${evidenceNames}，并核对了案情。你承认：${testimony.text}`.slice(0, 480).trim();
@@ -246,12 +251,12 @@ function businessMemoryError(
     if (payload.visibility !== "private") return "核对记忆必须私有";
     const ownerId = payload.ownerId;
     const expectedOwner = ownerId === playerId ? expectedPlayer
-      : ownerId === T3_TARGET_ID ? expectedTarget : undefined;
+      : ownerId === targetId ? expectedTarget : undefined;
     if (expectedOwner === undefined || payload.content !== expectedOwner) {
       return "核对记忆内容或所有者与剧本不一致";
     }
     const about = Array.isArray(payload.about) ? payload.about : [];
-    const expectedAbout = ownerId === playerId ? T3_TARGET_ID : playerId;
+    const expectedAbout = ownerId === playerId ? targetId : playerId;
     if (about.length !== 1 || about[0] !== expectedAbout) return "核对记忆 about 不正确";
   }
   return undefined;
@@ -269,8 +274,8 @@ export function validateAutoProgressBatch(
   const committedPayload = pay(committed);
   if (!pendingPayload || !committedPayload ||
       pending.type !== "attr.changed" || committed.type !== "attr.changed" ||
-      pending.causedBy !== autoAttemptPlaceholderCauseId(expectation) ||
-      committed.causedBy !== autoAttemptFinalCauseId(expectation) ||
+      pending.causedBy !== `evt_auto_attempt_${key.digest.slice(0, 32)}` ||
+      committed.causedBy !== `evt_conv_${expectation.clientTurnId}` ||
       pending.roomId !== expectation.roomId || committed.roomId !== expectation.roomId ||
       pending.actorId !== playerId || committed.actorId !== playerId ||
       pendingPayload.entityId !== playerId || pendingPayload.key !== AUTO_ATTEMPT_ATTR ||
@@ -313,12 +318,18 @@ export function validateAutoProgressBatch(
   if (autoEvents.length !== 1 || autoEvents[0] !== committed) {
     return { ok: false, message: "自动终批必须恰好一条末条成功回执" };
   }
-  const prior = t3PriorBefore(events, expectation.roomId, playerId, pending.seq + 1);
+  const step = playerStepBefore(events, expectation.roomId, playerId, pending.seq + 1);
+  const profile = step ? stepJudgeProfile(step) : undefined;
+  if (!profile) return { ok: false, message: "自动终批不属于已启用的判定步骤" };
+  const prior = stepPriorBefore(events, expectation.roomId, playerId, pending.seq + 1, {
+    stepId: profile.stepId, targetId: profile.targetId, targetLabel: profile.targetLabel,
+  });
   if (!prior.ok) return { ok: false, message: prior.message };
-  const task = closedTasks.find((entry) => entry.id === T3_STEP);
-  const next = closedTasks[closedTasks.findIndex((entry) => entry.id === T3_STEP) + 1];
-  if (!task || !next || task.doneOnTalk !== T3_TARGET_ID || !task.testimony) {
-    return { ok: false, message: "剧本缺少 t3 推进数据" };
+  const task = closedTasks.find((entry) => entry.id === profile.stepId);
+  const next = closedTasks[closedTasks.findIndex((entry) => entry.id === profile.stepId) + 1];
+  const targetId = profile.targetId;
+  if (!task || task.doneOnTalk !== targetId) {
+    return { ok: false, message: `剧本缺少 ${profile.stepId} 推进数据` };
   }
   const others = same.slice(0, -1);
   const memories = others.filter((event) => event.type === "memory.written");
@@ -326,7 +337,12 @@ export function validateAutoProgressBatch(
     if (event.type === "memory.written") continue;
     if (event.type !== "attr.changed") return { ok: false, message: "自动终批含无关事件" };
   }
-  const attrsResult = attrEvents(others);
+  const pointsAttr = stepPointsAttrFor(profile.stepId);
+  const allowedKeys = new Set([
+    closedStacks.keys.step, "story_evidence", "story_known_evidence", "story_testimony",
+    ...(pointsAttr ? [pointsAttr] : []),
+  ]);
+  const attrsResult = attrEvents(others, allowedKeys);
   if (attrsResult.error) return { ok: false, message: attrsResult.error };
   const attrs = attrsResult.events;
 
@@ -344,29 +360,33 @@ export function validateAutoProgressBatch(
     return { ok: false, message: "自动业务段之前夹带属性写入" };
   }
 
-  // 玩家与陈默的真实对话记忆。
+  // 玩家与目标的真实对话记忆。
   const dialogues = memories.filter((event) => tagsOf(event).includes("dialogue"));
   const playerDialogues = dialogues.filter((event) => pay(event)?.ownerId === playerId);
-  const targetDialogues = dialogues.filter((event) => pay(event)?.ownerId === T3_TARGET_ID);
+  const targetDialogues = dialogues.filter((event) => pay(event)?.ownerId === targetId);
   if (playerDialogues.length !== 1 || targetDialogues.length !== 1) {
-    return { ok: false, message: "自动终批缺少唯一的玩家/陈默对话记忆" };
+    return { ok: false, message: `自动终批缺少唯一的玩家/${profile.targetLabel}对话记忆` };
   }
   const expectedPlayerLine = dialogueMemoryText(expectation.request.content ?? "", expectation.request.action);
-  const expectedTargetLine = dialogueMemoryText(task.testimony.text);
   const playerPayload = pay(playerDialogues[0]!)!;
   const targetPayload = pay(targetDialogues[0]!)!;
   if (playerPayload.content !== expectedPlayerLine || playerPayload.visibility !== "public" ||
       !tagsOf(playerDialogues[0]!).includes(expectation.request.mode) ||
       !Array.isArray(playerPayload.about) || playerPayload.about.length !== 1 ||
-      playerPayload.about[0] !== T3_TARGET_ID) {
+      playerPayload.about[0] !== targetId) {
     return { ok: false, message: "玩家对话记忆与请求不一致" };
   }
   if (targetPayload.visibility !== "public" || typeof targetPayload.content !== "string" ||
       !targetPayload.content.trim() || sha256(targetPayload.content) !== record.th) {
-    return { ok: false, message: "陈默对话记忆与成功记录不一致" };
+    return { ok: false, message: `${profile.targetLabel}对话记忆与成功记录不一致` };
   }
-  if (record.r === "complete" && targetPayload.content !== expectedTargetLine) {
-    return { ok: false, message: "complete 自动终批的正式台词记忆不是证词原文" };
+  const testimony = task.testimony;
+  if (record.r === "complete") {
+    if (!testimony) return { ok: false, message: `${profile.stepId} 缺少剧本证词` };
+    const expectedTargetLine = dialogueMemoryText(testimony.text);
+    if (targetPayload.content !== expectedTargetLine) {
+      return { ok: false, message: "complete 自动终批的正式台词记忆不是证词原文" };
+    }
   }
   for (const event of memories) {
     const tags = tagsOf(event);
@@ -384,14 +404,17 @@ export function validateAutoProgressBatch(
   const evidence = task.requires.map((id) => closedEvidence.get(id)).filter(
     (entry): entry is NonNullable<typeof entry> => entry !== undefined,
   );
-  if (evidence.length !== task.requires.length) return { ok: false, message: "t3 剧本证据数据缺失" };
-  const memoryError = businessMemoryError(memories, record.r, playerId, task, evidence);
+  if (evidence.length !== task.requires.length) return { ok: false, message: `${profile.stepId} 剧本证据数据缺失` };
+  const memoryError = businessMemoryError(memories, record.r, playerId, targetId, task, evidence);
   if (memoryError) return { ok: false, message: memoryError };
 
   if (record.r === "partial") {
+    if (!profile.supportsPartial || !pointsAttr) {
+      return { ok: false, message: `${profile.stepId} 不支持部分推进` };
+    }
     if (prior.state.points !== "") return { ok: false, message: "partial 前序进度不是空" };
     const point = sortedAdded[0]!;
-    const error = checkAttr(attrs, T3_POINTS_ATTR, playerId, prior.state.pointsFrom, point, true);
+    const error = checkAttr(attrs, pointsAttr, playerId, prior.state.pointsFrom, point, true);
     if (error) return { ok: false, message: error };
     for (const key of ["story_step", "story_evidence", "story_known_evidence", "story_testimony"]) {
       if (attrs.some((entry) => entry.key === key)) return { ok: false, message: `partial 不能写 ${key}` };
@@ -399,19 +422,25 @@ export function validateAutoProgressBatch(
     return { ok: true, result: "partial", added: [point] };
   }
 
-  const expectedAdded = (["A", "B"] as const).filter((point) => !prior.state.points.includes(point)).sort();
+  if (!testimony) return { ok: false, message: `${profile.stepId} 证词缺失` };
+  if (profile.requiredPoints.length < 1) return { ok: false, message: `${profile.stepId} 判定点配置缺失` };
+  const expectedAdded = profile.requiredPoints
+    .filter((point) => !prior.state.points.includes(point))
+    .sort();
   if (sortedAdded.join(",") !== expectedAdded.join(",")) {
     return { ok: false, message: "complete 新增单点与前序进度不一致" };
   }
-  if (!task.testimony || !evidence) return { ok: false, message: "t3 证词或证据缺失" };
-  const stepError = checkAttr(attrs, "story_step", playerId, prior.state.step, next.id, true);
+  const stepError = checkAttr(attrs, "story_step", playerId, prior.state.step, next?.id ?? "", true);
   if (stepError) return { ok: false, message: stepError };
-  const pointsExpectedFrom = prior.state.points === "" ? null : prior.state.pointsFrom;
-  if (prior.state.points === "") {
-    if (attrs.some((entry) => entry.key === T3_POINTS_ATTR)) return { ok: false, message: "原空进度不能写清点" };
-  } else {
-    const pointsError = checkAttr(attrs, T3_POINTS_ATTR, playerId, pointsExpectedFrom, "", true);
-    if (pointsError) return { ok: false, message: pointsError };
+  if (pointsAttr) {
+    if (prior.state.points === "") {
+      if (attrs.some((entry) => entry.key === pointsAttr)) {
+        return { ok: false, message: "原空进度不能写清点" };
+      }
+    } else {
+      const pointsError = checkAttr(attrs, pointsAttr, playerId, prior.state.pointsFrom, "", true);
+      if (pointsError) return { ok: false, message: pointsError };
+    }
   }
   const evidenceTo = mergeIds(prior.state.playerEvidence, task.yield);
   const evidenceChanged = evidenceTo !== rawText(prior.state.playerEvidence);
@@ -422,14 +451,14 @@ export function validateAutoProgressBatch(
   const knownTo = mergeIds(prior.state.targetKnownEvidence, task.requires);
   const knownChanged = knownTo !== rawText(prior.state.targetKnownEvidence);
   const knownError = checkAttr(
-    attrs, "story_known_evidence", T3_TARGET_ID, rawFrom(prior.state.targetKnownEvidence), knownTo, knownChanged,
+    attrs, "story_known_evidence", targetId, rawFrom(prior.state.targetKnownEvidence), knownTo, knownChanged,
   );
   if (knownError) return { ok: false, message: knownError };
-  const testimonyTo = mergeIds(prior.state.targetTestimony, [task.testimony.id]);
+  const testimonyTo = mergeIds(prior.state.targetTestimony, [testimony.id]);
   const testimonyChanged = testimonyTo !== rawText(prior.state.targetTestimony);
   const testimonyError = checkAttr(
-    attrs, "story_testimony", T3_TARGET_ID, rawFrom(prior.state.targetTestimony), testimonyTo, testimonyChanged,
+    attrs, "story_testimony", targetId, rawFrom(prior.state.targetTestimony), testimonyTo, testimonyChanged,
   );
   if (testimonyError) return { ok: false, message: testimonyError };
-  return { ok: true, result: "complete", added: expectedAdded as T3Point[] };
+  return { ok: true, result: "complete", added: expectedAdded };
 }

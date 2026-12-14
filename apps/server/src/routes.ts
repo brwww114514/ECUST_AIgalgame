@@ -43,25 +43,26 @@ import {
   hasClosedStacks, inspectClosedStacks,
 } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import {
-  verifyClosedStacks, verifyClosedStacksPreflight, verifyFeedbackFacts, type ClosedVerifyPreflight,
-  type StoryJudge,
+  proposeAccepted, verifyClosedStacks, verifyClosedStacksPreflight, verifyFeedbackFacts,
+  type ClosedVerifyPreflight, type StoryJudge, type VerifyResult,
 } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
-import { decideCandidate } from "../../../content/story/closed-stacks/closed-stacks-t3-candidate.ts";
+import {
+  decideStep, stepJudgeProfile,
+} from "../../../content/story/closed-stacks/closed-stacks-step-judge.ts";
 import {
   VERIFY_RECEIPT_ATTR, inspectVerifyReceiptDetailed, verifyCauseId, verifyReceiptProposal,
 } from "./story-verify-receipt.ts";
-import { T3_STEP, T3_TARGET_ID } from "./story-verify-receipt-v2.ts";
+import { T3_STEP } from "./story-verify-receipt-v2.ts";
 import { buildT3Batch } from "./story-t3-batch.ts";
-import { readT3Points, T3_POINTS_ATTR } from "./story-t3-points.ts";
-import { t3PriorBefore, t3PriorMatchesState } from "./story-t3-prior.ts";
+import { readStepPoints, stepPointsAttrFor } from "./story-t3-points.ts";
+import { stepPriorBefore, stepPriorMatchesState } from "./story-t3-prior.ts";
 import { autoProgressHistoryError } from "./story-t3-auto-progress.ts";
 import { readT3BridgeSourceFrom } from "./story-t3-bridge-source.ts";
 import { readT3BridgeHistoryForC3 } from "./story-t3-bridge-c2b.ts";
-import { T3_BRIDGE_SPEAKER_LABEL, T3_BRIDGE_TARGET_LABEL } from "./story-t3-bridge.ts";
 import { T3_REPLAY_FACT, t3ResultFacts } from "./story-t3-feedback.ts";
 import { createStoryT3AutoAttemptPort, createStoryT3AutoAttemptRecorder } from "./story-t3-auto-attempt.adapter.ts";
 import { normalizeAutoAttemptBody, type AutoAttemptExpectation } from "./story-t3-auto-attempt.identity.ts";
-import { transitionT3Candidate } from "./story-t3-auto-plan.ts";
+import { stepJudgeInput } from "./story-step-input.ts";
 import { closedEndings, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import type { RoomCapabilities } from "./room-capabilities.ts";
 import type { Arbiter } from "../../../packages/shared/src/contract/types.ts";
@@ -1269,13 +1270,16 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         if (!pre.ok) {
           return reply.code(409).send({ ok: false, code: pre.code, message: pre.message });
         }
-        if (pre.preflight.task.id === T3_STEP && parsed.data.step === T3_STEP) {
-          const task = pre.preflight.task;
-          const target = pre.preflight.target;
-          if (!target || target.id !== T3_TARGET_ID || task.doneOnTalk !== T3_TARGET_ID) {
+        const task = pre.preflight.task;
+        const target = pre.preflight.target;
+        const profile = stepJudgeProfile(task.id);
+        let outcome: VerifyResult;
+        if (profile) {
+          if (!target || target.id !== profile.targetId || task.doneOnTalk !== profile.targetId) {
             return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "请找当前行动指定的在场人物核对。" });
           }
-          const points = readT3Points(player.attrs[T3_POINTS_ATTR]);
+          const pointsAttr = stepPointsAttrFor(profile.stepId);
+          const points = readStepPoints(profile.stepId, pointsAttr ? player.attrs[pointsAttr] : undefined);
           if (!points.ok) {
             return reply.code(409).send({ ok: false, code: points.code, message: points.message });
           }
@@ -1290,33 +1294,31 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
           if (autoHistoryError) {
             return reply.code(409).send({
               ok: false, code: "E_PRECONDITION",
-              message: "t3 自动推进历史无法校验，不能继续核对；请刷新后重试。",
+              message: `${profile.stepId} 自动推进历史无法校验，不能继续核对；请刷新后重试。`,
             });
           }
           // 显式与自动共用同一权威 EventLog 前序；状态与日志漂移时不能继续判词/写入。
-          const prior = t3PriorBefore(events, roomId, player.id, seq + 1);
-          if (!prior.ok || !t3PriorMatchesState(prior.state, state, player.id)) {
+          const prior = stepPriorBefore(events, roomId, player.id, seq + 1, profile);
+          if (!prior.ok || !stepPriorMatchesState(prior.state, state, player.id, profile)) {
             return reply.code(409).send({
               ok: false, code: "E_PRECONDITION",
-              message: "t3 前序与权威事件日志不一致，不能继续核对；请刷新后重试。",
+              message: `${profile.stepId} 前序与权威事件日志不一致，不能继续核对；请刷新后重试。`,
             });
           }
           const source = readT3BridgeSourceFrom(
-            { roomId, playerId: player.id, targetId: task.doneOnTalk, locationId: task.doneAtLoc },
+            { roomId, playerId: player.id, targetId: profile.targetId, locationId: task.doneAtLoc },
             state, events, seq, deps.conversation?.host.getByRoom(roomId),
           );
           if (!source.ok) {
             return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "剧情服务暂不可用。" });
           }
           const bridge = readT3BridgeHistoryForC3({ ...source.input, utterance: parsed.data.text });
-          const decided = await decideCandidate(deps.storyJudge, {
-            speakerLabel: T3_BRIDGE_SPEAKER_LABEL,
-            targetLabel: T3_BRIDGE_TARGET_LABEL,
-            utterance: parsed.data.text,
-            targetId: T3_TARGET_ID,
-            locationId: task.doneAtLoc,
-            history: bridge.history,
-          });
+          const decided = await decideStep(
+            profile,
+            deps.storyJudge,
+            stepJudgeInput(profile, state, task, bridge.history, parsed.data.text),
+            points.points,
+          );
           if (!decided.ok) {
             const mapped = decided.code === "timeout"
               ? { status: 504, code: "E_JEV_TIMEOUT", message: "核对服务超时，进度未推进；可以重试或继续聊天。" }
@@ -1325,66 +1327,82 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
                 : { status: 503, code: "E_JEV_UNAVAILABLE", message: "核对服务暂时不可用，进度未推进；可以重试或继续聊天。" };
             return reply.code(mapped.status).send({ ok: false, code: mapped.code, retryable: true, message: mapped.message });
           }
-          const transition = transitionT3Candidate(points.points, decided.answers);
-          const causeId = verifyCauseId(roomId, seq);
-          const cause = {
-            v: 1 as const, id: causeId, roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
-            type: "story.verify",
-            payload: { step: T3_STEP, clientTurnId: parsed.data.clientTurnId, target: T3_TARGET_ID },
-          };
-          let batch;
-          try {
-            batch = buildT3Batch({
-              expectation, player, state, task, target, prior: points.points, transition, cause: causeId,
-            });
-          } catch {
-            return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这轮核对无法形成可信批次；请刷新后重试。" });
+          const transition = decided.transition;
+          if (profile.stepId === T3_STEP) {
+            const causeId = verifyCauseId(roomId, seq);
+            const cause = {
+              v: 1 as const, id: causeId, roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
+              type: "story.verify",
+              payload: { step: profile.stepId, clientTurnId: parsed.data.clientTurnId, target: profile.targetId },
+            };
+            let batch;
+            try {
+              batch = buildT3Batch({
+                expectation, player, state, task, target, prior: points.points, transition, cause: causeId,
+              });
+            } catch {
+              return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这轮核对无法形成可信批次；请刷新后重试。" });
+            }
+            const applied = await arbiter.apply(roomId, batch.proposals, cause,
+              expectedSeq === undefined ? {} : { expectedSeq });
+            if (!applied.ok) {
+              const code = applied.error?.code ?? "E_PRECONDITION";
+              return reply.code(code === "E_STORE_FAULT" ? 503 : 409).send({
+                ok: false, code, retryable: code !== "E_PRECONDITION",
+                message: "核对结果写入失败，进度未推进；请刷新后重试。",
+              });
+            }
+            for (const event of applied.events) deps.memory.ingest?.(event);
+            const after = await store.snapshot(roomId);
+            const afterPlayer = after.entities[player.id] ?? player;
+            const facts = batch.result === "complete"
+              ? [task.gateReply, task.testimony?.text ?? task.reveal].filter((fact): fact is string => Boolean(fact))
+              : t3ResultFacts(batch.result, batch.feedback);
+            return maskNamesDeep({
+              ok: true,
+              accepted: batch.result === "complete",
+              result: batch.result,
+              investigation: closedInvestigation(afterPlayer, after),
+              facts,
+            }, unknownPlaceholders(after, deps.appearance));
           }
-          const applied = await arbiter.apply(roomId, batch.proposals, cause,
-            expectedSeq === undefined ? {} : { expectedSeq });
-          if (!applied.ok) {
-            const code = applied.error?.code ?? "E_PRECONDITION";
-            return reply.code(code === "E_STORE_FAULT" ? 503 : 409).send({
-              ok: false, code, retryable: code !== "E_PRECONDITION",
-              message: "核对结果写入失败，进度未推进；请刷新后重试。",
-            });
-          }
-          for (const event of applied.events) deps.memory.ingest?.(event);
-          const after = await store.snapshot(roomId);
-          const afterPlayer = after.entities[player.id] ?? player;
-          const facts = batch.result === "complete"
-            ? [task.gateReply, task.testimony?.text ?? task.reveal].filter((fact): fact is string => Boolean(fact))
-            : t3ResultFacts(batch.result, batch.feedback);
-          return maskNamesDeep({
+          // t1/t2 等 G5a 步骤沿用 v1 回执（旧端可读），题面/解码/转移与自动路径一致。
+          const accepted = transition.result === "complete";
+          const feedback = accepted ? undefined
+            : transition.result === "clarify" ? "incomplete" as const : "rejected" as const;
+          outcome = {
             ok: true,
-            accepted: batch.result === "complete",
-            result: batch.result,
-            investigation: closedInvestigation(afterPlayer, after),
-            facts,
-          }, unknownPlaceholders(after, deps.appearance));
+            accepted,
+            ...(accepted ? {} : { feedback }),
+            facts: accepted
+              ? [task.gateReply, task.testimony?.text ?? task.reveal].filter((fact): fact is string => Boolean(fact))
+              : verifyFeedbackFacts(feedback!),
+            proposals: accepted ? proposeAccepted(player, state, task, target, pre.preflight.evidence) : [],
+          };
+        } else {
+          if (!deps.storyJudge) {
+            return reply.code(503).send({
+              ok: false, code: "E_JEV_UNAVAILABLE", retryable: true,
+              message: "核对服务未配置，暂时无法判定；可以继续聊天。",
+            });
+          }
+          outcome = await verifyClosedStacks(state, player, parsed.data, { judge: deps.storyJudge }, pre.preflight);
         }
-        if (!deps.storyJudge) {
-          return reply.code(503).send({
-            ok: false, code: "E_JEV_UNAVAILABLE", retryable: true,
-            message: "核对服务未配置，暂时无法判定；可以继续聊天。",
-          });
-        }
-        const out = await verifyClosedStacks(state, player, parsed.data, { judge: deps.storyJudge }, pre.preflight);
-        if (!out.ok) {
-          const status = out.code === "E_JEV_TIMEOUT" ? 504 : out.code === "E_JEV_UNAVAILABLE" ? 503 : 409;
+        if (!outcome.ok) {
+          const status = outcome.code === "E_JEV_TIMEOUT" ? 504 : outcome.code === "E_JEV_UNAVAILABLE" ? 503 : 409;
           return reply.code(status).send({
-            ok: false, code: out.code, retryable: out.retryable === true, message: out.message,
+            ok: false, code: outcome.code, retryable: outcome.retryable === true, message: outcome.message,
           });
         }
-        if (!out.accepted && !out.feedback) {
+        if (!outcome.accepted && !outcome.feedback) {
           return reply.code(500).send({ ok: false, code: "E_MODULE_FAULT", message: "核对结果缺少反馈码。" });
         }
         const receipt = verifyReceiptProposal(expectation, {
-          accepted: out.accepted === true,
-          ...(out.accepted === true ? {} : { feedback: out.feedback }),
+          accepted: outcome.accepted === true,
+          ...(outcome.accepted === true ? {} : { feedback: outcome.feedback }),
         });
         // 成功：剧情提案 + 回执同一批 atomic apply；语义拒绝：只写回执，不推进、不发奖、不写记忆。
-        const proposals = [...(out.proposals ?? []), receipt.proposal];
+        const proposals = [...(outcome.proposals ?? []), receipt.proposal];
         const seq = expectedSeq ?? 0;
         const result = await arbiter.apply(roomId, proposals, {
           v: 1, id: verifyCauseId(roomId, seq), roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
@@ -1407,9 +1425,9 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         for (const ev of result.events) deps.memory.ingest?.(ev);
         const after = await store.snapshot(roomId);
         return maskNamesDeep({
-          ok: true, accepted: out.accepted === true,
+          ok: true, accepted: outcome.accepted === true,
           investigation: closedInvestigation(after.entities[player.id] ?? player, after),
-          facts: out.facts ?? [],
+          facts: outcome.facts ?? [],
         }, unknownPlaceholders(after, deps.appearance));
       } finally {
         leave();

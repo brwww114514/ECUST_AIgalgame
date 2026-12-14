@@ -210,11 +210,10 @@ function buildKnowledge(
   const witnessed: ClosedStoryLine[] = [];
   const authoritative: ClosedStoryLine[] = [];
 
-  // 模板必须明确启用预演，且后续追问与本轮许可绑定到同一份证词。
-  const modes = knowledge.persona?.modes;
-  const permit = modes?.formal.when?.previewPermit && modes.followup.when?.testimonyId &&
-    modes.followup.when.testimonyId === preview?.formalPermit?.testimonyId
-    ? resolveFormalPermit(state, npcId, preview) : undefined;
+  // G5a：许可只由当前任务/证词/目标与未交付状态决定；人物是否有 persona 不改变
+  // 本轮正式许可的生成（陈默的模板继续由 modeOf 选择阶段，无 persona 的 NPC 也
+  // 能在真实直问且计划允许时获得逐字许可）。
+  const permit = preview?.formalPermit ? resolveFormalPermit(state, npcId, preview) : undefined;
   for (const fact of knowledge.facts) {
     if (fact.liftedByTestimony && (permit?.testimony.id === fact.liftedByTestimony ||
         testimony.some((t) => t.id === fact.liftedByTestimony))) continue;

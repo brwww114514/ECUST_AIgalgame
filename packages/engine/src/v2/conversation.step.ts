@@ -327,8 +327,10 @@ function viewFor(ctx: StepCtx, npcId: ActorId, d: InternalDelivery): InternalDel
   return next;
 }
 
+type PlannedCall = { npcId: ActorId; allowSpeak: boolean };
+
 /** 候选排序 + 准入（#133）：点名目标优先 → 最近没说过的人优先；每波调用上限按人数截断 */
-function planCalls(ctx: StepCtx, utterance?: Utterance): { npcId: ActorId; allowSpeak: boolean }[] {
+function planCalls(ctx: StepCtx, utterance?: Utterance): PlannedCall[] {
   const { deps, s, present, kindOf, playerId } = ctx;
   const autonomous = deps.policy.autonomousWhenPlayerAbsent || !!playerId || !!ctx.input.auto;
   if (!autonomous) return [];
@@ -339,7 +341,7 @@ function planCalls(ctx: StepCtx, utterance?: Utterance): { npcId: ActorId; allow
     return deps.budget?.lastSentAt(s.roomId, id, CHANNEL) ?? 0;
   };
   const ordered = [...npcs].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-  const planned: { npcId: ActorId; allowSpeak: boolean }[] = [];
+  const planned: PlannedCall[] = [];
   for (const npcId of ordered) {
     if (!deps.budget) {
       planned.push({ npcId, allowSpeak: true });
@@ -542,12 +544,15 @@ async function prepareAutoStory(
   ctx: StepCtx,
   utterance: Utterance | undefined,
   deliveries: readonly ConversationEvent[],
+  planned: readonly PlannedCall[],
 ): Promise<void> {
   const port = ctx.deps.autoStory;
   if (!port || !utterance || !ctx.playerId) return;
   const deliveriesList = deliveriesOf(deliveries);
   const targetId = directPublicTarget(ctx, utterance, deliveriesList);
   if (!targetId) return;
+  // prepare 只能服务于本轮真正进入可发言列表的目标；资格规划与 decide 共用同一份结果。
+  if (!planned.some((call) => call.npcId === targetId && call.allowSpeak)) return;
   try {
     const result: AutoStoryPrepareResult = await port.prepare({
       roomId: ctx.s.roomId, state: ctx.state, session: ctx.s, clientTurnId: ctx.input.clientTurnId,
@@ -675,12 +680,15 @@ async function settleAutoStory(
 }
 
 /** ⑤ 每个在场 NPC 各自一次 LLM；玩家不在场时受 autonomousWhenPlayerAbsent 控制 */
-async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResult[]> {
+async function decideStep(
+  ctx: StepCtx,
+  utterance: Utterance | undefined,
+  planned: readonly PlannedCall[],
+): Promise<NpcResult[]> {
   const { deps, s, state, nameOf } = ctx;
   const hardCap = !!ctx.playerId && !utterance && !ctx.input.auto && deps.policy.npcHardCap > 0 && s.npcSpeechStreak >= deps.policy.npcHardCap;
   const listening = s.phase === "listening";
   const loc = deps.scene.location(s.id) ?? { locId: state.room.scene.locId };
-  const planned = planCalls(ctx, utterance);
   return Promise.all(planned.map(async ({ npcId, allowSpeak }) => {
     const hits = utterance ? deliver(utterance, { recipients: [npcId], modes: deps.modes, noticeFor: nameOf, nameOf, labelFor: labeler(ctx) }) : [];
     const recalled = await deps.memory.recall({
@@ -935,13 +943,16 @@ export async function runStep(
     ? [...sceneEvents, ...player.deliveries] : [...player.deliveries, ...sceneEvents]));
   playerMemory(ctx, player.utterance);
   ctx.fresh.push(...player.deliveries.flatMap((e) => (e.type === "conversation.utterance" ? [e.delivery] : [])));
+  // 本轮资格只规划一次；prepare 与 decide 必须消费同一份 call/speak 结果，
+  // 避免目标被预算挡住却先写占位、调判定，或两次规划导致计量漂移。
+  const planned = planCalls(ctx, player.utterance);
   // 审核已在 playerStep 内完成；NPC 生成前按实际投递调用一次 prepare。
-  await prepareAutoStory(ctx, player.utterance, player.deliveries);
+  await prepareAutoStory(ctx, player.utterance, player.deliveries, planned);
   const listening = s.phase === "listening";
   // #136：插话后玩家终于开口——必须先切回 speaking，否则 decideStep 把 hardCapReached
   // 置真，NPC 只能 think/silent，末句当轮没人回应（P1-b）
   restorePhase(ctx, player.utterance, listening);
-  const decisions = await decideStep(ctx, player.utterance);
+  const decisions = await decideStep(ctx, player.utterance, planned);
   const stage = await auditStep(ctx, decisions, player.utterance);
   const targetPublished = stage ? await finalizeAutoStory(ctx, stage, player.utterance) : false;
   await settleAutoStory(ctx, player.utterance, targetPublished);

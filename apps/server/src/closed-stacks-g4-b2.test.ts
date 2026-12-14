@@ -32,15 +32,17 @@ function installReply(): void {
   };
 }
 
-function installJudge(): { calls: () => number } {
+function installJudge(): { calls: () => number; states: () => readonly Record<string, unknown>[] } {
   let calls = 0;
+  const states: Record<string, unknown>[] = [];
   f.deps.storyJudge = {
-    decide: async () => {
+    decide: async (state: Record<string, unknown>) => {
       calls += 1;
+      states.push(structuredClone(state));
       return { answers: answers(hit, miss, none, supportHit) };
     },
   };
-  return { calls: () => calls };
+  return { calls: () => calls, states: () => states };
 }
 
 async function chat(content: string, clientTurnId: string) {
@@ -85,6 +87,23 @@ describe("G4-B2 自动判定消费接线（真实 createApp/HTTP/FileStore/Arbit
     const second = await chat("那你进去做什么？", "b2-second");
     expect(second.statusCode, second.body).toBe(200);
     expect(judge.calls()).toBe(2);
+    const judgeState = judge.states()[1] as {
+      latest?: { round?: number; lines?: Array<{ speaker: string; text: string }> } | null;
+      earlier?: unknown;
+      utterance?: string;
+    };
+    expect(Object.keys(judge.states()[1]!).sort()).toEqual(["cut", "earlier", "latest", "speaker", "target", "utterance"]);
+    expect(judgeState.latest?.lines).toEqual([
+      { speaker: "林晓", text: CONTENT },
+      { speaker: "陈默", text: "我下午只是去还书。" },
+    ]);
+    expect(judgeState.earlier).toEqual([]);
+    expect(judgeState.utterance).toBe("那你进去做什么？");
+    const judgeStateJson = JSON.stringify(judgeState);
+    expect(judgeStateJson).not.toContain(AUTO_ATTEMPT_ATTR);
+    expect(judgeStateJson).not.toContain("evt_auto_attempt_");
+    expect(judgeStateJson).not.toContain("story_t3_points");
+    expect(judgeStateJson).not.toContain("story_verify_receipt");
     const prompt = f.llmCalls.at(-1) ?? "";
     expect(prompt).toContain(CONTENT);
     expect(prompt).toContain("我下午只是去还书。");
@@ -104,5 +123,36 @@ describe("G4-B2 自动判定消费接线（真实 createApp/HTTP/FileStore/Arbit
     const changed = await chat("换一句话", "b2-first");
     expect(changed.statusCode).toBe(409);
     expect(judge.calls()).toBe(2);
+  });
+
+  it("吃饭换话题：judge state 只保留最近一回合，earlier 为空且无私密字段", async () => {
+    dataDir = await mkdtemp(join(tmpdir(), "g4-b2-food-"));
+    f = await boot(dataDir, undefined, { g4B2: true });
+    await setupT3(f);
+    installReply();
+    const judge = installJudge();
+    expect((await chat(CONTENT, "b2-food-first")).statusCode).toBe(200);
+    expect((await chat("先去吃饭吧。", "b2-food-meal")).statusCode).toBe(200);
+    expect(judge.calls()).toBe(2);
+    const mealFollow = await chat("那你进去做什么？", "b2-food-follow");
+    expect(mealFollow.statusCode, mealFollow.body).toBe(200);
+    expect(judge.calls()).toBe(3);
+    const state = judge.states()[2] as {
+      latest?: { round?: number; lines?: Array<{ speaker: string; text: string }> } | null;
+      earlier?: unknown;
+      utterance?: string;
+    };
+    expect(state.earlier).toEqual([]);
+    expect(state.latest?.lines).toEqual([
+      { speaker: "林晓", text: "先去吃饭吧。" },
+      { speaker: "陈默", text: "我下午只是去还书。" },
+    ]);
+    expect(JSON.stringify(state.latest)).not.toContain(CONTENT);
+    expect(state.utterance).toBe("那你进去做什么？");
+    const json = JSON.stringify(state);
+    expect(json).not.toContain(AUTO_ATTEMPT_ATTR);
+    expect(json).not.toContain("evt_auto_attempt_");
+    expect(json).not.toContain("story_t3_points");
+    expect(json).not.toContain("story_verify_receipt");
   });
 });

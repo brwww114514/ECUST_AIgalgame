@@ -805,8 +805,10 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
           // G4-B2：历史查重必须在额度预留和 host.seen 之前完成；两个入口共用归一化请求。
           // committed 只允许复用 host 里可证明的原聊天；pending 只允许完成已有落盘重试批。
           let b2Replay: "committed" | "pending" | undefined;
-          if (b2Recorder && body.utterance) {
-            const normalized = normalizeAutoAttemptBody({ utterance: body.utterance });
+          if (b2Recorder && utterance) {
+            // 与 adapter 使用同一份实名化后的 utterance；否则带展示名占位的同一请求
+            // 会在查重指纹与写入指纹之间产生假冲突。
+            const normalized = normalizeAutoAttemptBody({ utterance });
             const request = normalized.ok
               ? normalized.request
               // 不合法的改文/目标仍要先查同 clientTurnId，防止借“新消息不合资格”绕开旧记录。
@@ -857,9 +859,13 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             const r = await openOrReuse(roomId, actorId, access.state);
             sessionId = r.sessionId;
             opened = r.opened;
-            for (const npcId of talkNpcIds) {
-              const frozen = await deps.map.suspendNpcAction(roomId, npcId);
-              if (frozen) suspendedNpcIds.push(npcId);
+            // B2 已提交重放直接命中 host 幂等缓存；不重新冻结/恢复 NPC 动作，保证重放零写入。
+            // pending 重放需要沿用上一轮遗留的 talk 租约，以便恢复成功后统一解冻。
+            if (b2Replay !== "committed") {
+              for (const npcId of talkNpcIds) {
+                const frozen = await deps.map.suspendNpcAction(roomId, npcId);
+                if (frozen) suspendedNpcIds.push(npcId);
+              }
             }
             for await (const ev of host.run(r.sessionId, {
               clientTurnId: body.clientTurnId,
@@ -899,7 +905,12 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             if (charged && turnScope && ledger) ledger.transition(turnScope, "failed");
             caught = e;
           } finally {
-            if (suspendedNpcIds.length > 0) {
+            // 最终 append/落盘失败时 host 已留下待重试批次；此时不能先恢复 talk 租约，
+            // 否则恢复事件会推进 seq，导致同 ID 重试的 pending 批次 E_SEQ_GAP。
+            const keepFrozenForRetry = b2Enabled
+              && out.some((event) => event.type === "conversation.error" && event.retryable === true)
+              && host.hasPendingFlushByRoom(roomId, actorId, body.clientTurnId);
+            if (!keepFrozenForRetry && suspendedNpcIds.length > 0) {
               let restoredAll = true;
               for (const npcId of suspendedNpcIds) {
                 if (!(await deps.map.resumeNpcAction(roomId, npcId))) {

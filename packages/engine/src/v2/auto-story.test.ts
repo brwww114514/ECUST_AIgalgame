@@ -392,4 +392,67 @@ describe("G4-A AutoStoryPort：真实 Host/NpcAgent/审核/Arbiter", () => {
     expect(committed(events)?.type).toBe("conversation.committed");
     expect(events.some((e) => e.type === "conversation.error")).toBe(false);
   });
+
+  it("目标 mayCall 被拒：不 prepare/finalize，不记目标 call/sent", async () => {
+    const port = new TestPort();
+    const { host, session, budget, llm } = await setup({ port });
+    vi.spyOn(budget, "mayCall").mockImplementation((_roomId, npcId) => npcId === MA ? "call-cap" : "ok");
+    const recordCall = vi.spyOn(budget, "recordCall");
+    const recordSent = vi.spyOn(budget, "recordSent");
+    const events = await collect(host.run(session.id, { clientTurnId: "g4a-maycall-denied", utterance: ASK }));
+    expect(port.prepares).toHaveLength(0);
+    expect(port.finalizes).toHaveLength(0);
+    expect(llm.requests.some((r) => r.actorId === MA)).toBe(false);
+    expect(recordCall).not.toHaveBeenCalledWith(ROOM, MA, "scene");
+    expect(recordSent).not.toHaveBeenCalledWith(ROOM, MA, "scene");
+    expect(utterances(events).some((d) => d.speaker === MA)).toBe(false);
+    expect(committed(events)?.type).toBe("conversation.committed");
+  });
+
+  it("目标 canSpeak 被拒：不 prepare/finalize，不记目标 call/sent", async () => {
+    const port = new TestPort();
+    const { host, session, budget, llm } = await setup({ port });
+    vi.spyOn(budget, "canSpeak").mockImplementation((_roomId, npcId) => npcId === MA ? "min-interval" : "ok");
+    const recordCall = vi.spyOn(budget, "recordCall");
+    const recordSent = vi.spyOn(budget, "recordSent");
+    const events = await collect(host.run(session.id, { clientTurnId: "g4a-canspeak-denied", utterance: ASK }));
+    expect(port.prepares).toHaveLength(0);
+    expect(port.finalizes).toHaveLength(0);
+    expect(llm.requests.some((r) => r.actorId === MA)).toBe(false);
+    expect(recordCall).not.toHaveBeenCalledWith(ROOM, MA, "scene");
+    expect(recordSent).not.toHaveBeenCalledWith(ROOM, MA, "scene");
+    expect(utterances(events).some((d) => d.speaker === MA)).toBe(false);
+    expect(committed(events)?.type).toBe("conversation.committed");
+  });
+
+  it("仅旁人被拒不影响目标：目标照常 prepare/finalize 并只记一次", async () => {
+    const port = new TestPort();
+    const { host, session, budget, llm } = await setup({ port });
+    vi.spyOn(budget, "canSpeak").mockImplementation((_roomId, npcId) => npcId === JIN ? "hour-cap" : "ok");
+    const events = await collect(host.run(session.id, { clientTurnId: "g4a-other-denied", utterance: ASK }));
+    expect(port.prepares).toHaveLength(1);
+    expect(port.finalizes).toHaveLength(1);
+    expect(llm.requests.some((r) => r.actorId === JIN)).toBe(false);
+    expect(llm.requests.some((r) => r.actorId === MA)).toBe(true);
+    expect(utterances(events).some((d) => d.speaker === MA && d.to === PLR && d.content === "目标发言")).toBe(true);
+    expect(committed(events)?.type).toBe("conversation.committed");
+  });
+
+  it("正常一轮只规划一次：目标 call/sent 各记一次", async () => {
+    const port = new TestPort();
+    const { host, session, budget } = await setup({ port });
+    const mayCall = vi.spyOn(budget, "mayCall");
+    const recordCall = vi.spyOn(budget, "recordCall");
+    const recordSent = vi.spyOn(budget, "recordSent");
+    const events = await collect(host.run(session.id, { clientTurnId: "g4a-metering", utterance: ASK }));
+    expect(port.prepares).toHaveLength(1);
+    expect(port.finalizes).toHaveLength(1);
+    expect(mayCall.mock.calls.filter(([, npcId]) => npcId === MA)).toHaveLength(1);
+    expect(recordCall).toHaveBeenCalledTimes(2);
+    expect(recordCall).toHaveBeenCalledWith(ROOM, MA, "scene");
+    expect(recordSent).toHaveBeenCalledTimes(1);
+    expect(recordSent).toHaveBeenCalledWith(ROOM, MA, "scene");
+    expect(utterances(events).some((d) => d.speaker === MA)).toBe(true);
+    expect(committed(events)?.type).toBe("conversation.committed");
+  });
 });

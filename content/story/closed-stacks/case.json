@@ -81,7 +81,7 @@
     {
       "id": "ev_donation_gap",
       "name": "1985 年清单缺口",
-      "text": "少的那本《四库全书总目》不是捐来的，是后来补进去的；旧书市场有人见过。",
+      "text": "少的那本《四库全书总目》不是捐来的，是后来补进去的。",
       "from": { "kind": "testimony", "stepId": "t6" },
       "showTo": ["npc_closed_jin", "npc_closed_yan"]
     },

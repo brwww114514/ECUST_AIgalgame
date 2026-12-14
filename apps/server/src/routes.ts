@@ -46,6 +46,7 @@ import {
   proposeAccepted, verifyClosedStacks, verifyClosedStacksPreflight, verifyFeedbackFacts,
   type ClosedVerifyPreflight, type StoryJudge, type VerifyResult,
 } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
+import { decideT6Once } from "../../../content/story/closed-stacks/closed-stacks-t6-reasoning.ts";
 import {
   decideStep, stepJudgeProfile,
 } from "../../../content/story/closed-stacks/closed-stacks-step-judge.ts";
@@ -1274,7 +1275,42 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         const target = pre.preflight.target;
         const profile = stepJudgeProfile(task.id);
         let outcome: VerifyResult;
-        if (profile) {
+        if (task.id === "t6") {
+          // t6 没有目标人物：只做显式推理核对，不走需要 target 的 profile 分支，
+          // 不调用 NPC 生成，也不写 NPC 许可/记忆。
+          if (parsed.data.target) {
+            return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这一步不需要找人对质，请直接核对证据。" });
+          }
+          if (!deps.storyJudge) {
+            return reply.code(503).send({
+              ok: false, code: "E_JEV_UNAVAILABLE", retryable: true,
+              message: "核对服务未配置，暂时无法判定；可以继续聊天。",
+            });
+          }
+          const decided = await decideT6Once(deps.storyJudge, {
+            task, evidence: pre.preflight.evidence, utterance: parsed.data.text,
+          });
+          if (!decided.ok) {
+            const mapped = decided.code === "timeout"
+              ? { status: 504, code: "E_JEV_TIMEOUT", message: "核对服务超时，进度未推进；可以重试或继续聊天。" }
+              : decided.code === "invalid_response"
+                ? { status: 409, code: "E_JEV_FORMAT", message: "核对服务返回了无法校验的结果，进度未推进；可以重试。" }
+                : { status: 503, code: "E_JEV_UNAVAILABLE", message: "核对服务暂时不可用，进度未推进；可以重试或继续聊天。" };
+            return reply.code(mapped.status).send({ ok: false, code: mapped.code, retryable: true, message: mapped.message });
+          }
+          const accepted = decided.transition.result === "complete";
+          const feedback = accepted ? undefined
+            : decided.transition.result === "clarify" ? "incomplete" as const : "rejected" as const;
+          outcome = {
+            ok: true,
+            accepted,
+            ...(accepted ? {} : { feedback }),
+            facts: accepted
+              ? [task.gateReply, task.reveal].filter((fact): fact is string => Boolean(fact))
+              : verifyFeedbackFacts(feedback!),
+            proposals: accepted ? proposeAccepted(player, state, task, undefined, pre.preflight.evidence) : [],
+          };
+        } else if (profile) {
           if (!target || target.id !== profile.targetId || task.doneOnTalk !== profile.targetId) {
             return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "请找当前行动指定的在场人物核对。" });
           }

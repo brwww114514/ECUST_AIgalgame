@@ -1,5 +1,15 @@
 # 更新日志
 
+## 未发布 — 闭架 G5a-2（t4/t5 对话推进与 t6 无 NPC 显式推理）
+
+- 新增 t4（老许/校医院）与 t5（顾青/教学楼）步骤判定 profile，复用严格 `decodeT12Answers`、`verdict`/`complete` 题形与 0.60/0.50 阈值，自动与显式同一题面/上下文/转移；t4 认可询问门锁/钥匙不匹配或法医对伤情/能否自己锁门的判断，区分求证“她能自己锁门吗”与断言“她肯定能自己锁门”，只问死亡时间/泛问法医不算；t5 认可追问配钥匙/登记字迹或部门钥匙使用/登记规则，不要求先说动机，纯动机“你为什么要私配钥匙”不算；题面不泄正式证词原句。
+- t4 任务提示与失败提示改为指向验伤/能否自锁，不预告结论；老许新增未许可引导 `bai_guide_time`，只问死亡时间时不编造、可请其改问伤情或能否自锁，仍保留“不凭口供定案”等旧投影与 G1a 断言。
+- 新增 `content/story/closed-stacks/closed-stacks-t6-reasoning.ts`：t6 走显式无目标推理，认可补录或合理质疑捐赠来源之一，拒绝纯复述/无依据指认/单独“少的那本是谁偷的”；上下文无 target/历史/NPC，不调 NPC、不写 NPC 许可或记忆、不写 testimony/known_evidence；显式 `/story/verify` 新增 t6 分支，需 `storyJudge`，沿用 v1 回执/重放/改文 409，接受只写玩家记忆与 step/证据。t6 reveal 与 `ev_donation_gap` 移除“旧书市场有人见过”提前泄露（t7 不变）。
+- 自动 t4/t5 复用 G5a-1 的 profile 链路：真实公开直问、pending、一次 Jev、EventLog prior/state 复核、complete 才挂正式许可、受限写原子终批（逐字台词+step/证据/证词/双方记忆+v2 自动成功记录）；`g4B2` 单独仍只消费 t3，默认关闭与配置面不变。旧 t1/t2 v1、t3 v2、自动 v2 记录跨步骤可读，显式/自动交错不重复推进/发奖。
+- 新增 `closed-stacks-g5a2.fixture.ts`、`closed-stacks-g5a2.test.ts`、`closed-stacks-g5a2-edge.test.ts`，覆盖真实 t1→t7 新房链路、t3 显式重启旧档→t4 显式→t5 自动→t6 显式、t3 自动记录后 t4 显式、t4/t5 显式缺证/错对象/坏包/超时/语义拒绝/重放、t4 自动输入与输出审核阻断/坏包 pending/最终 append 失败重试零新判定、t6 缺证/错对象/坏包/纯复述/只问谁偷拒绝与只写玩家记忆、无 NPC 许可/记忆、`/story` 提示与道具可达；同步更新 `closed-stacks-step-judge.test.ts`、`closed-stacks.test.ts` 的 profile/题面/上下文断言。
+- 真实网关探针（本地 opt-in，不入库）：同一新房经真实 HTTP、业务 LLM 与 Jev 完成 t1→t7，并在 t4/t5/t6 前插入真实负例（死亡时间/“她肯定能自己锁门”/泛问法医、纯动机、纯复述/“少的那本是谁偷的”）与自然追问；13 项断言全部通过，Jev 12 次/模型 11 次（含 2 次环境自动 NPC 闲聊调用，非剧情调用）、0 错误、无重试；审核环境未配置独立审核器仍为 Noop；脱敏时窗 2026-12-14 23:30:58.603–23:31:26.155 +08:00，结果另存仓库外交付目录。
+- 验证：`closed-stacks*`/`story-t3*`/`story-verify*` 52 文件 358 测试通过；全量双 worker 221 文件 1811 测试通过；`typecheck`、`check:contract`（10 项）、`g0-audit-probe --strict`（findings=0 notes=5）、`build:web`、`git diff --check` 均通过。未改 t3 冻结题面/阈值/历史/v2 回执、契约/13 op/事件/错误码、Web、静态提示词与版本；未 push/PR/部署/amend。
+
 ## 未发布 — 闭架 G5a-1 R1（t1/t2 实时判定响应严校验）
 
 - 修复 t1/t2 实时判定松解码：`decodeT12Answers` 要求 `answers` 恰好 `verdict`/`complete`，`verdict` 为 `accept|reject` + 完整 `accept`/`reject` 有限 `[0,1]` 概率且和差 ≤0.01+eps、choice 为最大项；`complete` 必须为对象且 `noul` 有限 `[0,1]`；`type` 若存在须匹配、`confidence` 若存在须合法且不替代概率；缺项/多题/裸值/坏类型/越界/非法 type 一律 `invalid_response`，平局不推进，不再默补概率 1。

@@ -173,6 +173,24 @@ it.each([0, 1, 2, 3])("《闭架》经真实 HTTP/FileStore 完成十五步并�
           expect(JSON.stringify(call.questions)).not.toContain("我确实配过");
           expect(JSON.stringify(call.questions)).not.toContain("不想留下记录");
         }
+      } else if (task.id === "t6") {
+        // G5a-2：t6 无目标显式推理；上下文没有 target/NPC/历史，证据仍只来自已持有。
+        expect(Object.keys(call.context).sort()).toEqual([
+          "clue", "detail", "evidence", "location", "playerStatement", "speaker", "step", "task", "utterance",
+        ]);
+        expect(call.context.playerStatement).toBe(text);
+        expect(call.context.utterance).toBe(text);
+        expect(call.context.speaker).toBe("林晓");
+        expect(call.context.target).toBeUndefined();
+        expect(call.context.history).toBeUndefined();
+        expect(Object.keys(call.questions).sort()).toEqual(["complete", "verdict"]);
+        const evidence = call.context.evidence as Array<{ id: string }>;
+        for (const entry of evidence) expect(heldBefore.has(entry.id), `${task.id} 提前泄露 ${entry.id}`).toBe(true);
+        for (const yielded of task.yield) expect(evidence.map((entry) => entry.id)).not.toContain(yielded);
+        expect(JSON.stringify(call.context)).not.toContain("旧书市场");
+        expect(JSON.stringify(call.context)).not.toContain("老赵");
+        expect(JSON.stringify(call.questions)).not.toContain("旧书市场");
+        expect(JSON.stringify(call.questions)).not.toContain("老赵");
       } else {
         expect(call.context.playerStatement).toBe(text);
         expect(JSON.stringify(call.context.background)).toContain(task.clue);

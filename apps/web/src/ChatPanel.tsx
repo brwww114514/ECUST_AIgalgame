@@ -312,6 +312,9 @@ export default function ChatPanel({
   // 换地点/切房后把旧对话对象清掉；只回收未显式选择的 addressed，显式方式保留。
   useEffect(() => {
     setTalking(null);
+    setPendingTalk((current) => (
+      current && pos?.locId && pos.locId !== current.locId ? null : current
+    ));
     const next = modeAfterSceneChange(modeRef.current, modeExplicitRef.current, v2ModesRef.current ?? []);
     if (next !== null) setMode(next);
   }, [pos?.locId]);
@@ -345,9 +348,9 @@ export default function ChatPanel({
   // 「前往 TA 所在地」：travel 成功会推进 pos.locId，等它到位再选中目标 NPC
   useEffect(() => {
     if (!pendingTalk || pos?.locId !== pendingTalk.locId) return;
-    setTalking({ id: pendingTalk.id, name: pendingTalk.name });
-    // issue #110：选中对话目标即视为"已交互"，否则缺伴随动作时按钮禁用却无提示
-    setV2Touched(true);
+    // 玩家主动点人并选择前往后，到达应和当前场景点选一致：未显式选方式时进入 addressed，
+    // 显式私语/私信/广播保留；只选中对象，不自动发送任何聊天。
+    selectPresentNpc({ id: pendingTalk.id, name: pendingTalk.name });
     setPendingTalk(null);
     setBlocked(null);
   }, [pos?.locId, pendingTalk]);
@@ -451,7 +454,10 @@ export default function ChatPanel({
   const goToBlocked = async () => {
     if (!blocked || blocked.kind !== "elsewhere" || travelling || busy) return;
     const target = blocked;
+    const roomAtStart = roomRef.current;
+    const actorAtStart = actorRef.current;
     setTravelling(true);
+    setPendingTalk(null);
     setBlocked({ ...target, error: undefined });
     const res = await onEnterScene(target.locId);
     setTravelling(false);
@@ -459,6 +465,8 @@ export default function ChatPanel({
       setBlocked({ ...target, error: res.message ?? "无法到达" });
       return;
     }
+    // 失败/取消或换房后不迟到选人：异步到达只在同一房间/角色下才排队。
+    if (roomRef.current !== roomAtStart || actorRef.current !== actorAtStart) return;
     setPendingTalk({ id: target.id, name: target.name, locId: target.locId });
   };
 

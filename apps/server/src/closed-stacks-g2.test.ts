@@ -43,7 +43,7 @@ const outcomeOf = (events: ReturnType<typeof sseEvents>, npcId: string) => {
 const accept = () => ({
   decide: async (_context: Record<string, unknown>, questions: Record<string, unknown>) => {
     if (isT3CandidateQuestions(questions)) return { answers: t3CompleteAnswers() };
-    return { answers: { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1, grounded: 1 } };
+    return { answers: { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 1 } } };
   },
 });
 async function inspect(f: Fx, step: string, propId: string): Promise<void> {

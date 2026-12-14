@@ -12,7 +12,7 @@ import { closedTasks } from "../../../content/story/closed-stacks/closed-stacks-
 import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
 import {
   answers, boot, closeAndRemove, events, get, hit, inspect, move, none, post, snapshot,
-  supportHit, type Fx,
+  supportHit, verify, type Fx,
 } from "./closed-stacks-g3.2b-c1-fixture.ts";
 import { sessionSnapshotPath } from "../../../packages/engine/src/v2/conversation-snapshot.ts";
 import { AUTO_ATTEMPT_ATTR, decodeAutoAttemptRecord } from "./story-t3-auto-attempt.ts";
@@ -29,9 +29,15 @@ const T1_TESTIMONY = closedTasks[0]!.testimony!.text;
 const T2_TESTIMONY = closedTasks[1]!.testimony!.text;
 const T3_TESTIMONY = closedTasks[2]!.testimony!.text;
 
-const T12_ACCEPT = { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1 };
-const T12_REJECT = { verdict: { choice: "reject", probabilities: { accept: 0 } }, complete: 0 };
-const T12_INCOMPLETE = { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 0 };
+const T12_ACCEPT = { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 1 } };
+const T12_REJECT = { verdict: { type: "choice", choice: "reject", probabilities: { accept: 0, reject: 1 } }, complete: { type: "noul", noul: 0 } };
+const T12_INCOMPLETE = { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 0 } };
+const BAD_T12_PACKS: Array<[string, unknown]> = [
+  ["概率非数字", { verdict: { choice: "accept", probabilities: { accept: "bad", reject: 1 } }, complete: { noul: 1 } }],
+  ["概率与 complete 越界", { verdict: { choice: "accept", probabilities: { accept: 1.5, reject: 1 } }, complete: { noul: 2 } }],
+  ["缺 reject 概率", { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: { noul: 1 } }],
+  ["裸字符串/裸数字", { verdict: "accept", complete: 1 }],
+];
 
 let dataDir = "";
 let f: Fx | undefined;
@@ -661,3 +667,79 @@ describe("G5a-1 t1 失败、重放、重启、并发与审核边界", () => {
   }, 90_000);
 });
 
+describe("G5a-1 R1 t1/t2 自动坏包", () => {
+  it("自动 t1/t2 坏包：技术错误不授权不写剧情、pending 保留、同 ID 不重复判定、新 ID 继续", async () => {
+    for (const [label, pack] of BAD_T12_PACKS) {
+      dataDir = await mkdtemp(join(tmpdir(), "g5a1-badpack-t1-"));
+      f = await boot(dataDir, undefined, { g4C2b: true });
+      installModel({ [LIN]: { kind: "speak", content: T1_TESTIMONY } });
+      await setupT1Path();
+      const badJudge = installJudge(() => pack as Record<string, unknown>);
+      const id = "g5-bad-t1";
+      const bad = await chat(T1_TEXT, id);
+      expect(bad.statusCode, bad.body).toBe(200);
+      expect(bad.body, label).toContain("conversation.committed");
+      expect(badJudge.calls(), label).toBe(1);
+      let state = await snapshot(f);
+      expect(state.entities[f.actorId]!.attrs.story_step, label).toBe("t1");
+      expect(String(state.entities[LIN]!.attrs.story_testimony ?? ""), label).toBe("");
+      expect(String(state.entities[f.actorId]!.attrs.story_evidence ?? ""), label).not.toContain("ev_lin_keys");
+      const all = await events(f);
+      const batch = all.filter((event) => event.causedBy === `evt_conv_${id}`);
+      // 技术错误不是语义拒绝/成功：final 批次里不留 v1 消费/成功记录，也不写 progress。
+      expect(lastAttrEvents(batch), label).toHaveLength(0);
+      expect(progressEvents(batch), label).toHaveLength(0);
+      const pending = all.filter((event) => event.type === "attr.changed"
+        && (event.payload as { key?: string }).key === AUTO_ATTEMPT_ATTR)
+        .map((event) => decodeAutoAttemptRecord((event.payload as { to: string }).to))
+        .filter((decoded) => decoded.ok && decoded.record.v === 1 && decoded.record.st === "p");
+      expect(pending.length, label).toBeGreaterThan(0);
+      const again = await chat(T1_TEXT, id);
+      expect(again.statusCode, label).toBe(409);
+      expect(badJudge.calls(), label).toBe(1);
+      expect((await events(f)).length, label).toBe(all.length);
+      const nextJudge = installJudge();
+      const fresh = await chat(T1_TEXT, "g5-bad-t1-new");
+      expect(fresh.statusCode, fresh.body).toBe(200);
+      expect(nextJudge.calls(), label).toBe(1);
+      expect((await snapshot(f)).entities[f.actorId]!.attrs.story_step, label).toBe("t2");
+      await closeAndRemove(f, dataDir);
+      f = undefined;
+    }
+    for (const [label, pack] of BAD_T12_PACKS.slice(0, 2)) {
+      dataDir = await mkdtemp(join(tmpdir(), "g5a1-badpack-t2-"));
+      f = await boot(dataDir, undefined, { g4C2b: true });
+      installModel({ [LIN]: { kind: "speak", content: T2_TESTIMONY } });
+      await setupT1Path();
+      installJudge();
+      const setup = await verify(f, { step: "t1", target: LIN, text: "今晚谁值班？", clientTurnId: "g5-bad-t2-setup" });
+      expect(setup.json().accepted, label).toBe(true);
+      await setupT2Path();
+      const badJudge = installJudge(() => pack as Record<string, unknown>);
+      const id = "g5-bad-t2";
+      const bad = await chat(T2_TEXT, id);
+      expect(bad.statusCode, bad.body).toBe(200);
+      expect(badJudge.calls(), label).toBe(1);
+      const state = await snapshot(f);
+      expect(state.entities[f.actorId]!.attrs.story_step, label).toBe("t2");
+      expect(String(state.entities[LIN]!.attrs.story_testimony ?? ""), label).toBe("ts_lin_keys");
+      expect(String(state.entities[f.actorId]!.attrs.story_evidence ?? ""), label).not.toContain("ev_second_key");
+      expect(String(state.entities[f.actorId]!.attrs.story_evidence ?? ""), label).not.toContain("ev_card_record");
+      const all = await events(f);
+      const batch = all.filter((event) => event.causedBy === `evt_conv_${id}`);
+      expect(lastAttrEvents(batch), label).toHaveLength(0);
+      expect(progressEvents(batch), label).toHaveLength(0);
+      const again = await chat(T2_TEXT, id);
+      expect(again.statusCode, label).toBe(409);
+      expect(badJudge.calls(), label).toBe(1);
+      expect((await events(f)).length, label).toBe(all.length);
+      const nextJudge = installJudge();
+      const fresh = await chat(T2_TEXT, "g5-bad-t2-new");
+      expect(fresh.statusCode, fresh.body).toBe(200);
+      expect(nextJudge.calls(), label).toBe(1);
+      expect((await snapshot(f)).entities[f.actorId]!.attrs.story_step, label).toBe("t3");
+      await closeAndRemove(f, dataDir);
+      f = undefined;
+    }
+  }, 120_000);
+});

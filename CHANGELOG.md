@@ -1,5 +1,12 @@
 # 更新日志
 
+## 未发布 — 闭架 G5a-1 R1（t1/t2 实时判定响应严校验）
+
+- 修复 t1/t2 实时判定松解码：`decodeT12Answers` 要求 `answers` 恰好 `verdict`/`complete`，`verdict` 为 `accept|reject` + 完整 `accept`/`reject` 有限 `[0,1]` 概率且和差 ≤0.01+eps、choice 为最大项；`complete` 必须为对象且 `noul` 有限 `[0,1]`；`type` 若存在须匹配、`confidence` 若存在须合法且不替代概率；缺项/多题/裸值/坏类型/越界/非法 type 一律 `invalid_response`，平局不推进，不再默补概率 1。
+- 自动与显式双入口坏包：显式返回 409 `E_JEV_FORMAT retryable=true`、零事件/零回执/零剧情写入，同 ID 合法后继续；自动保留 pending、不落语义拒绝/成功消费记录与 progress，同 ID 409 零重复判定、新 ID 继续。显式/自动均将技术错误与语义拒绝分离。
+- t1/t2 相关模型替身统一更新为真实网关形状（含 `scripts/g0-audit-probe.ts` 的 t1/t2 假响应），保留原业务断言；旧 v1/v2 回执兼容、t3 冻结题面/阈值、其余旧步与 legacy 解码器未改；同步修复 `closed-stacks-g5a1.test.ts` 末尾多余空行。
+- 测试：纯解码边界覆盖 reviewer 两例异常包及缺项/多题/裸值/坏类型/和差/最大项/平局/confidence/type；自动/显式 HTTP 覆盖 t1、t2 坏包不授权不写剧情及 pending/同 ID 语义；全量闭架、全量、typecheck、check:contract、G0 strict、diff --check 通过；同新房真实网关自动 t1→t2→t3 到 t4 成功（3 次 Jev、4 次 NPC 模型调用，审核 Noop，无重试；时窗随交付报告脱敏记录）。未改 t3/旧步阈值/契约/Web/引擎/审核/网关，未 push/PR/部署/amend。
+
 ## 未发布 — 闭架 G5a-1（t1/t2 林静共享步骤判定与自动推进）
 
 - 新增 `content/story/closed-stacks/closed-stacks-step-judge.ts`：t1/t2 复用既有显式核对 verdict/complete 题形与 0.60/0.50 阈值，t1 判定“死者身份或今晚值班安排（‘你值班吗’不算、不预知姓名）”，t2 判定“备用钥匙保管归属或案发时段使用领用（保管/领用分清、不预知刷卡人）”，t3 复用冻结 candidate 题面/阈值/转移不变；题面不泄周文英/古籍部/17:25 等答案。

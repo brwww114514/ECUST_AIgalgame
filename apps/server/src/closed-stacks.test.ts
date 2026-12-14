@@ -55,15 +55,13 @@ function fakeJudge(getMode: () => JudgeMode, onCall?: (context: Record<string, u
       if (mode === "format") return { answers: {} };
       if (mode === "reject") {
         return { answers: {
-          verdict: { choice: "reject", probabilities: { accept: 0 } },
-          complete: 1,
-          grounded: 1,
+          verdict: { type: "choice", choice: "reject", probabilities: { accept: 0, reject: 1 } },
+          complete: { type: "noul", noul: 1 },
         } };
       }
       return { answers: {
-        verdict: { choice: "accept", probabilities: { accept: 0.99 } },
-        complete: 1,
-        grounded: 1,
+        verdict: { type: "choice", choice: "accept", probabilities: { accept: 0.99, reject: 0.01 } },
+        complete: { type: "noul", noul: 1 },
       } };
     },
   };
@@ -327,7 +325,8 @@ it("零行动点仍能移动、查看、核对和发起 v2 对话（试玩能力
   const { app, deps } = await setup(dataDir);
   try {
     deps.storyJudge = { decide: async () => ({ answers: {
-      verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1, grounded: 1,
+      verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } },
+      complete: { type: "noul", noul: 1 },
     } }) };
     const { roomId, actorId } = await deps.createRoom("solo", "u_zero", closedStacks.scenarioId);
     const seq = await (deps.store as typeof deps.store & { load(roomId: string): Promise<number> }).load(roomId);

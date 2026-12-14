@@ -28,9 +28,15 @@ const T3_TEXT = "你借我的卡进侧门做什么？";
 const T1_TESTIMONY = closedTasks[0]!.testimony!.text;
 const T2_TESTIMONY = closedTasks[1]!.testimony!.text;
 const T3_TESTIMONY = closedTasks[2]!.testimony!.text;
-const T12_ACCEPT = { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1 };
-const T12_REJECT = { verdict: { choice: "reject", probabilities: { accept: 0 } }, complete: 0 };
-const T12_INCOMPLETE = { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 0 };
+const T12_ACCEPT = { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 1 } };
+const T12_REJECT = { verdict: { type: "choice", choice: "reject", probabilities: { accept: 0, reject: 1 } }, complete: { type: "noul", noul: 0 } };
+const T12_INCOMPLETE = { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 0 } };
+const BAD_T12_PACKS: Array<[string, unknown]> = [
+  ["概率非数字", { verdict: { choice: "accept", probabilities: { accept: "bad", reject: 1 } }, complete: { noul: 1 } }],
+  ["概率与 complete 越界", { verdict: { choice: "accept", probabilities: { accept: 1.5, reject: 1 } }, complete: { noul: 2 } }],
+  ["缺 reject 概率", { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: { noul: 1 } }],
+  ["裸字符串/裸数字", { verdict: "accept", complete: 1 }],
+];
 
 let dataDir = "";
 let f: Fx | undefined;
@@ -306,4 +312,56 @@ describe("G5a-1 t1/t2 显式核对", () => {
     expect(progressEvents(await events(f))).toHaveLength(0);
     expect(receiptsOf(await events(f))).toHaveLength(1);
   }, 60_000);
+});
+
+describe("G5a-1 R1 t1/t2 显式坏包", () => {
+  it("显式 t1/t2 坏包：409 E_JEV_FORMAT、非语义拒绝、零写入，同 ID 可继续至成功", async () => {
+    dataDir = await mkdtemp(join(tmpdir(), "g5a1-explicit-badpack-"));
+    f = await boot(dataDir);
+    installModel("收到。");
+    await setupT1Path();
+    for (const [label, pack] of BAD_T12_PACKS) {
+      const badJudge = installJudge(() => pack as Record<string, unknown>);
+      const before = (await events(f)).length;
+      const res = await verify(f, { step: "t1", target: LIN, text: T1_TEXT, clientTurnId: "exp-bad-t1" });
+      expect(res.statusCode, label).toBe(409);
+      expect(res.json().code, label).toBe("E_JEV_FORMAT");
+      expect(res.json().retryable, label).toBe(true);
+      expect(badJudge.calls(), label).toBe(1);
+      expect((await events(f)).length, label).toBe(before);
+      expect(receiptsOf(await events(f)), label).toHaveLength(0);
+      const state = await snapshot(f);
+      expect(state.entities[f.actorId]!.attrs.story_step, label).toBe("t1");
+      expect(String(state.entities[LIN]!.attrs.story_testimony ?? ""), label).toBe("");
+      expect(String(state.entities[f.actorId]!.attrs.story_evidence ?? ""), label).not.toContain("ev_lin_keys");
+    }
+    const goodJudge = installJudge();
+    const ok = await verify(f, { step: "t1", target: LIN, text: T1_TEXT, clientTurnId: "exp-bad-t1" });
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json().accepted, ok.body).toBe(true);
+    expect(goodJudge.calls()).toBe(1);
+    expect((await snapshot(f)).entities[f.actorId]!.attrs.story_step).toBe("t2");
+    await inspect(f, "t2", "lib_keyboard");
+    for (const [label, pack] of BAD_T12_PACKS) {
+      const badJudge = installJudge(() => pack as Record<string, unknown>);
+      const before = (await events(f)).length;
+      const res = await verify(f, { step: "t2", target: LIN, text: T2_OK, clientTurnId: "exp-bad-t2" });
+      expect(res.statusCode, label).toBe(409);
+      expect(res.json().code, label).toBe("E_JEV_FORMAT");
+      expect(res.json().retryable, label).toBe(true);
+      expect(badJudge.calls(), label).toBe(1);
+      expect((await events(f)).length, label).toBe(before);
+      expect(receiptsOf(await events(f)), label).toHaveLength(1);
+      const state = await snapshot(f);
+      expect(state.entities[f.actorId]!.attrs.story_step, label).toBe("t2");
+      expect(String(state.entities[f.actorId]!.attrs.story_evidence ?? ""), label).not.toContain("ev_second_key");
+      expect(String(state.entities[LIN]!.attrs.story_testimony ?? ""), label).toBe("ts_lin_keys");
+    }
+    const goodT2 = installJudge();
+    const ok2 = await verify(f, { step: "t2", target: LIN, text: T2_OK, clientTurnId: "exp-bad-t2" });
+    expect(ok2.statusCode, ok2.body).toBe(200);
+    expect(ok2.json().accepted, ok2.body).toBe(true);
+    expect(goodT2.calls()).toBe(1);
+    expect((await snapshot(f)).entities[f.actorId]!.attrs.story_step).toBe("t3");
+  }, 90_000);
 });

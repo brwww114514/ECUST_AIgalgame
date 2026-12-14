@@ -85,7 +85,7 @@ async function boot(dataDir: string, reused?: { roomId: string; actorId: string 
     close: async () => { spy.mockRestore(); await app.close(); },
   };
   deps.storyJudge = {
-    decide: async () => ({ answers: { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1 } }),
+    decide: async () => ({ answers: { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 1 } } }),
   };
   return fx;
 }

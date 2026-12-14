@@ -57,7 +57,7 @@ it("陈默的实际模型输入只含同寝关系与已解锁证词，不含 sec
     // 推进到陈默正式交付证词后再截一次真实输入。
     deps.storyJudge = { decide: async (_context: Record<string, unknown>, questions: Record<string, unknown>) => {
       if (isT3CandidateQuestions(questions)) return { answers: t3CompleteAnswers() };
-      return { answers: { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1, grounded: 1 } };
+      return { answers: { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 1 } } };
     } };
     const inspect = (step: string, propId: string) =>
       app.inject({ method: "POST", url: `${path}/story/inspect`, headers, payload: { step, propId } });

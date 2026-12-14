@@ -147,11 +147,7 @@ function acceptJudge() {
   return {
     decide: async (_context: Record<string, unknown>, questions: Record<string, unknown>) => {
       if (isT3CandidateQuestions(questions)) return { answers: t3CompleteAnswers() };
-      return { answers: {
-        verdict: { choice: "accept", probabilities: { accept: 1 } },
-        complete: 1,
-        grounded: 1,
-      } };
+      return { answers: { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 1 } } };
     },
   };
 }
@@ -180,7 +176,7 @@ describe("G0 基线①：工作证 → 林静对话 → 核对 → 兼容入口 
       f.deps.storyJudge = {
         decide: async () => {
           judgeCalls += 1;
-          return { answers: { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1, grounded: 1 } };
+          return { answers: { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 1 } } };
         },
       };
 

@@ -81,7 +81,7 @@ export async function boot(
     close: async () => { spy.mockRestore(); await app.close(); },
   };
   deps.storyJudge = {
-    decide: async () => ({ answers: { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1 } }),
+    decide: async () => ({ answers: { verdict: { choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { noul: 1 } } }),
   };
   return fx;
 }

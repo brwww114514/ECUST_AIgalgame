@@ -7,10 +7,52 @@ import {
 } from "../../../content/story/closed-stacks/closed-stacks-step-judge.ts";
 import { answers, hit, none, supportHit } from "./closed-stacks-g3.2b-c1-fixture.ts";
 
-const T12_ACCEPT = { verdict: { choice: "accept", probabilities: { accept: 0.99 } }, complete: 1 };
-const T12_REJECT = { verdict: { choice: "reject", probabilities: { accept: 0.01 } }, complete: 0 };
-const T12_INCOMPLETE = { verdict: { choice: "accept", probabilities: { accept: 0.99 } }, complete: 0 };
-const T12_UNDECIDED = { verdict: { choice: "accept", probabilities: { accept: 0.55 } }, complete: 1 };
+const T12_ACCEPT = {
+  verdict: { type: "choice", choice: "accept", probabilities: { accept: 0.99, reject: 0.01 }, confidence: 0.9 },
+  complete: { type: "noul", noul: 0.99 },
+};
+const T12_ACCEPT_NO_META = { verdict: { choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { noul: 1 } };
+const T12_REJECT = {
+  verdict: { type: "choice", choice: "reject", probabilities: { accept: 0.01, reject: 0.99 } },
+  complete: { type: "noul", noul: 0 },
+};
+const T12_INCOMPLETE = {
+  verdict: { type: "choice", choice: "accept", probabilities: { accept: 0.99, reject: 0.01 } },
+  complete: { type: "noul", noul: 0 },
+};
+const T12_UNDECIDED = {
+  verdict: { type: "choice", choice: "accept", probabilities: { accept: 0.55, reject: 0.45 } },
+  complete: { type: "noul", noul: 1 },
+};
+const T12_TIE = {
+  verdict: { type: "choice", choice: "accept", probabilities: { accept: 0.5, reject: 0.5 } },
+  complete: { type: "noul", noul: 1 },
+};
+const BAD_T12_PACKS: Array<[string, unknown]> = [
+  ["审查复现 1：概率非数字", { verdict: { choice: "accept", probabilities: { accept: "bad", reject: 1 } }, complete: { noul: 1 } }],
+  ["审查复现 2：概率越界/complete 越界", { verdict: { choice: "accept", probabilities: { accept: 1.5, reject: 1 } }, complete: { noul: 2 } }],
+  ["缺 reject 概率", { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: { noul: 1 } }],
+  ["多余概率键", { verdict: { choice: "accept", probabilities: { accept: 1, reject: 0, maybe: 0 } }, complete: { noul: 1 } }],
+  ["概率和不足", { verdict: { choice: "accept", probabilities: { accept: 0.4, reject: 0.5 } }, complete: { noul: 1 } }],
+  ["选择不是最大项", { verdict: { choice: "accept", probabilities: { accept: 0.3, reject: 0.7 } }, complete: { noul: 1 } }],
+  ["非法 choice", { verdict: { choice: "maybe", probabilities: { accept: 1, reject: 0 } }, complete: { noul: 1 } }],
+  ["裸字符串 verdict", { verdict: "accept", complete: { noul: 1 } }],
+  ["verdict 缺失", { complete: { noul: 1 } }],
+  ["裸数字 complete", { verdict: { choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: 1 }],
+  ["裸字符串 complete", { verdict: { choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: "1" }],
+  ["complete 缺 noul", { verdict: { choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: {} }],
+  ["noul 非数字", { verdict: { choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { noul: "1" } }],
+  ["noul 越界", { verdict: { choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { noul: 1.01 } }],
+  ["noul NaN", { verdict: { choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { noul: Number.NaN } }],
+  ["verdict type 不匹配", { verdict: { type: "noul", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { noul: 1 } }],
+  ["complete type 不匹配", { verdict: { choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "choice", noul: 1 } }],
+  ["confidence 越界", { verdict: { choice: "accept", probabilities: { accept: 1, reject: 0 }, confidence: 1.2 }, complete: { noul: 1 } }],
+  ["confidence 非数字", { verdict: { choice: "accept", probabilities: { accept: 1, reject: 0 }, confidence: "0.9" }, complete: { noul: 1 } }],
+  ["complete confidence 非法", { verdict: { choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { noul: 1, confidence: -0.1 } }],
+  ["多题（grounded）", { ...T12_ACCEPT, grounded: 1 }],
+  ["多题（A）", { ...T12_ACCEPT, A: { choice: "hit", probabilities: { hit: 1, miss: 0 } } }],
+  ["空对象", {}],
+];
 
 const BASE_INPUT: StepJudgeInput = {
   speakerLabel: "林晓",
@@ -66,27 +108,48 @@ describe("G5a-1 步骤判定 profile", () => {
     expect(t2q).not.toContain("17:25");
   });
 
-  it("t1/t2 解码：accept+complete 才 complete；reject 保持原位；incomplete 只澄清；坏包与低置信度不推进", async () => {
+  it("t1/t2 解码：accept+complete 才 complete；reject 保持原位；incomplete 只澄清；平局与低概率不推进", async () => {
     const t1 = stepJudgeProfile("t1")!;
     for (const [value, expected] of [
       [T12_ACCEPT, { result: "complete", points: "", added: ["A"], hitThisRound: "A" }],
+      [T12_ACCEPT_NO_META, { result: "complete", points: "", added: ["A"], hitThisRound: "A" }],
       [T12_REJECT, { result: "unchanged", points: "", added: [], hitThisRound: "" }],
       [T12_INCOMPLETE, { result: "clarify", points: "", added: [], hitThisRound: "" }],
       [T12_UNDECIDED, { result: "unchanged", points: "", added: [], hitThisRound: "" }],
-      [{ verdict: "accept", complete: 1 }, { result: "complete", points: "", added: ["A"], hitThisRound: "A" }],
+      [T12_TIE, { result: "unchanged", points: "", added: [], hitThisRound: "" }],
     ] as const) {
       const calls = { count: 0 };
       const decided = await decideStep(t1, judgeReturning(value, calls), BASE_INPUT, "");
       expect(decided).toEqual({ ok: true, transition: expected });
       expect(calls.count).toBe(1);
     }
-    const calls = { count: 0 };
-    expect(await decideStep(t1, judgeReturning({}, calls), BASE_INPUT, "")).toEqual({
-      ok: false, code: "invalid_response",
-    });
-    expect(calls.count).toBe(1);
-    expect(await decideStep(t1, judgeReturning({ verdict: { choice: "accept" }, complete: "1" }, calls), BASE_INPUT, ""))
-      .toEqual({ ok: false, code: "invalid_response" });
+  });
+
+  it("t1/t2 解码：真实网关形状的容差、confidence 不替代概率、坏包一律 invalid_response", async () => {
+    const t1 = stepJudgeProfile("t1")!;
+    const nearSum = { verdict: { choice: "accept", probabilities: { accept: 0.6, reject: 0.409 } }, complete: { noul: 1 } };
+    const badSum = { verdict: { choice: "accept", probabilities: { accept: 0.6, reject: 0.411 } }, complete: { noul: 1 } };
+    const lowConfidence = { verdict: { choice: "accept", probabilities: { accept: 0.9, reject: 0.1 }, confidence: 0.01 }, complete: { noul: 1 } };
+    const highConfidenceLowProb = { verdict: { choice: "accept", probabilities: { accept: 0.59, reject: 0.41 }, confidence: 1 }, complete: { noul: 1 } };
+    for (const [value, expected] of [
+      [nearSum, { result: "complete", points: "", added: ["A"], hitThisRound: "A" }],
+      [lowConfidence, { result: "complete", points: "", added: ["A"], hitThisRound: "A" }],
+      [highConfidenceLowProb, { result: "unchanged", points: "", added: [], hitThisRound: "" }],
+      [badSum, { ok: false, code: "invalid_response" }],
+    ] as const) {
+      const calls = { count: 0 };
+      const decided = await decideStep(t1, judgeReturning(value, calls), BASE_INPUT, "");
+      if ("ok" in expected) expect(decided).toEqual(expected);
+      else expect(decided).toEqual({ ok: true, transition: expected });
+      expect(calls.count).toBe(1);
+    }
+    for (const [label, value] of BAD_T12_PACKS) {
+      const calls = { count: 0 };
+      expect(await decideStep(t1, judgeReturning(value, calls), BASE_INPUT, ""), label).toEqual({
+        ok: false, code: "invalid_response",
+      });
+      expect(calls.count, label).toBe(1);
+    }
   });
 
   it("t1/t2 上下文只投影公开输入；t3 复用候选题面", async () => {

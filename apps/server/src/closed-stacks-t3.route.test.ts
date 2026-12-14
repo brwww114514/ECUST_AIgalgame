@@ -47,7 +47,7 @@ async function verify(f: Fx, step: string, clientTurnId: string): Promise<void> 
 
 async function advance(f: Fx, from: number, to: number): Promise<void> {
   f.deps.storyJudge = {
-    decide: async () => ({ answers: { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1 } }),
+    decide: async () => ({ answers: { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 1 } } }),
   };
   for (const task of closedTasks.slice(from, to)) {
     for (const prop of closedProps.filter((entry) => entry.taskIds.includes(task.id))) {
@@ -186,7 +186,7 @@ it("真实路由到 t3：食堂现场与可见记录能构造纯函数请求，�
 
     // 另起真实新房：t1 未检查所需道具就核对 → 缺证据前置 409，零调用。
     let preCalls = 0;
-    f.deps.storyJudge = { decide: async () => { preCalls += 1; return { answers: { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1 } }; } };
+    f.deps.storyJudge = { decide: async () => { preCalls += 1; return { answers: { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 1 } } }; } };
     const second = await f.app.inject({
       method: "POST", url: "/api/v1/rooms", headers,
       payload: { mode: "solo", scenarioId: "closed-stacks" },

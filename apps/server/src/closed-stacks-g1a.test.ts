@@ -174,9 +174,7 @@ const NATURAL: Record<string, string> = {
 function accept() {
   return { decide: async (_context: Record<string, unknown>, questions: Record<string, unknown>) => {
     if (isT3CandidateQuestions(questions)) return { answers: t3CompleteAnswers() };
-    return { answers: {
-      verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1, grounded: 1,
-    } };
+    return { answers: { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 1 } } };
   } };
 }
 
@@ -588,9 +586,7 @@ it("G1a 记忆：拒绝只写回执且剧情零变动，写入失败不写，接
   try {
     await move(f, "loc_library");
     await inspect(f, "t1", "lib_stretcher");
-    f.deps.storyJudge = { decide: async () => ({ answers: {
-      verdict: { choice: "reject", probabilities: { accept: 0 } }, complete: 0,
-    } }) };
+    f.deps.storyJudge = { decide: async () => ({ answers: { verdict: { type: "choice", choice: "reject", probabilities: { accept: 0, reject: 1 } }, complete: { type: "noul", noul: 0 } } }) };
     const beforeReject = await f.deps.store.events(f.roomId, 0);
     const beforeRejectIds = new Set(beforeReject.map((entry) => entry.id));
     const reject = await verify(f, {

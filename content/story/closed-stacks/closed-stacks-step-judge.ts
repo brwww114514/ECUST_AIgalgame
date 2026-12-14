@@ -127,41 +127,74 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** 与既有显式核对一致的宽松解码：verdict + complete，附带字段不算坏包。 */
-function decodeLegacyAnswers(
-  raw: unknown,
-): { ok: true; verdict: { choice: "accept" | "reject"; acceptProbability: number }; complete: number } | { ok: false } {
-  if (!isRecord(raw)) return { ok: false };
-  const rawVerdict = raw.verdict;
-  let verdict: { choice: "accept" | "reject"; acceptProbability: number } | undefined;
-  if (typeof rawVerdict === "string") {
-    if (rawVerdict === "accept" || rawVerdict === "reject") {
-      verdict = { choice: rawVerdict, acceptProbability: rawVerdict === "accept" ? 1 : 0 };
-    }
-  } else if (isRecord(rawVerdict)) {
-    const rawChoice = rawVerdict.choice;
-    if (rawChoice === "accept" || rawChoice === "reject") {
-      const probabilities = isRecord(rawVerdict.probabilities) ? rawVerdict.probabilities : undefined;
-      const accept = typeof probabilities?.accept === "number" && Number.isFinite(probabilities.accept)
-        ? probabilities.accept : undefined;
-      const confidence = typeof rawVerdict.confidence === "number" && Number.isFinite(rawVerdict.confidence)
-        ? rawVerdict.confidence : undefined;
-      verdict = { choice: rawChoice, acceptProbability: accept ?? confidence ?? (rawChoice === "accept" ? 1 : 0) };
-    }
-  }
-  if (!verdict) return { ok: false };
-  const rawComplete = raw.complete;
-  let complete: number | null = null;
-  if (typeof rawComplete === "number" && Number.isFinite(rawComplete)) complete = rawComplete;
-  else if (isRecord(rawComplete) && typeof rawComplete.noul === "number" && Number.isFinite(rawComplete.noul)) {
-    complete = rawComplete.noul;
-  }
-  if (complete === null) return { ok: false };
-  return { ok: true, verdict, complete };
+const PROBABILITY_SUM_TOLERANCE = 0.01 + 1e-6;
+
+function validProbability(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
-function t12Transition(decoded: { verdict: { choice: "accept" | "reject"; acceptProbability: number }; complete: number }): StepTransition {
-  if (decoded.verdict.choice !== "accept" || decoded.verdict.acceptProbability < VERDICT_MIN) {
+function validConfidence(record: Record<string, unknown>): boolean {
+  if (record.confidence === undefined) return true;
+  return validProbability(record.confidence);
+}
+
+/**
+ * t1/t2 实时响应按真实 Jev 网关形状严校验：answers 恰好 verdict/complete 两题；
+ * verdict 为 choice:accept|reject + 完整 accept/reject 概率分布（有限 [0,1]、
+ * 和差 ≤0.01+eps、choice 必须是最大项），complete 为 noul 概率；
+ * type 若提供必须匹配，confidence 若提供必须合法且不替代概率。
+ * 任何缺项/多题/裸值/坏类型一律 invalid_response，不默认补 1。
+ */
+export function decodeT12Answers(
+  raw: unknown,
+): {
+  ok: true;
+  verdict: { choice: "accept" | "reject"; acceptProbability: number; rejectProbability: number };
+  complete: number;
+} | { ok: false } {
+  if (!isRecord(raw)) return { ok: false };
+  const keys = Object.keys(raw).sort();
+  if (keys.length !== 2 || keys[0] !== "complete" || keys[1] !== "verdict") return { ok: false };
+  const rawVerdict = raw.verdict;
+  if (!isRecord(rawVerdict)) return { ok: false };
+  if (rawVerdict.type !== undefined && rawVerdict.type !== "choice") return { ok: false };
+  const choice = rawVerdict.choice;
+  if (choice !== "accept" && choice !== "reject") return { ok: false };
+  if (!isRecord(rawVerdict.probabilities)) return { ok: false };
+  const probabilities = rawVerdict.probabilities;
+  const probabilityKeys = Object.keys(probabilities).sort();
+  if (probabilityKeys.length !== 2 || probabilityKeys[0] !== "accept" || probabilityKeys[1] !== "reject") {
+    return { ok: false };
+  }
+  const accept = probabilities.accept;
+  const reject = probabilities.reject;
+  if (!validProbability(accept) || !validProbability(reject)) return { ok: false };
+  if (Math.abs(accept + reject - 1) > PROBABILITY_SUM_TOLERANCE) return { ok: false };
+  const max = Math.max(accept, reject);
+  if ((choice === "accept" ? accept : reject) !== max) return { ok: false };
+  if (!validConfidence(rawVerdict)) return { ok: false };
+
+  const rawComplete = raw.complete;
+  if (!isRecord(rawComplete)) return { ok: false };
+  if (rawComplete.type !== undefined && rawComplete.type !== "noul") return { ok: false };
+  const complete = rawComplete.noul;
+  if (!validProbability(complete)) return { ok: false };
+  if (!validConfidence(rawComplete)) return { ok: false };
+  return {
+    ok: true,
+    verdict: { choice, acceptProbability: accept, rejectProbability: reject },
+    complete,
+  };
+}
+
+function t12Transition(decoded: {
+  verdict: { choice: "accept" | "reject"; acceptProbability: number; rejectProbability: number };
+  complete: number;
+}): StepTransition {
+  // 平局（accept === reject）绝不推进；choice 必须严格是最大项。
+  if (decoded.verdict.choice !== "accept"
+    || decoded.verdict.acceptProbability <= decoded.verdict.rejectProbability
+    || decoded.verdict.acceptProbability < VERDICT_MIN) {
     return { result: "unchanged", points: "", added: [], hitThisRound: "" };
   }
   if (decoded.complete < COMPLETE_MIN) {
@@ -246,7 +279,7 @@ function profileFor(stepId: "t1" | "t2" | "t3"): StepJudgeProfile {
           code: kind === "timeout" ? "timeout" : kind === "schema" ? "invalid_response" : "unavailable",
         };
       }
-      const decoded = decodeLegacyAnswers(response.answers);
+      const decoded = decodeT12Answers(response.answers);
       if (!decoded.ok) return { ok: false, code: "invalid_response" };
       return { ok: true, transition: t12Transition(decoded) };
     },

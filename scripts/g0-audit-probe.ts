@@ -124,15 +124,14 @@ async function move(app: FastifyInstance, path: string, actorId: string, locId: 
 
 function acceptJudge() {
   return { decide: async () => ({ answers: {
-    verdict: { choice: "accept", probabilities: { accept: 1 } },
-    complete: 1,
-    grounded: 1,
+    verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } },
+    complete: { type: "noul", noul: 1 },
   } }) };
 }
 function rejectJudge() {
   return { decide: async () => ({ answers: {
-    verdict: { choice: "reject", probabilities: { accept: 0 } },
-    complete: 0,
+    verdict: { type: "choice", choice: "reject", probabilities: { accept: 0, reject: 1 } },
+    complete: { type: "noul", noul: 0 },
   } }) };
 }
 

@@ -93,12 +93,12 @@ export function setJudge(f: Fx, mode: JudgeMode): void {
     decide: async () => {
       f.calls += 1;
       if (mode === "reject") {
-        return { answers: { verdict: { choice: "reject", probabilities: { accept: 0 } }, complete: 0 } };
+        return { answers: { verdict: { type: "choice", choice: "reject", probabilities: { accept: 0, reject: 1 } }, complete: { type: "noul", noul: 0 } } };
       }
       if (mode === "incomplete") {
-        return { answers: { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 0 } };
+        return { answers: { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 0 } } };
       }
-      return { answers: { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1 } };
+      return { answers: { verdict: { type: "choice", choice: "accept", probabilities: { accept: 1, reject: 0 } }, complete: { type: "noul", noul: 1 } } };
     },
   };
 }

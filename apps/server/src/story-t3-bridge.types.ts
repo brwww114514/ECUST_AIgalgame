@@ -2,6 +2,8 @@
 import type { Envelope } from "../../../packages/shared/src/contract/types.ts";
 import type { V4HistoryLine } from "../../../content/story/closed-stacks/closed-stacks-t3-v4.ts";
 
+export const T3_BRIDGE_MAX_LINE_CHARS = 400;
+
 export interface T3BridgeDelivery {
   to: string;
   speaker: string;

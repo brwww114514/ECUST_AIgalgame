@@ -9,11 +9,15 @@ import type { Envelope } from "../../../packages/shared/src/contract/types.ts";
 import { buildCandidateRequest, type CandidateRequest } from "../../../content/story/closed-stacks/closed-stacks-t3-candidate.ts";
 import type { V4HistoryLine } from "../../../content/story/closed-stacks/closed-stacks-t3-v4.ts";
 import { decodeVerifyReceipt, VERIFY_RECEIPT_ATTR } from "./story-verify-receipt.ts";
+import { validateCommitInterval } from "./story-t3-bridge.interval.ts";
+import { classifyPlayer, uniqueRecipients, type PlayerTurn } from "./story-t3-bridge.classify.ts";
 import { decodeVerifyReceiptV2 } from "./story-verify-receipt-v2.ts";
 import type {
   T3BridgeBarrier, T3BridgeBarrierCode, T3BridgeDelivery, T3BridgeInput, T3BridgeRound,
   T3BridgeSession, T3BridgeResult,
 } from "./story-t3-bridge.types.ts";
+import { T3_BRIDGE_MAX_LINE_CHARS } from "./story-t3-bridge.types.ts";
+export { T3_BRIDGE_MAX_LINE_CHARS } from "./story-t3-bridge.types.ts";
 
 export type {
   T3BridgeBarrier, T3BridgeBarrierCode, T3BridgeDelivery, T3BridgeInput, T3BridgeRound,
@@ -22,7 +26,6 @@ export type {
 
 export const T3_BRIDGE_SPEAKER_LABEL = "林晓";
 export const T3_BRIDGE_TARGET_LABEL = "陈默";
-export const T3_BRIDGE_MAX_LINE_CHARS = 400;
 
 interface MemoryIndexEntry {
   seq: number;
@@ -110,17 +113,14 @@ function contentDeliveries(round: T3BridgeRound): T3BridgeDelivery[] {
     delivery.channels.includes("content") && typeof delivery.content === "string" && delivery.content.trim().length > 0);
 }
 
-function sameUtterance(list: readonly T3BridgeDelivery[]): T3BridgeDelivery | undefined {
-  if (list.length === 0) return undefined;
-  const first = list[0]!;
-  if (!list.every((delivery) => delivery.speaker === first.speaker &&
-    delivery.utteranceId === first.utteranceId && delivery.content === first.content)) return undefined;
-  return first;
-}
-
 interface Premise { t3StartSeq: number; round: T3BridgeRound }
-interface RoundContext { memories: ReturnType<typeof memoryIndex>; latestMemorySeq: number; contents: T3BridgeDelivery[] }
-interface PlayerTurn { self: T3BridgeDelivery; memoryId: string; targetLines: T3BridgeDelivery[] }
+interface RoundContext {
+  round: T3BridgeRound;
+  memories: ReturnType<typeof memoryIndex>;
+  latestMemorySeq: number;
+  contents: T3BridgeDelivery[];
+}
+interface TargetReply { visible: T3BridgeDelivery; memoryId: string; seq: number; cause: string }
 
 function resolvePremise(input: T3BridgeInput): Premise | T3BridgeResult {
   if (input.storyStep !== "t3") return empty("not_t3");
@@ -180,48 +180,53 @@ function loadRoundContext(input: T3BridgeInput, premise: Premise): RoundContext 
   if (!latestId || !ids.has(latestId)) {
     return empty("stale", latestMemorySeq, "newest dialogue is outside latest recent round");
   }
-  return { memories, latestMemorySeq, contents };
+  return { round: premise.round, memories, latestMemorySeq, contents };
 }
 
-function classifyPlayer(input: T3BridgeInput, context: RoundContext): PlayerTurn | T3BridgeResult {
-  const playerLines = context.contents.filter((delivery) => delivery.speaker === input.playerId);
-  const targetLines = context.contents.filter((delivery) => delivery.speaker === input.targetId);
-  if (playerLines.length === 0) return empty("no_content");
-  if (!sameUtterance(playerLines)) return empty("invalid_round");
-  const self = playerLines.find((delivery) => delivery.to === input.playerId);
-  if (!self) return empty("invalid_round", undefined, "player copy missing");
-  if (self.mode === "broadcast") return empty("broadcast");
-  if (self.mode === "whisper" || self.mode === "dm" || self.mode === "signal") return empty("private");
-  if (self.mode !== "addressed" || self.target !== input.targetId) return empty("other_target");
-  const toTarget = playerLines.find((delivery) => delivery.to === input.targetId);
-  if (!toTarget) return empty("invalid_round", undefined, "target copy missing");
-  if (toTarget.mode !== "addressed" || toTarget.target !== input.targetId) {
-    return empty(toTarget.mode === "broadcast" ? "broadcast" : "other_target");
+function classifyTarget(input: T3BridgeInput, context: RoundContext, player: PlayerTurn): TargetReply | null | T3BridgeResult {
+  const all = player.targetLines;
+  if (all.length === 0) return null;
+  if (!uniqueRecipients(input, all)) return empty("invalid_round", undefined, "duplicate/unknown target recipient");
+  const content = all.filter((delivery) => delivery.channels.includes("content") && delivery.content !== undefined);
+  if (content.length === 0) return null;
+  const utteranceId = all[0]!.utteranceId;
+  const mode = all[0]!.mode;
+  for (const delivery of all) {
+    if (!delivery.utteranceId || delivery.utteranceId !== utteranceId || delivery.mode !== mode) {
+      return empty("invalid_round", undefined, "target copies disagree");
+    }
+    if (delivery.channels.includes("content") !== (delivery.content !== undefined)) {
+      return empty("invalid_round", undefined, "target content/channel mismatch");
+    }
+    if (mode === "whisper" || mode === "dm" || mode === "signal") return empty("private");
+    if (mode === "broadcast") {
+      // deliver 对 broadcast 的 targets 是逐接收者的 shown：目标本人看自己，旁听者看首位。
+      // 因此 target 可以逐人不同，但必须是当前会话参与者；不能把私聊冒充成公开。
+      if (delivery.target !== undefined && !input.session?.participants.includes(delivery.target)) {
+        return empty("invalid_round", undefined, "broadcast target outside participants");
+      }
+    } else if (mode === "addressed") {
+      if (delivery.target !== input.playerId) return empty("other_target");
+    } else {
+      return empty("other_target");
+    }
   }
-  if (self.content !== toTarget.content) return empty("invalid_round");
-  if (!self.memoryId || toTarget.memoryId !== self.memoryId) return empty("missing_memory");
-  return { self, memoryId: self.memoryId, targetLines };
-}
-
-function classifyTarget(input: T3BridgeInput, context: RoundContext, player: PlayerTurn): T3BridgeDelivery | null | T3BridgeResult {
-  const targetLines = player.targetLines;
-  if (targetLines.length === 0) return null;
-  const utterance = sameUtterance(targetLines);
-  if (!utterance) return empty("invalid_round");
-  const visible = targetLines.find((delivery) => delivery.to === input.playerId);
+  const text = content[0]!.content!;
+  if (!text.trim()) return empty("no_content");
+  if (text.length > T3_BRIDGE_MAX_LINE_CHARS) return empty("too_long");
+  if (content.some((delivery) => delivery.content !== text)) return empty("invalid_round");
+  const memoryId = content[0]!.memoryId;
+  if (!memoryId || content.some((delivery) => delivery.memoryId !== memoryId)) return empty("missing_memory");
+  if (all.some((delivery) => delivery.memoryId !== undefined && delivery.memoryId !== memoryId)) {
+    return empty("invalid_round", undefined, "target copies disagree on memory");
+  }
+  const visible = content.find((delivery) => delivery.to === input.playerId);
   if (!visible) return empty("invalid_round", undefined, "target response not delivered to player");
-  if (utterance.mode !== "broadcast" &&
-    (utterance.mode !== "addressed" || utterance.target !== input.playerId)) {
-    return empty(utterance.mode === "whisper" || utterance.mode === "dm" || utterance.mode === "signal"
-      ? "private" : "other_target");
-  }
-  const playerMemory = context.memories.byId.get(player.memoryId);
-  const responseMemory = utterance.memoryId ? context.memories.byId.get(utterance.memoryId) : undefined;
-  if (!playerMemory || !responseMemory || responseMemory.seq <= playerMemory.seq ||
-    responseMemory.cause !== playerMemory.cause) {
+  const memory = context.memories.byId.get(memoryId);
+  if (!memory || memory.ownerId !== input.targetId || memory.seq <= player.seq || memory.cause !== player.cause) {
     return empty("invalid_round", undefined, "response not in same committed round");
   }
-  return visible;
+  return { visible, memoryId, seq: memory.seq, cause: memory.cause };
 }
 
 export function readT3BridgeHistory(input: T3BridgeInput): T3BridgeResult {
@@ -233,6 +238,8 @@ export function readT3BridgeHistory(input: T3BridgeInput): T3BridgeResult {
   if ("history" in player) return player;
   const target = classifyTarget(input, context, player);
   if (target && "history" in target) return target;
+  const interval = validateCommitInterval(input, player, target);
+  if (interval) return { history: [], source: "none", barrier: interval };
 
   const lines: V4HistoryLine[] = [{
     round: 1,
@@ -245,7 +252,7 @@ export function readT3BridgeHistory(input: T3BridgeInput): T3BridgeResult {
     lines.push({
       round: 1,
       speaker: "npc",
-      text: target.content!,
+      text: target.visible.content!,
       targetId: input.targetId,
       locationId: input.locationId,
     });

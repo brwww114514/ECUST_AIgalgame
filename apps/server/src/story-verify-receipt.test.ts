@@ -185,10 +185,11 @@ describe("inspectVerifyReceipt", () => {
     }, 2);
     expect(inspectVerifyReceipt([first, second], undefined, base).kind).toBe("conflict");
 
-    const after = envelope(verifyCauseId(base.roomId, 0), "attr.changed", {
+    const { events } = acceptedBatch();
+    // 追加到同一批次，避免重新生成带时间戳的 cause 跨毫秒后变成另一批。
+    const after = envelope(events[0]!.causedBy!, "attr.changed", {
       entityId: base.playerId, key: "story_step", from: "t1", to: "t2", clamped: false,
     }, 5);
-    const { events } = acceptedBatch();
     expect(inspectVerifyReceipt([...events, after], undefined, base).kind).toBe("conflict");
   });
 

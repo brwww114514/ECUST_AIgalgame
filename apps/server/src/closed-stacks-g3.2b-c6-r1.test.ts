@@ -6,12 +6,13 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { boot, setupT3, post, verify, closeAndRemove, type Fx } from "./closed-stacks-g3.2b-c1-fixture.ts";
+import { boot, setupT3, post, verify, closeAndRemove, answers, hit, miss, none, supportHit, type Fx } from "./closed-stacks-g3.2b-c1-fixture.ts";
 import { T3_TARGET_ID } from "./story-verify-receipt-v2.ts";
 import { readT3BridgeSource } from "./story-t3-bridge-source.ts";
 import { readT3BridgeHistory } from "./story-t3-bridge.ts";
 import { t3UnchangedAnswers } from "./closed-stacks-t3-test-answers.ts";
 import { OpenRouterDecisionsClient } from "./jev-client.ts";
+import { recentOf } from "../../../packages/engine/src/v2/conversation.step.ts";
 
 const JIN = "npc_closed_jin";
 const JIN_TEXT = "我只看见他往侧门那边走，别的没瞧见。";
@@ -30,12 +31,13 @@ function installMulti(f: Fx): void {
   };
 }
 
-async function chat(f: Fx, id: string, content = "是你刷了我的卡吗？"): Promise<void> {
+async function chat(f: Fx, id: string, content = "是你刷了我的卡吗？") {
   const res = await post(f, `${f.path}/conversation`, {
     actorId: f.actorId, clientTurnId: id,
     utterance: { id: `utt_${id}`, mode: "addressed", target: T3_TARGET_ID, content },
   });
   expect(res.statusCode, res.body).toBe(200);
+  return res;
 }
 
 async function bridgeOf(f: Fx) {
@@ -54,7 +56,13 @@ describe("G3.2b-C6-R1 同轮第三人公开插话", () => {
     try {
       await setupT3(f);
       installMulti(f);
-      await chat(f, "c6r1-third");
+      const turn = await chat(f, "c6r1-third");
+      const delivered = turn.body.split("\n\n").some((block) => block.includes(JIN_TEXT) && block.includes(JIN));
+      expect(delivered, turn.body).toBe(true);
+      const eventList = await f.deps.store.events(f.roomId, 0);
+      expect(eventList.some((e) => e.type === "memory.written" && (e.payload as { ownerId?: string }).ownerId === JIN)).toBe(true);
+      const session = f.deps.conversation?.host.getByRoom(f.roomId);
+      expect(recentOf(session!).at(-1)?.deliveries.some((d) => d.speaker === JIN)).toBe(true);
       const { result } = await bridgeOf(f);
       expect(result.barrier).toBeNull();
       expect(result.history.map((line) => line.speaker)).toEqual(["player", "npc"]);
@@ -113,6 +121,23 @@ describe("G3.2b-C6-R1 同轮第三人公开插话", () => {
     } finally { await f.app.close().catch(() => {}); await rm(dir, { recursive: true, force: true }); }
   }, 60_000);
 
+  it("第三人只自收/私聊 action/广播空正文均不能通过预过滤", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "galgame-c6-r1-prefilter-"));
+    const f = await boot(dir);
+    try {
+      await setupT3(f); installMulti(f); await chat(f, "c6r1-prefilter");
+      const { source } = await bridgeOf(f);
+      const input = source.input;
+      const round = input.session!.recent.at(-1)!;
+      const make = (deliveries: typeof round.deliveries) => readT3BridgeHistory({ ...input, utterance: "那你进去干嘛了？", session: { ...input.session!, recent: [...input.session!.recent.slice(0, -1), { ...round, deliveries }] } });
+      const jin = round.deliveries.find((d) => d.speaker === JIN)!;
+      const selfOnly = [{ ...jin, to: JIN }];
+      expect(make(selfOnly).history).toEqual([]);
+      expect(make([{ ...jin, to: JIN }, { ...jin, to: input.playerId, mode: "whisper", channels: ["action"], content: undefined }]).history).toEqual([]);
+      expect(make([{ ...jin, to: JIN }, { ...jin, to: input.playerId, content: "   " }]).history).toEqual([]);
+    } finally { await closeAndRemove(f, dir); }
+  }, 60_000);
+
   it("真实 OpenRouterDecisionsClient 的序列化 body 精确两行，且不夹带第三人正文", async () => {
     const dir = await mkdtemp(join(tmpdir(), "galgame-c6-r1-wire-"));
     const f = await boot(dir);
@@ -122,21 +147,29 @@ describe("G3.2b-C6-R1 同轮第三人公开插话", () => {
       installMulti(f);
       await chat(f, "c6r1-wire");
       const bodies: Array<Record<string, unknown>> = [];
+      const queue = [answers(hit, miss, none, supportHit), answers(miss, hit, none, supportHit)];
       const client = new OpenRouterDecisionsClient({
         keyFile: join(key, "key"), timeoutMs: 1000,
         fetchImpl: async (_url, init) => {
           bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-          return new Response(JSON.stringify({ model: "virtual", answers: t3UnchangedAnswers(), usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+          return new Response(JSON.stringify({ model: "virtual", answers: queue.shift() ?? t3UnchangedAnswers(), usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
         },
       });
-      await writeFile(join(key, "key"), "virtual-key\\n");
+      await writeFile(join(key, "key"), "virtual-key\n");
       f.deps.storyJudge = client;
-      const res = await verify(f, { step: "t3", target: T3_TARGET_ID, text: "那你进去干嘛了？", clientTurnId: "c6r1-wire-verify" });
-      expect(res.statusCode, res.body).toBe(200);
-      expect(bodies).toHaveLength(1);
-      const state = bodies[0]!.state as { latest?: { lines?: Array<{ text?: string }> } };
-      expect(state.latest?.lines?.map((line) => line.text)).toEqual(["是你刷了我的卡吗？", "我下午只是去还书。"]);
-      expect(JSON.stringify(state)).not.toContain(JIN_TEXT);
+      const first = await verify(f, { step: "t3", target: T3_TARGET_ID, text: "是你刷了我的卡吗？", clientTurnId: "c6r1-wire-partial" });
+      expect(first.statusCode, first.body).toBe(200);
+      expect(first.json().result).toBe("partial");
+      const second = await verify(f, { step: "t3", target: T3_TARGET_ID, text: "那你进去干嘛了？", clientTurnId: "c6r1-wire-complete" });
+      expect(second.statusCode, second.body).toBe(200);
+      expect(second.json().result).toBe("complete");
+      expect(bodies).toHaveLength(2);
+      for (const body of bodies) {
+        const state = body.state as { latest?: { lines?: Array<{ text?: string }> }; earlier?: unknown[] };
+        expect(state.latest?.lines?.map((line) => line.text)).toEqual(["是你刷了我的卡吗？", "我下午只是去还书。"]);
+        expect(state.earlier).toEqual([]);
+        expect(JSON.stringify(state)).not.toContain(JIN_TEXT);
+      }
     } finally { await closeAndRemove(f, dir); await rm(key, { recursive: true, force: true }); }
   }, 60_000);
 });

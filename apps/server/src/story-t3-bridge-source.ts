@@ -64,6 +64,10 @@ export function readT3BridgeSourceFrom(
         storyStep,
         scene: { locId: state.room.scene.locId, presentIds: state.room.scene.presentIds },
         session: sessionInput,
+        validNpcIds: state.room.scene.presentIds.filter((id) => {
+          const entity = state.entities[id];
+          return entity?.kind === "npc" && entity.status === "active";
+        }),
         events,
       },
     };

@@ -40,6 +40,8 @@ export interface T3BridgeInput {
   scene: { locId: string; presentIds: readonly string[] };
   session: T3BridgeSession | undefined;
   events: readonly Envelope[];
+  /** 只读适配器从同一 state 派生的 active NPC 集合；不进入 Jev。 */
+  validNpcIds?: readonly string[];
   utterance: string;
 }
 

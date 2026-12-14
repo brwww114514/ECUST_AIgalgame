@@ -57,6 +57,9 @@ export function validateInterjections(
       if (!delivery.memoryId) return empty("missing_memory");
       if (memoryId === undefined) memoryId = delivery.memoryId;
       else if (memoryId !== delivery.memoryId) return empty("invalid_round", undefined, "interjection memory conflict");
+      if (!hasContent || delivery.content === undefined) {
+        return empty("invalid_round", undefined, "interjection content missing");
+      }
       if (hasContent !== (delivery.content !== undefined)) {
         return empty("invalid_round", undefined, "interjection content/channel mismatch");
       }

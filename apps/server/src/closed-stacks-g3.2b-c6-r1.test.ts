@@ -203,7 +203,11 @@ describe("G3.2b-C6-R1 同轮第三人公开插话", () => {
         expect(make(order).barrier?.code).toBe("missing_memory");
       }
       const actionBogus = { ...oneJin, channels: ["action"], content: undefined, memoryId: "bogus" };
-      for (const order of [[...withoutJin, playerCopy, actionBogus], [...withoutJin, actionBogus, playerCopy]]) {
+      const actionSame = { ...oneJin, channels: ["action"], content: undefined };
+      for (const order of [
+        [...withoutJin, playerCopy, actionBogus], [...withoutJin, actionBogus, playerCopy],
+        [...withoutJin, playerCopy, actionSame], [...withoutJin, actionSame, playerCopy],
+      ]) {
         expect(make(order).history).toEqual([]);
         expect(make(order).barrier?.code).toBe("invalid_round");
       }

@@ -17,6 +17,9 @@ import {
 
 const workspaces: Workspace[] = [];
 const servers: MockServer[] = [];
+// 正常本地 HTTP 用例留足并发余量；专门的超时用例继续用短超时严格验证超时分支。
+const NORMAL_TIMEOUT_MS = "3000";
+const TIMEOUT_PROBE_TEST_MS = "80";
 
 function workspace(): Workspace {
   const created = makeWorkspace();
@@ -34,10 +37,10 @@ function liveDotEnv(server: MockServer, overrides: Record<string, string> = {}):
     GALGAME_LLM_BASE_URL: `${server.url}/v1`,
     GALGAME_LLM_API_KEY: "sk-llm-secret-marker",
     GALGAME_LLM_MODEL: "model-secret-marker",
-    GALGAME_LLM_TIMEOUT_MS: "300",
+    GALGAME_LLM_TIMEOUT_MS: NORMAL_TIMEOUT_MS,
     GALGAME_JEV_ENDPOINT: `${server.url}/openrouter/alpha/decisions`,
     OPENROUTER_API_KEY: "sk-jev-secret-marker",
-    GALGAME_JEV_TIMEOUT_MS: "300",
+    GALGAME_JEV_TIMEOUT_MS: NORMAL_TIMEOUT_MS,
     ...overrides,
   };
   return Object.entries(values).map(([key, value]) => (value === "" ? `${key}=` : `${key}=${value}`));
@@ -133,10 +136,10 @@ describe("check:playtest --live 真实探针", () => {
         GALGAME_LLM_BASE_URL: `${server.url}/v1`,
         GALGAME_LLM_API_KEY: "sk-env-live-marker",
         GALGAME_LLM_MODEL: "env-live-model-marker",
-        GALGAME_LLM_TIMEOUT_MS: "300",
+        GALGAME_LLM_TIMEOUT_MS: NORMAL_TIMEOUT_MS,
         GALGAME_JEV_ENDPOINT: `${server.url}/openrouter/alpha/decisions`,
         OPENROUTER_API_KEY: "sk-env-live-jev-marker",
-        GALGAME_JEV_TIMEOUT_MS: "300",
+        GALGAME_JEV_TIMEOUT_MS: NORMAL_TIMEOUT_MS,
       }),
       ["--live"],
     );
@@ -220,7 +223,10 @@ describe("check:playtest --live 真实探针", () => {
     // 服务端故意不响应，让客户端自己触发超时（避免挂起/定时器残留）。
     const server = await startMockServer(() => undefined);
     servers.push(server);
-    writeDotEnv(w, liveDotEnv(server, { GALGAME_LLM_TIMEOUT_MS: "80", GALGAME_JEV_TIMEOUT_MS: "80" }));
+    writeDotEnv(w, liveDotEnv(server, {
+      GALGAME_LLM_TIMEOUT_MS: TIMEOUT_PROBE_TEST_MS,
+      GALGAME_JEV_TIMEOUT_MS: TIMEOUT_PROBE_TEST_MS,
+    }));
     const result = await runPlaytestCli(w, baseEnv(w), ["--live"]);
     expect(result.status).toBe(2);
     expect(server.requests).toHaveLength(2);
@@ -235,10 +241,10 @@ describe("check:playtest --live 真实探针", () => {
     writeDotEnv(w, [
       "GALGAME_LLM_BASE_URL=http://127.0.0.1:1/v1",
       "GALGAME_LLM_API_KEY=sk-unreachable-llm-marker",
-      "GALGAME_LLM_TIMEOUT_MS=300",
+      `GALGAME_LLM_TIMEOUT_MS=${NORMAL_TIMEOUT_MS}`,
       "GALGAME_JEV_ENDPOINT=http://127.0.0.1:1/openrouter/alpha/decisions",
       "OPENROUTER_API_KEY=sk-unreachable-jev-marker",
-      "GALGAME_JEV_TIMEOUT_MS=300",
+      `GALGAME_JEV_TIMEOUT_MS=${NORMAL_TIMEOUT_MS}`,
     ]);
     const result = await runPlaytestCli(w, baseEnv(w), ["--live"]);
     expect(result.status).toBe(2);

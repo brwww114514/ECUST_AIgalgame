@@ -1256,3 +1256,25 @@ dl { margin:0; } .row { display:flex; justify-content:space-between; font-size:1
   z-index: 3;
   white-space: nowrap;
 }
+
+/* C5：显式核对结果就地展示，不新增浮层；五态颜色只做轻提示。 */
+.investigation-verify-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 12px 8px;
+  padding: 6px 10px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.35;
+  flex: 0 0 auto;
+}
+.investigation-verify-result.unconfirmed,
+.investigation-verify-result.failed {
+  border-style: dashed;
+}
+.investigation-verify-result.submitting {
+  opacity: 0.72;
+}

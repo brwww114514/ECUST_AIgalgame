@@ -68,6 +68,8 @@ export interface ChatPanelProps {
   onInsideChange: (locId: string | null) => void;
   /** 点左上角小地图：展开全屏地图选点 */
   roomId: string;
+  /** 当前认证角色；换身份时调查核对快照必须整体作废 */
+  actorId: string;
   /** 状态版本号：与 GalleryPanel 一致，解锁 NPC 后据此重拉地图气泡 */
   version?: number;
   onOpenMap: () => void;
@@ -120,6 +122,7 @@ export default function ChatPanel({
   suggestions,
   onPick,
   roomId,
+  actorId,
   version = 0,
   onOpenMap,
   heroId,
@@ -190,9 +193,23 @@ export default function ChatPanel({
   // 进房后用户尚未选择说话类型/输入内容时，不提前弹校验提示（避免一进房就报"请填写说话内容或动作"）
   const [v2Touched, setV2Touched] = useState(false);
   const isInvestigation = heroId === CLOSED_STACKS_SCENARIO;
-  const investigation = useInvestigation(roomId, isInvestigation);
+  const investigation = useInvestigation(roomId, actorId, isInvestigation);
   const dockBusy = busy || investigation.pending;
   const logRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef(input);
+  inputRef.current = input;
+  const talkingRef = useRef(talking);
+  talkingRef.current = talking;
+
+  useEffect(() => {
+    // 换房/换身份/换调查步骤/结束调查时，不把上一段的核对模式或结果带过来。
+    setVerifyMode(false);
+    setEndingChoice(null);
+  }, [roomId, actorId, investigation.view?.step, isInvestigation]);
+
+  useEffect(() => {
+    if (!investigation.view?.current) setVerifyMode(false);
+  }, [investigation.view?.current]);
   // 是否"跟着最新一条走"：玩家往上翻历史时不打扰，回到底部附近后自动恢复跟随
   const stickRef = useRef(true);
   /**
@@ -764,8 +781,33 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
         {investigation.view?.verify && (
           <div className="investigation-verify" role="status">
             {investigation.view.verify.ready
-              ? "证据已经齐了：点“核对证据”，把你掌握的事实完整说出来。"
+              ? investigation.view.step === "t3"
+                ? "可以分次核对；普通聊天不会判定。最近的公开对话会作为追问上下文；点“核对证据”提交这次要核对的内容。"
+                : "证据已经齐了：点“核对证据”，把这次要核对的事实说清楚。"
               : `还缺：${investigation.view.verify.missing.map((entry) => entry.name).join("、") || "当前场景/在场条件"}`}
+          </div>
+        )}
+        {investigation.lastVerify && investigation.lastVerify.step === investigation.view?.step && (
+          <div className={`investigation-verify-result ${investigation.lastVerify.phase}`} role="status" aria-live="polite">
+            <span>{investigation.lastVerify.message}</span>
+            {investigation.lastVerify.phase === "unconfirmed" && investigation.lastVerify.retryable && (
+              <button
+                type="button"
+                className="btn retry"
+                disabled={dockBusy}
+                onClick={() => {
+                  const submittedText = inputRef.current;
+                  const submittedTalking = talkingRef.current?.id ?? null;
+                  void investigation.retryVerify().then((res) => {
+                    if (res.ok && res.clearDraft && res.request && inputRef.current === submittedText && (talkingRef.current?.id ?? null) === submittedTalking) {
+                      onInput("");
+                    }
+                  });
+                }}
+              >
+                重试上次核对
+              </button>
+            )}
           </div>
         )}
         {investigation.view?.evidence && investigation.view.evidence.length > 0 && (
@@ -917,8 +959,13 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             if (verifyActive) {
               if (submitDisabled) return;
               const target = talking?.id ?? investigation.view?.current?.target;
-              void investigation.verify(input, target).then((ok) => {
-                if (ok) onInput("");
+              const submittedText = input;
+              const submittedTalking = talking?.id ?? null;
+              void investigation.verify(input, target).then((res) => {
+                // 只清“这次提交的原稿”；等待期间改过字或换了对话对象，绝不误清后来的内容。
+                if (res.ok && res.clearDraft && res.request && inputRef.current === submittedText && (talkingRef.current?.id ?? null) === submittedTalking) {
+                  onInput("");
+                }
               });
               return;
             }
@@ -957,7 +1004,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
               ))}
             </select>
           )}
-          {v2Active && currentMode?.contentless ? (
+          {v2Active && currentMode?.contentless && !verifyActive ? (
             <div className="v2-contentless-note" role="note">
               此方式只填动作，不说话
             </div>
@@ -970,11 +1017,17 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
               }}
               placeholder={
                 verifyActive
-                  ? "把要核对的事实说全：时间、地点、证据、对方的说法…"
+                  ? investigation.view?.step === "t3"
+                    ? "输入这次要核对的话；可以分几次核对，普通聊天不会判定。"
+                    : "输入这次要核对的话；把时间、地点、证据或对方的说法说清楚。"
                   : isInvestigation
-                  ? talking
-                    ? `对${talkingName}说话，或点“核对证据”提交结论…`
-                    : "输入你要调查或告诉对方的事实；核对结论请点“核对证据”…"
+                  ? investigation.view?.step === "t3"
+                    ? talking
+                      ? `对${talkingName}说话；普通聊天不判定，核对请点“核对证据”…`
+                      : "输入你要调查或告诉对方的话；普通聊天不判定，核对请点“核对证据”…"
+                    : talking
+                      ? `对${talkingName}说话，或点“核对证据”提交结论…`
+                      : "输入你要调查或告诉对方的事实；核对结论请点“核对证据”…"
                   : v2Active
                   ? talking
                     ? `对${talkingName}说…（自然语言）`
@@ -992,7 +1045,10 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
               className={`btn verify-toggle${verifyActive ? " active" : ""}`}
               aria-pressed={verifyActive}
               title="显式提交证据核对；普通聊天不会触发判定"
-              onClick={() => setVerifyMode((value) => !value)}
+              onClick={() => {
+                if (verifyMode) investigation.discardVerify();
+                setVerifyMode((value) => !value);
+              }}
               disabled={dockBusy || !investigation.view?.current}
             >
               核对证据

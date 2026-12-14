@@ -1,5 +1,14 @@
 # 更新日志
 
+## 未发布 — 闭架 G3.2b-C5（Web 显式核对结果消费、原稿保护与手动重试）
+
+- Web `story-api` 的 `StorySubmit` 增加可选 `result` 五态（complete/partial/unchanged/clarify/conflict），保留无 result 的 v1 包（含旧 t3 回执）与 inspect/ending；新增带 HTTP 状态的 `StoryApiError`，把 409 房间忙与 409 前置失败区分开。
+- 新增 `story-verify` 纯协调层：身份/房间/步骤/目标/原文组成逻辑快照；只有“技术未确认且同一草稿”复用 clientTurnId，改文/改人/换步/换房/已确认语义（含拒绝）都换新 ID；同步双击闸门；`accepted` 只有 complete 可为 true，坏成功包不推进、不清稿；按 HTTP/code/retryable 分类技术失败与确定失败，不把所有 409 同类；只有 complete（或 v1 accepted）清原稿，partial/unchanged/clarify/conflict 保留原稿供继续核对。
+- `useInvestigation` 改为显式核对状态机：一次逻辑提交快照与草稿分离，仅内存；技术失败保留完全相同的 request 和“重试上次核对”，确定失败释放并刷新权威视图；GET 读取序号与写成功序号防止旧刷新覆盖新进度；房间/身份/启用切换、卸载、旧 GET/POST/finally 不污染；不读 localStorage、不推导私有点、不自动调用 Jev。
+- `ChatPanel` 增加可访问的内联结果区（五态文案、replay 标注“上次结果”、partial 可继续核对、unchanged 不冒充错误、冲突中性、clarify 提醒说清对象），t3 提示改成“可以分次核对、普通聊天不判定、最近公开对话作为追问上下文”，不再要求事实完整说全；`verifyActive` 时 contentless 不再遮挡输入；完整成功且原稿/对话对象未变才清输入，partial 等保留。
+- 真实链路测试：`story-verify-server.test.ts` 用真实 Web `verifyStory`→拦截 fetch→`createApp/registerRoutes/FileStore` HTTP→受控 judge，服务端已提交 partial 后丢响应，同 ID 重放零 judge/零事件，新 ID 才补齐 complete；核对 body clientTurnId、回执/证词不重复、状态被实际消费。纯函数测试覆盖五态/坏包/v1、ID 复用与新 ID、双击闸门、读取顺序、错误分类、原稿清空时机。
+- 验证：定向、`build:web`、全量单 worker、typecheck、contract、G0 strict、git diff --check。未改后端/契约/题面/引擎/其他玩法，未引入依赖，未用真实模型/网络，未 push/PR/部署/amend。UI 自动点测未做（无 jsdom），结果区/模式切换以类型/构建/纯状态机覆盖并在交付说明。
+
 ## 未发布 — 闭架 G3.2b-C4（t3 旧判定/提示清理与 41 样本离线回归）
 
 - t3 数据清理：移除“17:25 借卡 + 复本一起说”的旧 failHint/gateGroups/verify 语义；共享 schema 仍要求这些字段，故 t3 改为安全阶段提示并明确标注“非判定用途”。title/detail/clue/reason 改为从保卫处校园卡记录自然追问“为什么刷你的卡 / 进侧门做什么”，不要求先猜复本、逐字复述或同轮说全。gateReply、testimony、reveal、真相、已解锁证据及必要私有知识中的“复本”保留。

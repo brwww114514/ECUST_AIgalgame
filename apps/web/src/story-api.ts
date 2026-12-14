@@ -61,12 +61,28 @@ export interface StoryView {
   investigation: Investigation;
 }
 
+export const STORY_VERIFY_RESULTS = ["complete", "partial", "unchanged", "clarify", "conflict"] as const;
+export type StoryVerifyResult = (typeof STORY_VERIFY_RESULTS)[number];
+
 export interface StorySubmit {
   investigation: Investigation;
   facts: string[];
   accepted?: boolean;
+  /** 仅 v2 核对返回；v1 旧回执没有该字段。 */
+  result?: StoryVerifyResult;
   ending?: { id: string; label: string; reply: string };
   replay?: boolean;
+}
+
+/** 剧情写入口的稳定错误：保留 HTTP 状态，避免把 409 前置失败与 409 房间忙混为一类。 */
+export class StoryApiError extends GameError {
+  readonly status: number;
+
+  constructor(status: number, code: string, message: string, retryable?: boolean) {
+    super(code, message, retryable);
+    this.name = "StoryApiError";
+    this.status = status;
+  }
 }
 
 export function storyPath(roomId: string): string {
@@ -84,7 +100,7 @@ export async function fetchStoryView(roomId: string, signal?: AbortSignal): Prom
   return body;
 }
 
-function turnId(): string {
+export function newStoryTurnId(): string {
   const cryptoObj = globalThis.crypto;
   if (cryptoObj && typeof cryptoObj.randomUUID === "function") return cryptoObj.randomUUID();
   return `verify_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
@@ -99,12 +115,12 @@ async function postStory(roomId: string, suffix: string, payload: object, signal
   });
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { code?: string; message?: string; retryable?: boolean };
-    throw new GameError(body.code ?? "E_MODULE_FAULT", body.message ?? "调查暂时无法提交。", body.retryable);
+    throw new StoryApiError(res.status, body.code ?? "E_MODULE_FAULT", body.message ?? "调查暂时无法提交。", body.retryable);
   }
   const body = (await res.json()) as StorySubmit | { ok?: false; code?: string; message?: string };
   if ((body as { ok?: boolean }).ok === false) {
-    const fail = body as { code?: string; message?: string };
-    throw new GameError(fail.code ?? "E_MODULE_FAULT", fail.message ?? "调查暂时无法提交。");
+    const fail = body as { code?: string; message?: string; retryable?: boolean };
+    throw new StoryApiError(res.status, fail.code ?? "E_MODULE_FAULT", fail.message ?? "调查暂时无法提交。", fail.retryable);
   }
   return body as StorySubmit;
 }
@@ -119,11 +135,11 @@ export function verifyStory(
   text: string,
   target: string | undefined,
   signal: AbortSignal,
-  clientTurnId = turnId(),
+  clientTurnId = newStoryTurnId(),
 ) {
   return postStory(roomId, "/verify", { step, text, ...(target ? { target } : {}), clientTurnId }, signal);
 }
 
-export function endStory(roomId: string, choice: EndingChoice["id"], signal: AbortSignal, clientTurnId = turnId()) {
+export function endStory(roomId: string, choice: EndingChoice["id"], signal: AbortSignal, clientTurnId = newStoryTurnId()) {
   return postStory(roomId, "/ending", { choice, confirm: true, clientTurnId }, signal);
 }

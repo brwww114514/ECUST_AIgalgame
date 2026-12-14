@@ -1336,6 +1336,7 @@ await runTurn(
             retryable={errRetryable}
             waitingForInterjection={convMode === "v2" && waitingInterjection}
             roomId={roomId}
+            actorId={actorId}
             version={stateRev}
             onOpenMap={() => setMapOpen(true)}
             heroId={scenario?.id ?? "freshman"}

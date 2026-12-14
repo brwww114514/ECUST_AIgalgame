@@ -66,21 +66,33 @@ function digest(parts: readonly unknown[]): string {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
 
+/** 作用域派生不含 clientTurnId，供不能拿到旧 ID 的只读路径复用。 */
+export function verifyScopeOf(scope: VerifyScope): string {
+  return digest([
+    KEY_NAMESPACE, "scope", VERIFY_KEY_VERSION, scope.entry,
+    scope.roomId, scope.actorId,
+  ]);
+}
+
+/** 内容指纹派生不含 clientTurnId；text 必须已按 VerifyBody 同样 trim。 */
+export function verifyFingerprintOf(input: VerifyScope & { step: string; target?: string; text: string }): string {
+  return digest([
+    KEY_NAMESPACE, "fp", VERIFY_KEY_VERSION, input.entry,
+    input.roomId, input.actorId, input.step, input.target ?? null, input.text,
+  ]);
+}
+
 /** 键与指纹都带独立命名空间和版本，避免与其它功能裸拼接碰撞。 */
 export function verifyKeyOf(expectation: VerifyExpectation): VerifyKey {
   const keyDigest = digest([
     KEY_NAMESPACE, "key", VERIFY_KEY_VERSION, expectation.entry,
     expectation.roomId, expectation.actorId, expectation.clientTurnId,
   ]);
-  const fingerprint = digest([
-    KEY_NAMESPACE, "fp", VERIFY_KEY_VERSION, expectation.entry,
-    expectation.roomId, expectation.actorId, expectation.step, expectation.target ?? null, expectation.text,
-  ]);
-  const scope = digest([
-    KEY_NAMESPACE, "scope", VERIFY_KEY_VERSION, expectation.entry,
-    expectation.roomId, expectation.actorId,
-  ]);
-  return { digest: keyDigest, fingerprint, scope };
+  return {
+    digest: keyDigest,
+    fingerprint: verifyFingerprintOf(expectation),
+    scope: verifyScopeOf(expectation),
+  };
 }
 
 /** 核对批次的 cause：与回执键分离，避免私有键摘要经由 event.causedBy 出站。 */

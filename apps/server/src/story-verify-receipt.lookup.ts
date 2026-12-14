@@ -178,6 +178,83 @@ function inspectV1Batch(
   return { kind: "v1", accepted: false, feedback: receipt.fb };
 }
 
+export interface T3BatchShape {
+  roomId: string;
+  actorId: string;
+  playerId: string;
+  step: string;
+  target?: string;
+}
+
+export type T3BatchInspection =
+  | { ok: true; result: T3VerifyResult; feedback: T3VerifyFeedback }
+  | { ok: false; message: string };
+
+/**
+ * C2b 共享入口：只校验一条回执对应的真实 batch 形状，不比对 clientTurnId/回执键。
+ * 键/scope/fp 仍由调用方按自己的请求或相邻真实正文比较。
+ */
+export function inspectT3BatchEvent(
+  events: readonly Envelope[],
+  event: Envelope,
+  receipt: T3Receipt,
+  shape: T3BatchShape,
+): T3BatchInspection {
+  if (shape.step !== T3_STEP || shape.target !== T3_TARGET_ID) {
+    return { ok: false, message: "v2 回执不属于剧本指定的 t3/陈默，不能重放。" };
+  }
+  if (event.roomId !== shape.roomId || event.actorId !== shape.actorId) {
+    return { ok: false, message: "核对回执不属于当前房间或角色，不能重放。" };
+  }
+  if (!isVerifyCauseForRoom(event.causedBy, shape.roomId)) {
+    return { ok: false, message: "核对回执的 cause 不是合法核对批次，不能重放。" };
+  }
+  const priorSeq = verifyCausePriorSeq(event.causedBy, shape.roomId);
+  if (priorSeq === undefined) {
+    return { ok: false, message: "核对回执的 cause 不是合法核对批次，不能重放。" };
+  }
+  const same = events.filter((entry) => entry.causedBy === event.causedBy)
+    .sort((left, right) => left.seq - right.seq);
+  const firstSeq = same[0]?.seq;
+  const lastSeq = same[same.length - 1]?.seq;
+  if (firstSeq === undefined || lastSeq === undefined) {
+    return { ok: false, message: "核对回执批次为空，不能重放。" };
+  }
+  if (firstSeq !== priorSeq + 1) {
+    return { ok: false, message: "核对回执批次的前序号不一致，不能重放。" };
+  }
+  if (!same.every((entry, index) => entry.seq === firstSeq + index)) {
+    return { ok: false, message: "核对回执批次的 seq 不连续，不能重放。" };
+  }
+  const bySeq = new Map<number, Envelope>();
+  for (const entry of events) bySeq.set(entry.seq, entry);
+  if (bySeq.size !== events.length) {
+    return { ok: false, message: "核对回执事件日志存在重复 seq，不能重放。" };
+  }
+  for (let seq = firstSeq; seq <= lastSeq; seq += 1) {
+    if (bySeq.get(seq)?.causedBy !== event.causedBy) {
+      return { ok: false, message: "核对回执批次被其他事件打断，不能重放。" };
+    }
+  }
+  if (!same.every((entry) => entry.roomId === shape.roomId && entry.actorId === shape.actorId)) {
+    return { ok: false, message: "核对回执批次跨房间或跨发起者，不能重放。" };
+  }
+  const receiptEntries = same.filter((entry) => isReceiptEvent(entry, shape.playerId));
+  if (receiptEntries.length !== 1 || receiptEntries[0] !== event || same[same.length - 1] !== event) {
+    return { ok: false, message: "核对回执必须唯一且为本批末条，不能重放。" };
+  }
+  const payload = payloadOf(event);
+  if (!payload || payload.entityId !== shape.playerId || payload.key !== VERIFY_RECEIPT_ATTR ||
+    typeof payload.to !== "string") {
+    return { ok: false, message: "核对回执事件形状异常，不能重放。" };
+  }
+  const prior = t3PriorBefore(events, shape.roomId, shape.playerId, firstSeq);
+  if (!prior.ok) return { ok: false, message: prior.message };
+  const message = validateT3ReceiptBatch(same.filter((entry) => entry !== event), shape, receipt, prior.state);
+  if (message) return { ok: false, message };
+  return { ok: true, result: receipt.r, feedback: receipt.fb };
+}
+
 function inspectDetailed(
   events: readonly Envelope[],
   currentReceipt: unknown,
@@ -280,14 +357,9 @@ function inspectDetailed(
   }
   const others = same.filter((entry) => entry !== event);
   if (receipt.v === 2) {
-    if (expectation.step !== T3_STEP || expectation.target !== T3_TARGET_ID) {
-      return { kind: "conflict", message: "v2 回执不属于剧本指定的 t3/陈默，不能重放。" };
-    }
-    const prior = t3PriorBefore(events, expectation.roomId, expectation.playerId, firstSeq);
-    if (!prior.ok) return { kind: "conflict", message: prior.message };
-    const message = validateT3ReceiptBatch(others, expectation, receipt, prior.state);
-    if (message) return { kind: "conflict", message };
-    return { kind: "v2", accepted: receipt.r === "complete", result: receipt.r, feedback: receipt.fb };
+    const batch = inspectT3BatchEvent(events, event, receipt, expectation);
+    if (!batch.ok) return { kind: "conflict", message: batch.message };
+    return { kind: "v2", accepted: receipt.r === "complete", result: batch.result, feedback: batch.feedback };
   }
   return inspectV1Batch(others, receipt, expectation);
 }

@@ -8,7 +8,6 @@ import type { Envelope } from "../../../packages/shared/src/contract/types.ts";
 import { closedStacks, closedTasks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { mergeIds } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import { T3_STEP, T3_TARGET_ID, type T3Receipt } from "./story-verify-receipt-v2.ts";
-import type { VerifyExpectation } from "./story-verify-receipt.ts";
 import type { T3PriorState } from "./story-t3-prior.ts";
 
 type AttrEvent = Envelope & { payload: Record<string, unknown> };
@@ -74,9 +73,15 @@ function validateMergedAttr(spec: AttrSpec): string | undefined {
   return undefined;
 }
 
+export interface T3BatchExpectation {
+  playerId: string;
+  step: string;
+  target?: string;
+}
+
 export function validateT3ReceiptBatch(
   others: readonly Envelope[],
-  expectation: VerifyExpectation,
+  expectation: T3BatchExpectation,
   receipt: T3Receipt,
   prior: T3PriorState,
 ): string | undefined {

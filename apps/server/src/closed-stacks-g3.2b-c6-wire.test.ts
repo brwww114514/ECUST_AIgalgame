@@ -7,6 +7,8 @@ import {
   boot, setupT3, post, verify, closeAndRemove, answers, hit, miss, none, supportHit, supportMiss, type Fx,
 } from "./closed-stacks-g3.2b-c1-fixture.ts";
 import { T3_TARGET_ID } from "./story-verify-receipt-v2.ts";
+import { VERIFY_RECEIPT_ATTR } from "./story-verify-receipt.ts";
+import { T3_POINTS_ATTR } from "./story-t3-points.ts";
 import { OpenRouterDecisionsClient } from "./jev-client.ts";
 import { recentOf } from "../../../packages/engine/src/v2/conversation.step.ts";
 
@@ -16,14 +18,14 @@ const JIN_ADDRESSED = "你问这个我可听见了，别把我扯进去。";
 
 type Body = { state: { latest: { lines: Array<{ speaker: string; text: string }> } | null; earlier: unknown[]; utterance: string } };
 
-function installMulti(f: Fx, jinText = JIN_TEXT, addressed = false): void {
+function installMulti(f: Fx, jinText = JIN_TEXT, addressed?: string): void {
   const sw = (f.deps.settings as unknown as { sw: { chat: (req: unknown) => Promise<unknown> } }).sw;
   sw.chat = async (req: unknown): Promise<unknown> => {
     const actor = String((req as { actorId?: unknown }).actorId ?? "");
     const utterance = actor === T3_TARGET_ID
       ? { mode: "addressed", target: "林晓", content: "我下午只是去还书。" }
       : actor === JIN
-        ? (addressed ? { mode: "addressed", target: "林晓", content: jinText } : { mode: "broadcast", content: jinText })
+        ? (addressed ? { mode: "addressed", target: addressed, content: jinText } : { mode: "broadcast", content: jinText })
         : undefined;
     const raw = JSON.stringify(utterance ? { kind: "speak", utterance: { speaker: actor, ...utterance } } : { kind: "silent" });
     return { raw, json: JSON.parse(raw), usage: { promptTokens: 1, completionTokens: 1, calls: 1 }, model: "mock", latencyMs: 0 };
@@ -50,10 +52,18 @@ function installClient(f: Fx, queue: unknown[], bodies: Body[], keyFile: string)
   });
 }
 
-async function assertChat(f: Fx, body: string): Promise<void> {
+async function assertChat(f: Fx, body: string, expected?: { mode: string; target: string; text: string }): Promise<void> {
   expect(body).toContain(JIN);
   const session = f.deps.conversation?.host.getByRoom(f.roomId);
-  expect(recentOf(session!).at(-1)?.deliveries.some((d) => d.speaker === JIN)).toBe(true);
+  const delivery = recentOf(session!).at(-1)?.deliveries.find((d) => d.speaker === JIN && typeof d.content === "string");
+  expect(delivery).toBeTruthy();
+  if (expected) {
+    expect(delivery!.mode).toBe(expected.mode);
+    expect(delivery!.target).toBe(expected.target);
+    expect(delivery!.to).toBe(f.actorId);
+    expect(delivery!.content).toBe(expected.text);
+    expect(body).toContain(expected.text);
+  }
   const ev = await f.deps.store.events(f.roomId, 0);
   expect(ev.some((e) => e.type === "memory.written" && (e.payload as { ownerId?: string }).ownerId === JIN && (e.payload as { tags?: string[] }).tags?.includes("dialogue") === true)).toBe(true);
 }
@@ -70,8 +80,8 @@ async function room<T>(fn: (f: Fx) => Promise<T>): Promise<T> {
 describe("G3.2b-C6-R1d 生产 HTTP body 五例", () => {
   it.each([
     ["T21", async (f: Fx, bodies: Body[]) => {
-      installMulti(f);
-      const q = await chat(f, "w-t21-q", "你进侧门是去做什么？"); await assertChat(f, q);
+      installMulti(f, JIN_ADDRESSED, "那位学生（不知道名字）");
+      const q = await chat(f, "w-t21-q", "你进侧门是去做什么？"); await assertChat(f, q, { mode: "addressed", target: f.actorId, text: JIN_ADDRESSED });
       installClient(f, [answers(miss, hit, none, supportHit), answers(hit, miss, none, supportHit)], bodies, (f as Fx & { keyFile: string }).keyFile);
       const p = await verify(f, { step: "t3", target: T3_TARGET_ID, text: "你进侧门是去做什么？", clientTurnId: "w-t21-p" });
       if (p.json().result !== "partial") throw new Error(`T21 partial: ${p.body}`);
@@ -90,7 +100,8 @@ describe("G3.2b-C6-R1d 生产 HTTP body 五例", () => {
       if (bodies[1]!.state.latest?.lines[0]?.text !== "先去吃饭吧。") throw new Error("T24 latest not meal");
     }],
     ["NAT", async (f: Fx, bodies: Body[]) => {
-      const q = await chat(f, "w-nat", "是你刷了我的卡吗？你进去干嘛了？"); await assertChat(f, q);
+      installMulti(f, JIN_ADDRESSED, "那个学生助理");
+      const q = await chat(f, "w-nat", "是你刷了我的卡吗？你进去干嘛了？"); await assertChat(f, q, { mode: "addressed", target: T3_TARGET_ID, text: JIN_ADDRESSED });
       installClient(f, [answers(hit, hit, none, supportHit)], bodies, (f as Fx & { keyFile: string }).keyFile);
       const c = await verify(f, { step: "t3", target: T3_TARGET_ID, text: "是你刷了我的卡吗？你进去干嘛了？", clientTurnId: "w-nat-c" });
       if (c.json().result !== "complete") throw new Error(`NAT complete: ${c.body}`);
@@ -130,6 +141,8 @@ describe("G3.2b-C6-R1d 生产 HTTP body 五例", () => {
       installMulti(f);
       const bodies: Body[] = [];
       await run(f, bodies);
+      const storeEvents = await f.deps.store.events(f.roomId, 0);
+      expect(storeEvents.some((e) => e.type === "attr.changed" && (e.payload as { key?: string }).key === VERIFY_RECEIPT_ATTR)).toBe(true);
       for (const body of bodies) {
         expect(body.state.earlier ?? []).toEqual([]);
         expect(JSON.stringify(body.state)).not.toContain("我只看见他往侧门");

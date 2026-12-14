@@ -145,21 +145,34 @@ it.each([0, 1, 2, 3])("《闭架》经真实 HTTP/FileStore 完成十五步并�
         expect(call.context.target).toBe("陈默");
         expect(call.context.utterance).toBe(text);
         expect(Object.keys(call.questions).sort()).toEqual(["A", "B", "X", "support"]);
-      } else if (task.id === "t1" || task.id === "t2") {
-        // G5a：t1/t2 与自动对话共用同一上下文/题面；只投影已持有证据与本人已交付事实。
+      } else if (["t1", "t2", "t4", "t5"].includes(task.id)) {
+        // G5a：t1/t2/t4/t5 与自动对话共用同一上下文/题面；只投影已持有证据与本人已交付事实。
         expect(Object.keys(call.context).sort()).toEqual([
           "cut", "delivered", "earlier", "evidence", "latest", "location", "speaker", "target", "utterance",
         ]);
         expect(call.context.speaker).toBe("林晓");
-        expect(call.context.target).toBe("林静");
+        expect(call.context.target).toBe(
+          task.id === "t1" || task.id === "t2" ? "林静" : task.id === "t4" ? "老许" : "顾青",
+        );
         expect(call.context.utterance).toBe(text);
         expect(Object.keys(call.questions).sort()).toEqual(["complete", "verdict"]);
         const evidence = call.context.evidence as Array<{ id: string }>;
         for (const entry of evidence) expect(heldBefore.has(entry.id), `${task.id} 提前泄露 ${entry.id}`).toBe(true);
         for (const yielded of task.yield) expect(evidence.map((entry) => entry.id)).not.toContain(yielded);
-        expect(JSON.stringify(call.questions)).not.toContain("周文英");
-        expect(JSON.stringify(call.questions)).not.toContain("古籍部");
-        expect(JSON.stringify(call.questions)).not.toContain("17:25");
+        if (task.id === "t1" || task.id === "t2") {
+          expect(JSON.stringify(call.questions)).not.toContain("周文英");
+          expect(JSON.stringify(call.questions)).not.toContain("古籍部");
+          expect(JSON.stringify(call.questions)).not.toContain("17:25");
+        }
+        if (task.id === "t4") {
+          expect(JSON.stringify(call.questions)).not.toContain("后脑");
+          expect(JSON.stringify(call.questions)).not.toContain("几秒");
+          expect(JSON.stringify(call.questions)).not.toContain("不可能");
+        }
+        if (task.id === "t5") {
+          expect(JSON.stringify(call.questions)).not.toContain("我确实配过");
+          expect(JSON.stringify(call.questions)).not.toContain("不想留下记录");
+        }
       } else {
         expect(call.context.playerStatement).toBe(text);
         expect(JSON.stringify(call.context.background)).toContain(task.clue);

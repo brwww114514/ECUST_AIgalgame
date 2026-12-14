@@ -75,12 +75,14 @@ function judgeReturning(value: unknown, calls: { count: number } = { count: 0 })
   };
 }
 
-describe("G5a-1 步骤判定 profile", () => {
-  it("只启用 t1/t2/t3；t1/t2 为单点 verdict/complete，t3 保持冻结 candidate", () => {
-    expect(allStepJudgeProfiles().map((profile) => profile.stepId)).toEqual(["t1", "t2", "t3"]);
+describe("G5a 步骤判定 profile", () => {
+  it("只启用 t1–t5；t1/t2/t4/t5 为单点 verdict/complete，t3 保持冻结 candidate，t6 不走 profile", () => {
+    expect(allStepJudgeProfiles().map((profile) => profile.stepId)).toEqual(["t1", "t2", "t3", "t4", "t5"]);
     const t1 = stepJudgeProfile("t1")!;
     const t2 = stepJudgeProfile("t2")!;
     const t3 = stepJudgeProfile("t3")!;
+    const t4 = stepJudgeProfile("t4")!;
+    const t5 = stepJudgeProfile("t5")!;
     for (const profile of [t1, t2]) {
       expect(Object.keys(profile.questions).sort()).toEqual(["complete", "verdict"]);
       expect(profile.requiredPoints).toEqual(["A"]);
@@ -94,7 +96,19 @@ describe("G5a-1 步骤判定 profile", () => {
     expect(t3.requiredPoints).toEqual(["A", "B"]);
     expect(t3.supportsPartial).toBe(true);
     expect(t3.targetId).toBe("npc_closed_ma");
-    expect(stepJudgeProfile("t4")).toBeUndefined();
+    for (const profile of [t4, t5]) {
+      expect(Object.keys(profile.questions).sort()).toEqual(["complete", "verdict"]);
+      expect(profile.requiredPoints).toEqual(["A"]);
+      expect(profile.supportsPartial).toBe(false);
+      expect(profile.speakerLabel).toBe("林晓");
+    }
+    expect(t4.targetId).toBe("npc_closed_bai");
+    expect(t4.targetLabel).toBe("老许");
+    expect(t4.locationId).toBe("loc_health");
+    expect(t5.targetId).toBe("npc_closed_yan");
+    expect(t5.targetLabel).toBe("顾青");
+    expect(t5.locationId).toBe("loc_teaching_1");
+    expect(stepJudgeProfile("t6")).toBeUndefined();
     const t1q = JSON.stringify(t1.questions);
     expect(t1q).toContain("不要求玩家预知死者姓名");
     expect(t1q).toContain("你值班吗");
@@ -106,6 +120,18 @@ describe("G5a-1 步骤判定 profile", () => {
     expect(t2q).toContain("不要求预知刷卡人");
     expect(t2q).not.toContain("古籍部");
     expect(t2q).not.toContain("17:25");
+    const t4q = JSON.stringify(t4.questions);
+    expect(t4q).toContain("她能自己锁门吗");
+    expect(t4q).toContain("她肯定能自己锁门");
+    expect(t4q).toContain("只问死亡时间");
+    expect(t4q).not.toContain("后脑");
+    expect(t4q).not.toContain("几秒");
+    expect(t4q).not.toContain("不可能");
+    const t5q = JSON.stringify(t5.questions);
+    expect(t5q).toContain("不要求玩家先说出配钥匙动机");
+    expect(t5q).toContain("部门钥匙");
+    expect(t5q).not.toContain("我确实配过");
+    expect(t5q).not.toContain("不想留下记录");
   });
 
   it("t1/t2 解码：accept+complete 才 complete；reject 保持原位；incomplete 只澄清；平局与低概率不推进", async () => {
@@ -185,5 +211,26 @@ describe("G5a-1 步骤判定 profile", () => {
     );
     expect(t3Calls.count).toBe(1);
     expect(decided).toMatchObject({ ok: true, transition: { result: "complete", added: ["A", "B"] } });
+  });
+
+  it("t4/t5 复用同一严格解码、阈值与转移；坏包不推进", async () => {
+    for (const stepId of ["t4", "t5"]) {
+      const profile = stepJudgeProfile(stepId)!;
+      for (const [label, value] of BAD_T12_PACKS) {
+        const calls = { count: 0 };
+        expect(await decideStep(profile, judgeReturning(value, calls), BASE_INPUT, ""), `${stepId} ${label}`).toEqual({
+          ok: false, code: "invalid_response",
+        });
+        expect(calls.count, `${stepId} ${label}`).toBe(1);
+      }
+      const calls = { count: 0 };
+      const decided = await decideStep(profile, judgeReturning(T12_ACCEPT, calls), BASE_INPUT, "");
+      expect(decided).toMatchObject({
+        ok: true, transition: { result: "complete", points: "", added: ["A"], hitThisRound: "A" },
+      });
+      expect(calls.count).toBe(1);
+      const rejected = await decideStep(profile, judgeReturning(T12_REJECT, { count: 0 }), BASE_INPUT, "");
+      expect(rejected).toMatchObject({ ok: true, transition: { result: "unchanged", added: [] } });
+    }
   });
 });

@@ -465,6 +465,15 @@
         "stance": "rumor"
       },
       {
+        "id": "bai_guide_time",
+        "text": "如果对方只问死亡的具体时间，不要编造准确时间；可以请对方改问法医对伤情或她能否自己锁门的判断，但不要提前说出具体伤情结论。",
+        "source": "system",
+        "stance": "shareable",
+        "activeWhen": {
+          "beforeStep": "t5"
+        }
+      },
+      {
         "id": "bai_unknown_killer",
         "text": "凶手是谁、凶器在哪里，还要等物证比对。",
         "source": "self",

@@ -1,5 +1,13 @@
 # 更新日志
 
+## 未发布 — 闭架 G3.2b-C4（t3 旧判定/提示清理与 41 样本离线回归）
+
+- t3 数据清理：移除“17:25 借卡 + 复本一起说”的旧 failHint/gateGroups/verify 语义；共享 schema 仍要求这些字段，故 t3 改为安全阶段提示并明确标注“非判定用途”。title/detail/clue/reason 改为从保卫处校园卡记录自然追问“为什么刷你的卡 / 进侧门做什么”，不要求先猜复本、逐字复述或同轮说全。gateReply、testimony、reveal、真相、已解锁证据及必要私有知识中的“复本”保留。
+- legacy `verifyClosedStacks` 与 `buildVerifyQuestions` 对 t3 直接拒绝（E_PRECONDITION/显式异常），不再作为可调用旧判定退路；v1 旧存档重放、G3.1 纯函数历史对照、其他步骤旧判定与共享 schema 不变。
+- `/story/verify` 的 schema 失败改为真实 400（此前空 text 返回 200 包裹错误），零判定/零回执。
+- 离线 41 样本（`t3-cases.json` SHA256 `a8259db0...`) 用真实 createApp/FileStore/Arbiter、真实 /conversation、真实 OpenRouterDecisionsClient + 虚拟 key/fetch 跑完；T28 因 t2 yield + heldEvidence 在合法 t3 不可达，保留实际异常；T29/T30/T31/T32/T41 真实阻断；其余 35 例通过（5 例阻断 + 35 例通过 = 可适用 40/40），T28 单列不计入可适用口径；41 原始口径单列。
+- 验证：定向、全量单 worker、typecheck、contract、G0 strict、git diff --check；详见外部报告。
+
 ## 未发布 — 闭架 G3.2b-C3-R1（定向复审：反馈与 v2 重放语义）
 
 - `story-t3-feedback.ts` 改为只从持久化 `result/feedback` 派生历史语义：partial_a 只记“用卡关系”方向、partial_b 只记“进去做什么”方向，均明确“该次没有产生正式证词”并指向另一方向；不再把“借卡/侧门/刷卡”打包成已问，也不替陈默发言。conflict 改为“这次的说法和现有线索有冲突，请核对借卡双方和刷卡记录”，不含 NPC 否认。

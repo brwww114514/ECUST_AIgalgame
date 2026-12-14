@@ -1126,7 +1126,7 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     const { roomId } = req.params as { roomId: string };
     if (!(await roomGate(roomId, reply))) return reply;
     const parsed = VerifyBody.safeParse(req.body);
-    if (!parsed.success) return schemaError(zodMessage(parsed.error));
+    if (!parsed.success) return reply.code(400).send(schemaError(zodMessage(parsed.error)));
     const access = await guardRoom(req, reply, deps, roomId, userIdOf);
     if (!access || actionsPaused(reply)) return reply;
     const arbiter = deps.arbiter;

@@ -168,6 +168,7 @@ export function buildVerifyQuestions(
   taskNumber: number,
   targetName: string | undefined,
 ): Record<string, unknown> {
+  if (task.id === "t3") throw new Error("t3 已切换为候选判定，legacy buildVerifyQuestions 不可调用");
   const audience = targetName ? `对${targetName}` : "对自己";
   return {
     verdict: {
@@ -289,9 +290,9 @@ export async function verifyClosedStacks(
     ? { ok: true as const, preflight: prepared }
     : verifyClosedStacksPreflight(state, player, input);
   if (!pre.ok) return fail(pre.code, pre.message, false);
-  if (!deps.judge) return fail("E_JEV_UNAVAILABLE", "核对服务未配置，暂时无法判定；可以继续聊天。", true);
-
   const { task, target, evidence, taskNumber } = pre.preflight;
+  if (task.id === "t3") return fail("E_PRECONDITION", "t3 已切换为候选判定，旧核对路径不可调用。", false);
+  if (!deps.judge) return fail("E_JEV_UNAVAILABLE", "核对服务未配置，暂时无法判定；可以继续聊天。", true);
   const { knownEvidence, background } = oldVerifyMaterials(player, task);
   let answers: Record<string, unknown>;
   try {

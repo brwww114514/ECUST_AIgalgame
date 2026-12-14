@@ -10,7 +10,7 @@
  * 进入 finalize/settle。正式许可只在 complete 时进入 typed plan 的 formal 字段，
  * 默认不挂到 AutoStoryPlan.story，也不会出现在 SSE/事件/prompt 里。
  */
-import type { ActorId, WorldState } from "../../../packages/shared/src/index.ts";
+import type { ActorId, Proposal, WorldState } from "../../../packages/shared/src/index.ts";
 import { closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { decideCandidate } from "../../../content/story/closed-stacks/closed-stacks-t3-candidate.ts";
 import { verifyClosedStacksPreflight } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
@@ -151,6 +151,12 @@ export class StoryT3AutoAttemptPort implements AutoStoryPort {
     if (!binding.ok || input.plan.reservation !== bound.reservation) return { kind: "veto" };
     // B2 默认消费模式：不签发证词，也不把 complete 当作已交付；普通聊天照旧。
     return { kind: "none" };
+  }
+
+  /** C2a 测试装配用：复用真实 B1 committed proposal 作为预绑定终回执。 */
+  committedReceiptFor(plan: AutoStoryPlan): Proposal | undefined {
+    const bound = this.bindings.get(plan);
+    return bound ? committedAutoAttemptProposal(bound.expectation).proposal : undefined;
   }
 
   async settle(input: AutoStorySettleInput): Promise<AutoStorySettleResult> {

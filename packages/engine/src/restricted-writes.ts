@@ -1,16 +1,17 @@
 /**
- * 引擎内部受限写能力：只给本轮原子自动剧情的一次精确业务段授权。
+ * 引擎内部受限写能力：只给本轮原子自动剧情在**验收成功后**封存的完整终批授权。
  *
  * 能力对象本身不带任何可序列化字段，品牌只存在本模块 WeakMap 中；
- * 克隆、序列化重建或普通对象都拿不到授权。Arbiter 只按本轮房/玩家/cause/预留后 seq
- * 与精确 Proposal 快照放行 attr.set 的 writableBy 检查，其他写入仍走原规则。
+ * 克隆、序列化重建或普通对象都拿不到授权。封存发生在 settle 的唯一预期回执
+ * 通过比对之后，绑定完整终批快照（含业务段与最后回执）、业务区间、房/玩家/cause/
+ * 预留后 seq；Arbiter 只按这份完整批次放行业务段的 attr.set writableBy 检查。
  */
-import type { Envelope, OpName, Proposal } from "../../shared/src/contract/types.ts";
+import type { ApplyMode, Envelope, OpName, Proposal } from "../../shared/src/contract/types.ts";
 import { OP_NAMES } from "../../shared/src/contract/types.ts";
 
 export type RestrictedWriteGrant = object;
 
-export interface RestrictedWriteBindingInput {
+export interface RestrictedWriteSealInput {
   roomId: string;
   causeId: string;
   actorId: string;
@@ -20,20 +21,11 @@ export interface RestrictedWriteBindingInput {
   targetId: string;
   clientTurnId: string;
   requestFingerprint: string;
-  proposals: readonly Proposal[];
-}
-
-export interface RestrictedWriteExpected {
-  roomId: string;
-  causeId: string;
-  actorId: string;
-  expectedSeq: number;
-  plan: unknown;
-  playerId: string;
-  targetId: string;
-  clientTurnId: string;
-  requestFingerprint: string;
-  proposals: readonly Proposal[];
+  /** 验收成功后的完整终批快照：普通提案 + 业务段 + 最后一枚回执。 */
+  batch: readonly Proposal[];
+  /** 业务段在 batch 中的闭区间；回执必须紧随其后且是最后一条。 */
+  businessStart: number;
+  businessEnd: number;
 }
 
 interface RestrictedWriteBinding {
@@ -47,6 +39,8 @@ interface RestrictedWriteBinding {
   clientTurnId: string;
   requestFingerprint: string;
   signatures: readonly string[];
+  businessStart: number;
+  businessEnd: number;
 }
 
 const bindings = new WeakMap<object, RestrictedWriteBinding>();
@@ -152,10 +146,29 @@ function signaturesOf(proposals: readonly Proposal[]): readonly string[] | undef
   return out;
 }
 
-export function createRestrictedWriteGrant(input: RestrictedWriteBindingInput): RestrictedWriteGrant | undefined {
-  const proposals = snapshotProposals(input.proposals);
-  if (!proposals) return undefined;
-  const signatures = signaturesOf(proposals);
+/**
+ * 只有引擎的 settle 验收路径可以调用：输入必须是**已经比对过预期回执**的完整终批。
+ * 该函数不接受 plan 自填的任意子集；业务区间必须是回执前紧邻的一段。
+ */
+export function sealRestrictedWriteGrant(input: RestrictedWriteSealInput): RestrictedWriteGrant | undefined {
+  if (typeof input.roomId !== "string" || !input.roomId ||
+      typeof input.causeId !== "string" || !input.causeId ||
+      typeof input.actorId !== "string" || !input.actorId ||
+      typeof input.playerId !== "string" || !input.playerId ||
+      typeof input.targetId !== "string" || !input.targetId ||
+      typeof input.clientTurnId !== "string" || !input.clientTurnId ||
+      typeof input.requestFingerprint !== "string" || !input.requestFingerprint ||
+      !Number.isSafeInteger(input.expectedSeq) || input.expectedSeq < 0) {
+    return undefined;
+  }
+  const batch = snapshotProposals(input.batch);
+  if (!batch || batch.length < 2) return undefined;
+  if (!Number.isInteger(input.businessStart) || !Number.isInteger(input.businessEnd) ||
+      input.businessStart < 0 || input.businessEnd < input.businessStart ||
+      input.businessEnd !== batch.length - 2) {
+    return undefined;
+  }
+  const signatures = signaturesOf(batch);
   if (!signatures) return undefined;
   const token = Object.freeze({});
   bindings.set(token, {
@@ -169,61 +182,65 @@ export function createRestrictedWriteGrant(input: RestrictedWriteBindingInput): 
     clientTurnId: input.clientTurnId,
     requestFingerprint: input.requestFingerprint,
     signatures,
+    businessStart: input.businessStart,
+    businessEnd: input.businessEnd,
   });
   return token;
 }
 
-/** 原子 settle 前/后核对能力仍绑定本轮 plan、房、玩家、目标、请求指纹与预留后 seq。 */
-export function verifyRestrictedWriteGrantBinding(
-  grant: unknown,
-  expected: RestrictedWriteExpected,
-): boolean {
-  if (typeof grant !== "object" || grant === null) return false;
-  const binding = bindings.get(grant);
-  if (!binding) return false;
-  if (binding.roomId !== expected.roomId || binding.causeId !== expected.causeId ||
-      binding.actorId !== expected.actorId || binding.expectedSeq !== expected.expectedSeq ||
-      binding.plan !== expected.plan || binding.playerId !== expected.playerId ||
-      binding.targetId !== expected.targetId || binding.clientTurnId !== expected.clientTurnId ||
-      binding.requestFingerprint !== expected.requestFingerprint) {
-    return false;
-  }
-  const expectedSignatures = signaturesOf(expected.proposals);
-  if (!expectedSignatures || expectedSignatures.length !== binding.signatures.length) return false;
-  return expectedSignatures.every((signature, index) => binding.signatures[index] === signature);
-}
-
-export interface RestrictedWriteContext {
+export interface RestrictedWriteOpenContext {
   roomId: string;
   cause: Envelope;
   expectedSeq?: number;
+  mode: ApplyMode;
+  /** 本次 Arbiter 实际收到的完整批次，必须与封存快照逐条同序。 */
+  batch: readonly Proposal[];
 }
 
-/** Arbiter 侧开启一次受限核对：每份允许的业务 Proposal 在本批最多匹配一次。 */
+export type RestrictedWriteOpenResult =
+  | { ok: true; match(proposal: Proposal, index: number): boolean }
+  | { ok: false; error: { code: "E_FORBIDDEN"; message: string } };
+
+function reject(message: string): RestrictedWriteOpenResult {
+  return { ok: false, error: { code: "E_FORBIDDEN", message } };
+}
+
+/**
+ * Arbiter 在 simulate 之前核对完整终批。任何不匹配都整批拒绝，绝不静默降级到
+ * 普通 writableBy 检查；只有业务区间的条目会拿到 restrictedWrite 标记。
+ */
 export function openRestrictedWrites(
   grant: unknown,
-  ctx: RestrictedWriteContext,
-): { match(proposal: Proposal): boolean } | undefined {
-  if (typeof grant !== "object" || grant === null) return undefined;
+  ctx: RestrictedWriteOpenContext,
+): RestrictedWriteOpenResult {
+  if (typeof grant !== "object" || grant === null) return reject("受限写能力无效");
   const binding = bindings.get(grant);
-  if (!binding) return undefined;
-  if (binding.roomId !== ctx.roomId || binding.causeId !== ctx.cause.id ||
-      binding.actorId !== ctx.cause.actorId || binding.expectedSeq !== ctx.expectedSeq ||
-      ctx.cause.roomId !== ctx.roomId || ctx.cause.seq !== binding.expectedSeq + 1) {
-    return undefined;
+  if (!binding) return reject("受限写能力无效");
+  if (ctx.mode !== "atomic") return reject("受限写只允许 atomic 终批");
+  if (ctx.expectedSeq === undefined || binding.expectedSeq !== ctx.expectedSeq) {
+    return reject("受限写序号不匹配");
   }
-  const used = new Set<number>();
+  if (binding.roomId !== ctx.roomId || binding.causeId !== ctx.cause.id ||
+      binding.actorId !== ctx.cause.actorId || binding.playerId !== ctx.cause.actorId ||
+      ctx.cause.roomId !== ctx.roomId || ctx.cause.seq !== binding.expectedSeq + 1) {
+    return reject("受限写 cause 不匹配");
+  }
+  if (ctx.cause.type !== "dialogue.speak") return reject("受限写 cause 类型不匹配");
+  const batch = snapshotProposals(ctx.batch);
+  if (!batch || batch.length !== binding.signatures.length) return reject("受限写终批长度不匹配");
+  for (let index = 0; index < batch.length; index += 1) {
+    if (proposalSignature(batch[index]) !== binding.signatures[index]) {
+      return reject("受限写终批顺序或内容不匹配");
+    }
+  }
+  if (binding.businessEnd !== batch.length - 2 || binding.businessStart > binding.businessEnd) {
+    return reject("受限写业务区间不匹配");
+  }
   return {
-    match(proposal: Proposal): boolean {
-      const signature = proposalSignature(proposal);
-      if (signature === undefined) return false;
-      for (let index = 0; index < binding.signatures.length; index += 1) {
-        if (!used.has(index) && binding.signatures[index] === signature) {
-          used.add(index);
-          return true;
-        }
-      }
-      return false;
+    ok: true,
+    match(proposal: Proposal, index: number): boolean {
+      if (index < binding.businessStart || index > binding.businessEnd) return false;
+      return proposalSignature(proposal) === binding.signatures[index];
     },
   };
 }

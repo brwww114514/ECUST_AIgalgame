@@ -81,7 +81,15 @@ export type AutoStoryFinalizeResult =
   | { kind: "none" }
   | { kind: "veto" }
   | { kind: "commit"; proposals: readonly Proposal[] }
-  | { kind: "atomic"; proposals: readonly Proposal[] };
+  | {
+    kind: "atomic";
+    proposals: readonly Proposal[];
+    /**
+     * 服务端从本次已验证 reservation 构造的唯一终回执。引擎在调用 settle 前
+     * 独立快照并绑定；settle 必须原样返回这一枚，不能返回后才与自身比较。
+     */
+    expectedReceipt?: Proposal;
+  };
 
 export interface AutoStoryPort {
   prepare(input: AutoStoryPrepareInput): Promise<AutoStoryPrepareResult>;

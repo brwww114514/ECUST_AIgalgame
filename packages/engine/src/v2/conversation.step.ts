@@ -7,8 +7,8 @@ import { createHash } from "node:crypto";
 import { expectAttrsFor } from "../attr-expect.ts";
 import { isRoomSyncFault } from "../store-write.ts";
 import {
-  createRestrictedWriteGrant, proposalSignature, snapshotProposal, snapshotProposals,
-  verifyRestrictedWriteGrantBinding, type RestrictedWriteGrant,
+  proposalSignature, sealRestrictedWriteGrant, snapshotProposal, snapshotProposals,
+  type RestrictedWriteGrant,
 } from "../restricted-writes.ts";
 import type { ArbiterApplyResult } from "../arbiter.ts";
 import type {
@@ -122,6 +122,8 @@ interface StepCtx {
   outcomes: NpcOutcome[];
   /** 本轮 AutoStory 临时计划；只活在 ctx，不写会话/快照/外部输出。 */
   autoStory?: AutoStoryPlan;
+  /** prepare 时已验证并吞下的 reservation；proof 独立于可被端口改写的 plan。 */
+  autoStoryReservation?: AutoStoryReservationProof;
   /** 已获 finalize 批准、待提交的目标；仅用于 pendingFlush 成功后补记冷却。 */
   autoStoryTarget?: ActorId;
   /** 本步内各角色当时的剧情视图（称呼表）；按角色缓存，投递与历史渲染共用 */
@@ -130,19 +132,33 @@ interface StepCtx {
   restrictedWrites?: RestrictedWriteGrant;
 }
 
+interface AutoStoryReservationProof {
+  preSeq: number;
+  postSeq: number;
+  state: WorldState;
+  stateFingerprint: string;
+  roomId: RoomId;
+  plan: AutoStoryPlan;
+  reservation: NonNullable<AutoStoryPlan["reservation"]>;
+  targetId: ActorId;
+}
+
 /** 已暂存、等待唯一终回执的原子自动剧情目标。 */
 interface AtomicAutoStoryState {
   stage: AutoTargetStage;
   business: readonly Proposal[];
-  grant: RestrictedWriteGrant;
+  expectedReceipt: Proposal;
+  /** 只用于关联本次 port settle 的不可序列化 token，不是 Arbiter 写能力。 */
+  portToken: object;
   targetId: ActorId;
   clientTurnId: string;
   requestFingerprint: string;
+  reservation: AutoStoryReservationProof;
 }
 
 type AutoStoryFinalizeOutcome =
   | { kind: "published" }
-  | { kind: "dropped" }
+  | { kind: "dropped"; atomicAttempted?: boolean }
   | { kind: "atomic"; atomic: AtomicAutoStoryState };
 
 function autoStoryRequestFingerprint(
@@ -586,6 +602,7 @@ async function prepareAutoStory(
   planned: readonly PlannedCall[],
 ): Promise<void> {
   const port = ctx.deps.autoStory;
+  ctx.autoStoryReservation = undefined;
   if (!port || !utterance || !ctx.playerId) return;
   const deliveriesList = deliveriesOf(deliveries);
   const targetId = directPublicTarget(ctx, utterance, deliveriesList);
@@ -603,7 +620,8 @@ async function prepareAutoStory(
       const reservation = result.plan.reservation;
       if (reservation !== undefined) {
         // 只接受“刚才这次 prepare 的精确序号 +1 + 同一份落盘后快照”的预留证明。
-        if (reservation.advance !== 1 || reservation.expectedSeq !== ctx.seq ||
+        const preSeq = ctx.seq;
+        if (reservation.advance !== 1 || reservation.expectedSeq !== preSeq ||
             typeof reservation.state !== "object" || reservation.state === null ||
             reservation.state.room?.id !== ctx.s.roomId) {
           ctx.autoStory = undefined;
@@ -611,6 +629,11 @@ async function prepareAutoStory(
         }
         ctx.seq += 1;
         ctx.state = reservation.state;
+        ctx.autoStoryReservation = {
+          preSeq, postSeq: ctx.seq, state: ctx.state, stateFingerprint: JSON.stringify(ctx.state),
+          roomId: ctx.s.roomId,
+          plan: result.plan, reservation, targetId,
+        };
       }
       ctx.autoStory = result.plan;
     }
@@ -631,6 +654,55 @@ function publishTargetStage(ctx: StepCtx, stage: AutoTargetStage): void {
   ctx.fresh.splice(stage.freshIndex, 0, ...stage.deliveries);
   ctx.proposals.splice(stage.proposalIndex, 0, ...stage.proposals);
   ctx.outcomes.splice(stage.outcomeIndex, 0, stage.outcome);
+}
+
+/**
+ * reservation proof 在 prepare 时冻结一次；端口之后改写 plan.reservation、
+ * 替换 state 或移动序号都不能让 atomic 重新获得授权。
+ */
+function atomicReservationStillValid(
+  ctx: StepCtx,
+  plan: AutoStoryPlan,
+  targetId: ActorId,
+): AutoStoryReservationProof | undefined {
+  const proof = ctx.autoStoryReservation;
+  if (!proof || proof.plan !== plan || proof.targetId !== targetId ||
+      proof.preSeq + 1 !== proof.postSeq || ctx.seq !== proof.postSeq ||
+      ctx.state !== proof.state || ctx.s.roomId !== proof.roomId ||
+      JSON.stringify(ctx.state) !== proof.stateFingerprint ||
+      proof.state.room?.id !== proof.roomId ||
+      plan.reservation !== proof.reservation ||
+      plan.reservation.advance !== 1 ||
+      plan.reservation.expectedSeq !== proof.preSeq ||
+      plan.reservation.state !== proof.state) {
+    return undefined;
+  }
+  return proof;
+}
+
+/** atomic 只能推进，不能借空提案绕过 disclosure；回执必须是玩家本人的 attr.set。 */
+function validExpectedReceipt(receipt: Proposal, playerId: ActorId): boolean {
+  return receipt.op === "attr.set"
+    && receipt.args.entityId === playerId
+    && typeof receipt.args.key === "string"
+    && receipt.args.key.length > 0;
+}
+
+/** 终批顺序固定为：普通提案（含目标记忆）+ 业务段 + 最后一枚回执。 */
+function atomicFinalBatch(
+  ctx: StepCtx,
+  stage: AutoTargetStage,
+  business: readonly Proposal[],
+  receipt: Proposal,
+): Proposal[] | undefined {
+  if (stage.proposalIndex < 0 || stage.proposalIndex > ctx.proposals.length) return undefined;
+  return snapshotProposals([
+    ...ctx.proposals.slice(0, stage.proposalIndex),
+    ...stage.proposals,
+    ...ctx.proposals.slice(stage.proposalIndex),
+    ...business,
+    receipt,
+  ]);
 }
 
 /**
@@ -668,29 +740,30 @@ async function finalizeAutoStory(
     return { kind: "dropped" };
   }
   if (result.kind === "atomic") {
-    if (Object.keys(result).some((key) => key !== "kind" && key !== "proposals")) {
+    if (Object.keys(result).some((key) => key !== "kind" && key !== "proposals" && key !== "expectedReceipt")) {
       dropTargetStage(ctx, stage, "auto_story_error");
-      return { kind: "dropped" };
+      return { kind: "dropped", atomicAttempted: true };
     }
     const business = snapshotProposals(result.proposals);
-    if (!business || !ctx.playerId || !requestFingerprint || stage.targetId !== plan.targetId) {
+    const expectedReceipt = snapshotProposal(result.expectedReceipt);
+    const reservation = atomicReservationStillValid(ctx, plan, stage.targetId);
+    if (!business || !ctx.playerId || !requestFingerprint || stage.targetId !== plan.targetId ||
+        ctx.autoStory !== plan || !reservation || !expectedReceipt) {
       dropTargetStage(ctx, stage, business ? "auto_story_veto" : "auto_story_error");
-      return { kind: "dropped" };
+      return { kind: "dropped", atomicAttempted: true };
     }
-    const grant = createRestrictedWriteGrant({
-      roomId: ctx.s.roomId, causeId: `evt_conv_${ctx.input.clientTurnId}`, actorId: utterance.speaker,
-      expectedSeq: ctx.seq, plan, playerId: ctx.playerId, targetId: stage.targetId,
-      clientTurnId: ctx.input.clientTurnId, requestFingerprint, proposals: business,
-    });
-    if (!grant) {
-      dropTargetStage(ctx, stage, "auto_story_error");
-      return { kind: "dropped" };
+    const receiptSignature = proposalSignature(expectedReceipt);
+    if (business.length === 0 || !validExpectedReceipt(expectedReceipt, ctx.playerId) ||
+        receiptSignature === undefined ||
+        business.some((proposal) => proposalSignature(proposal) === receiptSignature)) {
+      dropTargetStage(ctx, stage, "auto_story_veto");
+      return { kind: "dropped", atomicAttempted: true };
     }
     return {
       kind: "atomic",
       atomic: {
-        stage, business, grant, targetId: stage.targetId,
-        clientTurnId: ctx.input.clientTurnId, requestFingerprint,
+        stage, business, expectedReceipt, portToken: Object.freeze({}), targetId: stage.targetId,
+        clientTurnId: ctx.input.clientTurnId, requestFingerprint, reservation,
       },
     };
   }
@@ -729,17 +802,24 @@ async function settleAtomicAutoStory(
     dropTargetStage(ctx, atomic.stage, "auto_story_veto");
     return false;
   }
-  const expected = {
-    roomId: ctx.s.roomId, causeId: `evt_conv_${ctx.input.clientTurnId}`, actorId: utterance.speaker,
-    expectedSeq: ctx.seq, plan, playerId: ctx.playerId, targetId: atomic.targetId,
-    clientTurnId: ctx.input.clientTurnId,
-    requestFingerprint: autoStoryRequestFingerprint(
-      ctx.s.roomId, ctx.input.clientTurnId, utterance, ctx.playerId, atomic.targetId,
-    ),
-    proposals: atomic.business,
-  };
-  if (expected.requestFingerprint !== atomic.requestFingerprint ||
-      !verifyRestrictedWriteGrantBinding(atomic.grant, expected)) {
+  const reservation = atomicReservationStillValid(ctx, plan, atomic.targetId);
+  const requestFingerprint = autoStoryRequestFingerprint(
+    ctx.s.roomId, ctx.input.clientTurnId, utterance, ctx.playerId, atomic.targetId,
+  );
+  const plannedBatch = atomicFinalBatch(ctx, atomic.stage, atomic.business, atomic.expectedReceipt);
+  if (!reservation || reservation !== atomic.reservation ||
+      requestFingerprint !== atomic.requestFingerprint || !plannedBatch) {
+    dropTargetStage(ctx, atomic.stage, "auto_story_veto");
+    return false;
+  }
+  const receiptSignature = proposalSignature(atomic.expectedReceipt);
+  const last = plannedBatch[plannedBatch.length - 1];
+  if (receiptSignature === undefined || !last || proposalSignature(last) !== receiptSignature) {
+    dropTargetStage(ctx, atomic.stage, "auto_story_veto");
+    return false;
+  }
+  if (plannedBatch.some((proposal, index) =>
+    index !== plannedBatch.length - 1 && proposalSignature(proposal) === receiptSignature)) {
     dropTargetStage(ctx, atomic.stage, "auto_story_veto");
     return false;
   }
@@ -748,7 +828,7 @@ async function settleAtomicAutoStory(
     result = await port.settle({
       roomId: ctx.s.roomId, state: ctx.state, session: ctx.s, clientTurnId: ctx.input.clientTurnId,
       seq: ctx.seq, playerId: ctx.playerId, utterance, plan, targetPublished: false,
-      atomic: { token: atomic.grant },
+      atomic: { token: atomic.portToken },
     });
   } catch {
     dropTargetStage(ctx, atomic.stage, "auto_story_veto");
@@ -756,17 +836,29 @@ async function settleAtomicAutoStory(
   }
   if (!result || typeof result !== "object" || result.kind !== "atomic_receipt" ||
       Object.keys(result).some((key) => key !== "kind" && key !== "token" && key !== "receipt") ||
-      result.token !== atomic.grant) {
+      result.token !== atomic.portToken) {
     dropTargetStage(ctx, atomic.stage, "auto_story_veto");
     return false;
   }
   const receipt = snapshotProposal(result.receipt);
-  if (!receipt || atomic.business.some((proposal) => proposalSignature(proposal) === proposalSignature(receipt)) ||
-      !verifyRestrictedWriteGrantBinding(result.token, expected)) {
+  if (!receipt || proposalSignature(receipt) !== receiptSignature ||
+      atomic.business.some((proposal) => proposalSignature(proposal) === receiptSignature)) {
     dropTargetStage(ctx, atomic.stage, "auto_story_veto");
     return false;
   }
-  ctx.restrictedWrites = atomic.grant;
+  const businessStart = plannedBatch.length - 1 - atomic.business.length;
+  const businessEnd = plannedBatch.length - 2;
+  const grant = sealRestrictedWriteGrant({
+    roomId: ctx.s.roomId, causeId: `evt_conv_${ctx.input.clientTurnId}`, actorId: utterance.speaker,
+    expectedSeq: ctx.seq, plan, playerId: ctx.playerId, targetId: atomic.targetId,
+    clientTurnId: ctx.input.clientTurnId, requestFingerprint,
+    batch: plannedBatch, businessStart, businessEnd,
+  });
+  if (!grant) {
+    dropTargetStage(ctx, atomic.stage, "auto_story_error");
+    return false;
+  }
+  ctx.restrictedWrites = grant;
   publishTargetStage(ctx, atomic.stage);
   ctx.proposals.push(...atomic.business, receipt);
   return true;
@@ -1091,7 +1183,10 @@ export async function runStep(
     targetPublished = await settleAtomicAutoStory(ctx, finalized.atomic, player.utterance);
   } else {
     targetPublished = finalized.kind === "published";
-    await settleAutoStory(ctx, player.utterance, targetPublished);
+    // 旧 B2 在目标沉默/未产生 stage、或 finalize 明确 veto 时仍要结算消费；
+    // 但 atomic 自身验收失败（无 reservation/空业务/坏 expectedReceipt）不得再让旧 settle 追回执。
+    const skipLegacySettle = finalized.kind === "dropped" && finalized.atomicAttempted === true;
+    if (targetPublished || !skipLegacySettle) await settleAutoStory(ctx, player.utterance, targetPublished);
   }
   const done = await commitStep(ctx, player.utterance);
   if (!done.ok) {

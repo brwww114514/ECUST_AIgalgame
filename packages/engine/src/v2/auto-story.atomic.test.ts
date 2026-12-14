@@ -70,9 +70,11 @@ const sceneAgent: SceneAgentPort = {
 class TestArbiter extends DefaultArbiter {
   failCommitOnce?: "E_PRECONDITION" | "E_STORE_FAULT";
   applies = 0;
+  lastCommit?: { ops: Proposal[]; cause: Envelope; opts: ArbiterApplyOptions };
   override async apply(roomId: RoomId, ops: Proposal[], cause: Envelope, opts: ArbiterApplyOptions = {}) {
     this.applies += 1;
     if (this.failCommitOnce && cause.id.startsWith("evt_conv_")) {
+      this.lastCommit = { ops: [...ops], cause, opts };
       const code = this.failCommitOnce;
       this.failCommitOnce = undefined;
       return {
@@ -96,7 +98,8 @@ class TestAudit implements AuditPort {
 
 type SettleMode =
   | "ok" | "throw" | "none" | "proposals" | "wrong_token" | "clone_token" | "stale_token"
-  | "empty_receipt" | "extra" | "multi_receipt" | "restricted_receipt" | "mutate";
+  | "empty_receipt" | "extra" | "multi_receipt" | "restricted_receipt" | "mutate"
+  | "wrong_receipt_value" | "wrong_receipt_key" | "wrong_receipt_entity" | "wrong_receipt_op";
 
 interface PortControl {
   finalizeResult?: AutoStoryFinalizeResult;
@@ -105,6 +108,8 @@ interface PortControl {
   staleToken?: object;
   reserve?: boolean;
   noSettle?: boolean;
+  omitExpectedReceipt?: boolean;
+  mutateReservation?: "replace" | "delete" | "state" | "state-inplace" | "seq";
 }
 
 class AtomicPort implements AutoStoryPort {
@@ -153,6 +158,19 @@ class AtomicPort implements AutoStoryPort {
 
   async finalize(input: AutoStoryFinalizeInput): Promise<AutoStoryFinalizeResult> {
     this.finalizes.push(input);
+    if (this.control.mutateReservation && input.plan.reservation) {
+      if (this.control.mutateReservation === "delete") {
+        delete (input.plan as { reservation?: unknown }).reservation;
+      } else if (this.control.mutateReservation === "replace") {
+        (input.plan as { reservation?: unknown }).reservation = { ...input.plan.reservation };
+      } else if (this.control.mutateReservation === "state") {
+        (input.plan.reservation as { state: unknown }).state = structuredClone(input.plan.reservation.state);
+      } else if (this.control.mutateReservation === "state-inplace") {
+        ((input.plan.reservation.state as unknown as { clock: { tick: number } }).clock).tick += 1;
+      } else {
+        (input.plan.reservation as { expectedSeq: number }).expectedSeq += 1;
+      }
+    }
     const mode = this.control.finalizeMode ?? "atomic";
     if (mode === "throw") throw new Error("finalize down");
     if (mode === "none") return { kind: "none" };
@@ -167,7 +185,15 @@ class AtomicPort implements AutoStoryPort {
           by: "test.auto", reason: "npc private",
         },
       ],
+      expectedReceipt: this.receipt(),
     };
+    if (result.kind === "atomic" && this.control.omitExpectedReceipt) {
+      const { expectedReceipt: _drop, ...withoutReceipt } = result;
+      return withoutReceipt as AutoStoryFinalizeResult;
+    }
+    if (result.kind === "atomic" && result.expectedReceipt === undefined) {
+      return { ...result, expectedReceipt: this.receipt() } as AutoStoryFinalizeResult;
+    }
     if (result.kind === "atomic") this.businessRef = result.proposals as Proposal[];
     return result;
   }
@@ -196,6 +222,30 @@ class AtomicPort implements AutoStoryPort {
       return {
         kind: "atomic_receipt", token: token!,
         receipt: { op: "attr.set", args: { entityId: PLR, key: "test_restricted", value: "forged" } },
+      };
+    }
+    if (mode === "wrong_receipt_value") {
+      return {
+        kind: "atomic_receipt", token: token!,
+        receipt: { op: "attr.set", args: { entityId: PLR, key: "test_receipt", value: "wrong" }, by: "test.auto", reason: "receipt" },
+      };
+    }
+    if (mode === "wrong_receipt_key") {
+      return {
+        kind: "atomic_receipt", token: token!,
+        receipt: { op: "attr.set", args: { entityId: PLR, key: "test_restricted", value: "receipt" }, by: "test.auto", reason: "receipt" },
+      };
+    }
+    if (mode === "wrong_receipt_entity") {
+      return {
+        kind: "atomic_receipt", token: token!,
+        receipt: { op: "attr.set", args: { entityId: MA, key: "test_receipt", value: "receipt" }, by: "test.auto", reason: "receipt" },
+      };
+    }
+    if (mode === "wrong_receipt_op") {
+      return {
+        kind: "atomic_receipt", token: token!,
+        receipt: { op: "entity.update", args: { entityId: PLR, key: "test_receipt", value: "receipt" }, by: "test.auto", reason: "receipt" },
       };
     }
     if (mode === "mutate" && this.businessRef) {
@@ -338,12 +388,10 @@ describe("G4-C2a 引擎：受限授权与原子终批", () => {
     expect(final.some((e) => (e.payload as { key?: string }).key === "test_receipt")).toBe(false);
   });
 
-  it("同批只授权业务段：回执里的伪造受限写入被 Arbiter 拒绝，整批不落", async () => {
+  it("终回执不等于 finalize 预绑定的 expectedReceipt：simulate 前整批拒绝", async () => {
     const f = await setup({ port: { settleMode: "restricted_receipt" } });
     const sent = vi.spyOn(f.budget, "recordSent");
     const events = await collect(f.host.run(f.session.id, { clientTurnId: "atomic-forged-receipt", utterance: ASK }));
-    expect(f.arbiter.applies).toBe(2);
-    expect(events.some((e) => e.type === "conversation.committed")).toBe(false);
     expect(utterances(events).some((d) => d.speaker === MA)).toBe(false);
     expect(sent).not.toHaveBeenCalledWith(ROOM, MA, "scene");
     const state = await f.store.snapshot(ROOM);
@@ -351,8 +399,81 @@ describe("G4-C2a 引擎：受限授权与原子终批", () => {
     expect(state.entities[PLR]!.attrs.test_restricted).toBeUndefined();
     expect(state.entities[PLR]!.attrs.test_receipt).toBeUndefined();
     const final = (await f.store.events(ROOM, 0)).filter((e) => e.causedBy === "evt_conv_atomic-forged-receipt");
-    expect(final).toHaveLength(0);
+    expect(final.some((e) => (e.payload as { key?: string }).key === "test_restricted")).toBe(false);
+    expect(final.some((e) => (e.payload as { key?: string }).key === "test_receipt")).toBe(false);
     expect(f.memory.all(ROOM).some((m) => m.ownerId === MA)).toBe(false);
+  });
+
+  it("无 prepare reservation：atomic finalize 不得授权，目标和业务都不落", async () => {
+    const f = await setup({ port: { reserve: false } });
+    const sent = vi.spyOn(f.budget, "recordSent");
+    const events = await collect(f.host.run(f.session.id, { clientTurnId: "atomic-no-reservation", utterance: ASK }));
+    expect(committed(events)).toBeDefined();
+    expect(f.port.finalizes).toHaveLength(1);
+    expect(f.port.settles).toHaveLength(0);
+    expect(utterances(events).some((d) => d.speaker === MA)).toBe(false);
+    expect(sent).not.toHaveBeenCalledWith(ROOM, MA, "scene");
+    const state = await f.store.snapshot(ROOM);
+    expect(state.entities[PLR]!.attrs.test_restricted).toBeUndefined();
+    expect(state.entities[PLR]!.attrs.test_receipt).toBeUndefined();
+    expect(f.memory.all(ROOM).some((m) => m.ownerId === MA)).toBe(false);
+  });
+
+  it.each([
+    "replace", "delete", "state", "state-inplace", "seq",
+  ] as const)("prepare 后改写/替换/删除 reservation（%s）：proof 失配，不授权", async (mode) => {
+    const f = await setup({ port: { mutateReservation: mode } });
+    const events = await collect(f.host.run(f.session.id, { clientTurnId: `atomic-reservation-${mode}`, utterance: ASK }));
+    expect(committed(events)).toBeDefined();
+    expect(f.port.finalizes).toHaveLength(1);
+    expect(f.port.settles).toHaveLength(0);
+    expect(utterances(events).some((d) => d.speaker === MA)).toBe(false);
+    const state = await f.store.snapshot(ROOM);
+    expect(state.entities[PLR]!.attrs.test_restricted).toBeUndefined();
+    expect(state.entities[PLR]!.attrs.test_receipt).toBeUndefined();
+  });
+
+  it("atomic finalize 缺 expectedReceipt：整批否决", async () => {
+    const f = await setup({ port: { omitExpectedReceipt: true } });
+    const events = await collect(f.host.run(f.session.id, { clientTurnId: "atomic-missing-expected", utterance: ASK }));
+    expect(committed(events)).toBeDefined();
+    expect(f.port.settles).toHaveLength(0);
+    expect(utterances(events).some((d) => d.speaker === MA)).toBe(false);
+    const state = await f.store.snapshot(ROOM);
+    expect(state.entities[PLR]!.attrs.test_restricted).toBeUndefined();
+    expect(state.entities[PLR]!.attrs.test_receipt).toBeUndefined();
+  });
+
+  it("atomic finalize 空业务提案：即使带 expectedReceipt 也整批否决", async () => {
+    const f = await setup({
+      port: {
+        finalizeResult: {
+          kind: "atomic", proposals: [],
+          expectedReceipt: { op: "attr.set", args: { entityId: PLR, key: "test_receipt", value: "receipt" } },
+        },
+      },
+    });
+    const events = await collect(f.host.run(f.session.id, { clientTurnId: "atomic-empty", utterance: ASK }));
+    expect(committed(events)).toBeDefined();
+    expect(f.port.settles).toHaveLength(0);
+    expect(utterances(events).some((d) => d.speaker === MA)).toBe(false);
+    const state = await f.store.snapshot(ROOM);
+    expect(state.entities[PLR]!.attrs.test_restricted).toBeUndefined();
+    expect(state.entities[PLR]!.attrs.test_receipt).toBeUndefined();
+  });
+
+  it.each([
+    "wrong_receipt_value", "wrong_receipt_key", "wrong_receipt_entity", "wrong_receipt_op",
+  ] as const)("终回执 %s：预期回执精确比对失败，整批不 simulate", async (mode) => {
+    const f = await setup({ port: { settleMode: mode } });
+    const events = await collect(f.host.run(f.session.id, { clientTurnId: `atomic-${mode}`, utterance: ASK }));
+    expect(utterances(events).some((d) => d.speaker === MA)).toBe(false);
+    const state = await f.store.snapshot(ROOM);
+    expect(state.entities[PLR]!.attrs.test_restricted).toBeUndefined();
+    expect(state.entities[PLR]!.attrs.test_receipt).toBeUndefined();
+    const final = (await f.store.events(ROOM, 0)).filter((e) => e.causedBy === `evt_conv_atomic-${mode}`);
+    expect(final.some((e) => (e.payload as { key?: string }).key === "test_restricted")).toBe(false);
+    expect(final.some((e) => (e.payload as { key?: string }).key === "test_receipt")).toBe(false);
   });
 
   it("业务提案在 finalize 后改 payload 不被采用（快照绑定）", async () => {
@@ -460,6 +581,46 @@ describe("G4-C2a 引擎：受限授权与原子终批", () => {
     expect(utterances(third).filter((d) => d.speaker === MA && d.to === PLR)).toHaveLength(1);
   });
 
+  it("封存后删回执/换序/追加/改 cause/模式/序号：simulate 前整批拒绝，原批重试仍有效", async () => {
+    const f = await setup();
+    f.arbiter.failCommitOnce = "E_STORE_FAULT";
+    const first = await collect(f.host.run(f.session.id, { clientTurnId: "atomic-batch-tamper", utterance: ASK }));
+    expect(committed(first)).toBeUndefined();
+    expect(f.port.settles).toHaveLength(1);
+    const captured = f.arbiter.lastCommit!;
+    const grant = captured.opts.restrictedWrites!;
+    const expectedSeq = captured.opts.expectedSeq!;
+    const before = (await f.store.events(ROOM, 0)).length;
+    const base = captured.ops;
+    const extra = { op: "attr.set", args: { entityId: PLR, key: "test_restricted", value: "extra" } } as Proposal;
+    const variants: Array<{
+      name: string; ops: Proposal[]; cause: Envelope; opts: ArbiterApplyOptions;
+    }> = [
+      { name: "drop-receipt", ops: base.slice(0, -1), cause: captured.cause, opts: { expectedSeq } },
+      { name: "reorder", ops: [...base].reverse(), cause: captured.cause, opts: { expectedSeq } },
+      { name: "append", ops: [...base, extra], cause: captured.cause, opts: { expectedSeq } },
+      { name: "cause-type", ops: base, cause: { ...captured.cause, type: "story.verify" }, opts: { expectedSeq } },
+      { name: "mode", ops: base, cause: captured.cause, opts: { expectedSeq, mode: "partial" } },
+      { name: "cause-seq", ops: base, cause: { ...captured.cause, seq: captured.cause.seq + 1 }, opts: { expectedSeq } },
+      { name: "expected-seq", ops: base, cause: captured.cause, opts: { expectedSeq: expectedSeq + 1 } },
+    ];
+    for (const variant of variants) {
+      const result = await f.arbiter.apply(ROOM, variant.ops, variant.cause, {
+        ...variant.opts, restrictedWrites: grant,
+      });
+      expect(result.ok, variant.name).toBe(false);
+    }
+    expect((await f.store.events(ROOM, 0)).length).toBe(before);
+    expect((await f.store.snapshot(ROOM)).entities[PLR]!.attrs.test_restricted).toBeUndefined();
+
+    const retry = await collect(f.host.run(f.session.id, { clientTurnId: "atomic-batch-tamper", utterance: ASK }));
+    expect(committed(retry)).toBeDefined();
+    expect(utterances(retry).filter((d) => d.speaker === MA && d.to === PLR)).toHaveLength(1);
+    const state = await f.store.snapshot(ROOM);
+    expect(state.entities[PLR]!.attrs.test_restricted).toBe("business");
+    expect(state.entities[PLR]!.attrs.test_receipt).toBe("receipt");
+  });
+
   it("flush 中断后同 ID 重试：已应用批次不重写，冷却只记一次", async () => {
     const f = await setup();
     const sent = vi.spyOn(f.budget, "recordSent");
@@ -526,7 +687,7 @@ describe("G4-C2a 引擎：受限授权与原子终批", () => {
       expectedSeq: seq, restrictedWrites: {} as never,
     });
     expect(forged.ok).toBe(false);
-    expect(JSON.stringify(forged.rejected)).toContain("E_FORBIDDEN");
+    expect(forged.error?.code).toBe("E_FORBIDDEN");
     expect((await f.store.snapshot(ROOM)).entities[PLR]!.attrs.test_restricted).toBeUndefined();
   });
 
@@ -537,7 +698,15 @@ describe("G4-C2a 引擎：受限授权与原子终批", () => {
     }],
   ] as const)("%s：受限能力只允许准确 attr.set 业务段", async (_name, badProposal) => {
     const f = await setup({
-      port: { finalizeResult: { kind: "atomic", proposals: [badProposal as Proposal] } },
+      port: {
+        finalizeResult: {
+          kind: "atomic", proposals: [badProposal as Proposal],
+          expectedReceipt: {
+            op: "attr.set", args: { entityId: PLR, key: "test_receipt", value: "receipt" },
+            by: "test.auto", reason: "receipt",
+          },
+        },
+      },
     });
     const events = await collect(f.host.run(f.session.id, { clientTurnId: "atomic-bypass", utterance: ASK }));
     expect(events.some((e) => e.type === "conversation.committed")).toBe(false);

@@ -69,6 +69,8 @@ class AtomicT3ProbePort implements AutoStoryPort {
   readonly typedPlans: T3AutoPlan[] = [];
   readonly finalizeChecks: Array<ReturnType<typeof checkT3CompleteDelivery>> = [];
   forgedReceipt = false;
+  reserve = true;
+  emptyAtomic = false;
   private readonly plans = new WeakMap<AutoStoryPlan, { inner: AutoStoryPlan; typed: T3AutoPlan }>();
 
   constructor(private readonly inner: StoryT3AutoAttemptPort) {}
@@ -83,7 +85,7 @@ class AtomicT3ProbePort implements AutoStoryPort {
       targetId: result.plan.targetId,
       plan: typed,
       ...(story ? { story } : {}),
-      ...(result.plan.reservation ? { reservation: result.plan.reservation } : {}),
+      ...(this.reserve && result.plan.reservation ? { reservation: result.plan.reservation } : {}),
     };
     this.plans.set(outer, { inner: result.plan, typed });
     return { kind: "plan", plan: outer };
@@ -106,12 +108,15 @@ class AtomicT3ProbePort implements AutoStoryPort {
     if (!player || !target) return { kind: "veto" };
     const points = readT3Points(player.attrs[T3_POINTS_ATTR]);
     if (!points.ok) return { kind: "veto" };
+    const expectedReceipt = this.inner.committedReceiptFor(bound.inner);
+    if (!expectedReceipt) return { kind: "veto" };
+    if (this.emptyAtomic) return { kind: "atomic", proposals: [], expectedReceipt };
     try {
       const business = buildT3Business({
         player, state: input.state, task: T3_TASK, target, prior: points.points, transition,
       }, { by: "story.auto" });
       if (business.proposals.length === 0) return { kind: "none" };
-      return { kind: "atomic", proposals: business.proposals };
+      return { kind: "atomic", proposals: business.proposals, expectedReceipt };
     } catch {
       return { kind: "veto" };
     }
@@ -137,9 +142,11 @@ class AtomicT3ProbePort implements AutoStoryPort {
   }
 }
 
-function installProbe(forgedReceipt = false): AtomicT3ProbePort {
+function installProbe(opts: { forgedReceipt?: boolean; reserve?: boolean; emptyAtomic?: boolean } = {}): AtomicT3ProbePort {
   const probe = new AtomicT3ProbePort(new StoryT3AutoAttemptPort(f.deps));
-  probe.forgedReceipt = forgedReceipt;
+  probe.forgedReceipt = opts.forgedReceipt ?? false;
+  probe.reserve = opts.reserve ?? true;
+  probe.emptyAtomic = opts.emptyAtomic ?? false;
   f.deps.conversation!.host.setAutoStory(probe);
   return probe;
 }
@@ -231,7 +238,7 @@ describe("G4-C2a 测试装配：真实 HTTP/host/Arbiter/FileStore 原子终批"
     dataDir = await mkdtemp(join(tmpdir(), "g4-c2a-http-forged-"));
     f = await boot(dataDir, undefined, { g4B2: true });
     await setupT3(f);
-    const probe = installProbe(true);
+    const probe = installProbe({ forgedReceipt: true });
     installModel({ kind: "speak", content: PARTIAL_REPLY });
     installJudge(answers(hit, miss, none, supportHit));
     const baselineEvents = (await events(f)).length;
@@ -244,8 +251,31 @@ describe("G4-C2a 测试装配：真实 HTTP/host/Arbiter/FileStore 原子终批"
     expect(state.entities[f.actorId]!.attrs[T3_POINTS_ATTR]).toBeUndefined();
     expect(state.entities[f.actorId]!.attrs.story_step).toBe(T3_STEP);
     const newEvents = (await events(f)).slice(baselineEvents);
-    expect(newEvents.some((event) => event.causedBy === "evt_conv_auto-forged-receipt")).toBe(false);
     expect(newEvents.some((event) => (event.payload as { key?: string }).key === "story_verify_receipt")).toBe(false);
+    expect(newEvents.some((event) => (event.payload as { key?: string }).key === T3_POINTS_ATTR)).toBe(false);
     expect(newEvents.filter((event) => (event.payload as { key?: string }).key === AUTO_ATTEMPT_ATTR)).toHaveLength(1);
+  }, 60_000);
+
+  it("真实许可计划的 atomic 空提案也整批拒绝，不绕过 disclosure 门禁", async () => {
+    dataDir = await mkdtemp(join(tmpdir(), "g4-c2a-http-empty-"));
+    f = await boot(dataDir, undefined, { g4B2: true });
+    await setupT3(f);
+    const probe = installProbe({ emptyAtomic: true });
+    installModel({ kind: "speak", content: PARTIAL_REPLY });
+    installJudge(answers(hit, miss, none, supportHit));
+    const baselineEvents = (await events(f)).length;
+
+    const res = await chat(CONTENT, "auto-empty-atomic");
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.body).not.toContain(PARTIAL_REPLY);
+    expect(probe.typedPlans).toHaveLength(1);
+    const state = await snapshot(f);
+    expect(state.entities[f.actorId]!.attrs[T3_POINTS_ATTR]).toBeUndefined();
+    expect(state.entities[f.actorId]!.attrs.story_step).toBe(T3_STEP);
+    expect(state.entities[T3_TARGET_ID]!.attrs.story_testimony ?? "").toBe("");
+    const newEvents = (await events(f)).slice(baselineEvents);
+    expect(newEvents.filter((event) => (event.payload as { key?: string }).key === AUTO_ATTEMPT_ATTR)).toHaveLength(1);
+    expect(newEvents.some((event) => (event.payload as { key?: string }).key === "story_verify_receipt")).toBe(false);
+    expect(newEvents.some((event) => event.causedBy === "evt_conv_auto-empty-atomic")).toBe(true);
   }, 60_000);
 });

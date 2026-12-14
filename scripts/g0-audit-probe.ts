@@ -136,6 +136,17 @@ function rejectJudge() {
   } }) };
 }
 
+function isCandidateQuestions(questions: Record<string, unknown>): boolean {
+  return Object.prototype.hasOwnProperty.call(questions, "support");
+}
+
+function candidateAnswers(hit: boolean): Record<string, unknown> {
+  const yes = { choice: "hit", probabilities: { hit: 0.99, miss: 0.01 } };
+  const no = { choice: "miss", probabilities: { hit: 0.01, miss: 0.99 } };
+  const x = { choice: "none", probabilities: { none: 0.9, reverse: 0.05, deny: 0.05 } };
+  return { A: hit ? yes : no, B: hit ? yes : no, X: x, support: hit ? yes : no };
+}
+
 let runtime = await makeApp();
 let { app, deps, llm } = runtime;
 try {
@@ -196,7 +207,7 @@ try {
   // ---------------------------------------------------------------- 2) 同 ID 拒绝重放
   await inspect(app, path, "t1", "lib_stretcher");
   let rejectCalls = 0;
-  deps.storyJudge = { decide: async () => { rejectCalls += 1; return rejectJudge().decide(); } };
+  deps.storyJudge = { decide: async (_context: Record<string, unknown>, questions: Record<string, unknown>) => { rejectCalls += 1; return isCandidateQuestions(questions) ? { answers: candidateAnswers(false) } : rejectJudge().decide(); } };
   const rejectText = "我把工作证给你看：周文英今晚在这里值班吗？";
   await verify(app, path, { step: "t1", target: "npc_closed_lin", text: rejectText, clientTurnId: "probe-reject-same" });
   await verify(app, path, { step: "t1", target: "npc_closed_lin", text: rejectText, clientTurnId: "probe-reject-same" });
@@ -210,7 +221,7 @@ try {
 
   // ---------------------------------------------------------------- 3) 接受 + 同 ID 接受重放
   let acceptCalls = 0;
-  deps.storyJudge = { decide: async () => { acceptCalls += 1; return acceptJudge().decide(); } };
+  deps.storyJudge = { decide: async (_context: Record<string, unknown>, questions: Record<string, unknown>) => { acceptCalls += 1; return isCandidateQuestions(questions) ? { answers: candidateAnswers(true) } : acceptJudge().decide(); } };
   const beforeAcceptIds = new Set((await deps.store.events(roomId, 0)).map((entry) => entry.id));
   const acceptText = "我把工作证给你看：上面写着周文英，五十二岁，闭架库管理员。她今晚是在这里值班吗？";
   const accept1 = await verify(app, path, { step: "t1", target: "npc_closed_lin", text: acceptText, clientTurnId: "probe-accept-t1" });

@@ -43,6 +43,20 @@ export interface VerifyResult {
   proposals?: Proposal[];
 }
 
+export interface ClosedVerifyPreflight {
+  task: (typeof closedTasks)[number];
+  index: number;
+  target: Entity | undefined;
+  evidence: { id: string; name: string; text: string }[];
+  knownEvidence: { id: string; name: string; text: string }[];
+  taskNumber: number;
+  background: string[];
+}
+
+export type ClosedVerifyPreflightResult =
+  | { ok: true; preflight: ClosedVerifyPreflight }
+  | { ok: false; code: string; message: string; retryable: false };
+
 const ACCEPT_MIN = 0.6;
 // Jev 的 noul 概率对中文同义改写有约 ±0.1 的抖动；0.5 仍能挡住“只复述/漏一半”（通常 ≤0.05），
 // 又不会把完整但措辞不同的正确陈述误杀。
@@ -50,6 +64,65 @@ const NUOL_MIN = 0.5;
 
 function fail(code: string, message: string, retryable = true): VerifyResult {
   return { ok: false, code, message, retryable };
+}
+
+/**
+ * 纯前置：只读当前权威状态，不调用模型，也不看历史。旧 t1/t2/t4 与 t3 共用，
+ * 避免新分支重抄剧本/地点/目标/证据检查。
+ */
+export function verifyClosedStacksPreflight(
+  state: Readonly<WorldState>,
+  player: Entity,
+  input: { step: string; target?: string; text: string },
+): ClosedVerifyPreflightResult {
+  if (!hasClosedStacks(player)) return { ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。", retryable: false };
+  const { step, index, ending } = closedProgress(player);
+  const task = closedTasks[index];
+  if (ending || !task) return { ok: false, code: "E_PRECONDITION", message: "调查已经结束。", retryable: false };
+  if (input.step !== step) return { ok: false, code: "E_PRECONDITION", message: "调查步骤已经改变，请刷新后重试。", retryable: false };
+  if (task.choiceReplies) return { ok: false, code: "E_PRECONDITION", message: "最后一步请使用结局选项确认。", retryable: false };
+  const { locId, presentIds } = state.room.scene;
+  if (!presentIds.includes(player.id)) return { ok: false, code: "E_PRECONDITION", message: "你需要先到达调查场景。", retryable: false };
+  if (locId !== task.doneAtLoc) return { ok: false, code: "E_PRECONDITION", message: `先去${task.location}。`, retryable: false };
+  let target: Entity | undefined;
+  if (task.doneOnTalk) {
+    target = state.entities[input.target ?? ""];
+    if (!target || target.kind !== "npc" || target.id !== task.doneOnTalk) {
+      return { ok: false, code: "E_PRECONDITION", message: "请找当前行动指定的在场人物核对。", retryable: false };
+    }
+    if (!presentIds.includes(target.id) || target.status !== "active") {
+      return { ok: false, code: "E_PRECONDITION", message: "这个人现在不在你面前。", retryable: false };
+    }
+  } else if (input.target) {
+    return { ok: false, code: "E_PRECONDITION", message: "这一步不需要找人对质，请直接核对证据。", retryable: false };
+  }
+  if (input.text.trim().length === 0) return { ok: false, code: "E_PRECONDITION", message: "把你核对的事实说出来。", retryable: false };
+  const held = heldEvidence(player);
+  const missing = task.requires.filter((evidenceId) => !held.has(evidenceId));
+  if (missing.length > 0) {
+    return {
+      ok: false, code: "E_PRECONDITION",
+      message: `还缺证据：${missing.map((evidenceId) => closedEvidence.get(evidenceId)?.name ?? evidenceId).join("、")}。`,
+      retryable: false,
+    };
+  }
+  for (const evidenceId of task.requires) {
+    if (!canShowEvidence(evidenceId, input.target)) {
+      return { ok: false, code: "E_PRECONDITION", message: "这份证据不能出示给这个人。", retryable: false };
+    }
+  }
+  const evidence = task.requires.map((evidenceId) => {
+    const entry = closedEvidence.get(evidenceId)!;
+    return { id: entry.id, name: entry.name, text: entry.text };
+  });
+  const knownEvidence = [...held]
+    .map((evidenceId) => closedEvidence.get(evidenceId))
+    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+    .map((entry) => ({ id: entry.id, name: entry.name, text: entry.text }));
+  const background = [task.clue, task.detail].filter(
+    (entry): entry is string => typeof entry === "string" && entry.length > 0,
+  );
+  return { ok: true, preflight: { task, index, target, evidence, knownEvidence, taskNumber: index + 1, background } };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -204,53 +277,15 @@ export async function verifyClosedStacks(
   player: Entity,
   input: { step: string; target?: string; text: string },
   deps: VerifyDeps,
+  prepared?: ClosedVerifyPreflight,
 ): Promise<VerifyResult> {
-  if (!hasClosedStacks(player)) return fail("E_PRECONDITION", "这个房间没有《闭架》调查。", false);
-  const { step, index, ending } = closedProgress(player);
-  const task = closedTasks[index];
-  if (ending || !task) return fail("E_PRECONDITION", "调查已经结束。", false);
-  if (input.step !== step) return fail("E_PRECONDITION", "调查步骤已经改变，请刷新后重试。", false);
-  if (task.choiceReplies) return fail("E_PRECONDITION", "最后一步请使用结局选项确认。", false);
-  const { locId, presentIds } = state.room.scene;
-  if (!presentIds.includes(player.id)) return fail("E_PRECONDITION", "你需要先到达调查场景。", false);
-  if (locId !== task.doneAtLoc) return fail("E_PRECONDITION", `先去${task.location}。`, false);
-  if (task.doneOnTalk) {
-    const target = state.entities[input.target ?? ""];
-    if (!target || target.kind !== "npc" || target.id !== task.doneOnTalk) {
-      return fail("E_PRECONDITION", "请找当前行动指定的在场人物核对。", false);
-    }
-    if (!presentIds.includes(target.id) || target.status !== "active") {
-      return fail("E_PRECONDITION", "这个人现在不在你面前。", false);
-    }
-  } else if (input.target) {
-    return fail("E_PRECONDITION", "这一步不需要找人对质，请直接核对证据。", false);
-  }
-  if (input.text.trim().length === 0) return fail("E_PRECONDITION", "把你核对的事实说出来。", false);
-  const held = heldEvidence(player);
-  const missing = task.requires.filter((evidenceId) => !held.has(evidenceId));
-  if (missing.length > 0) {
-    return fail("E_PRECONDITION", `还缺证据：${missing.map((evidenceId) => closedEvidence.get(evidenceId)?.name ?? evidenceId).join("、")}。`, false);
-  }
-  for (const evidenceId of task.requires) {
-    if (!canShowEvidence(evidenceId, input.target)) {
-      return fail("E_PRECONDITION", `这份证据不能出示给这个人。`, false);
-    }
-  }
+  const pre = prepared
+    ? { ok: true as const, preflight: prepared }
+    : verifyClosedStacksPreflight(state, player, input);
+  if (!pre.ok) return fail(pre.code, pre.message, false);
   if (!deps.judge) return fail("E_JEV_UNAVAILABLE", "核对服务未配置，暂时无法判定；可以继续聊天。", true);
 
-  const evidence = task.requires.map((evidenceId) => {
-    const entry = closedEvidence.get(evidenceId)!;
-    return { id: entry.id, name: entry.name, text: entry.text };
-  });
-  // 玩家此前通过查看道具/拿到证词已经知道的内容，也应作为判定依据；
-  // 否则会把“上一句刚由 NPC 交付、这一句据此追问”误判成无依据猜测。
-  const knownEvidence = [...held]
-    .map((evidenceId) => closedEvidence.get(evidenceId))
-    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
-    .map((entry) => ({ id: entry.id, name: entry.name, text: entry.text }));
-  const target = task.doneOnTalk ? state.entities[task.doneOnTalk] : undefined;
-  const taskNumber = index + 1;
-  const background = [task.clue, task.detail].filter((entry): entry is string => typeof entry === "string" && entry.length > 0);
+  const { task, target, evidence, knownEvidence, taskNumber, background } = pre.preflight;
   let answers: Record<string, unknown>;
   try {
     const decision = await deps.judge.decide(

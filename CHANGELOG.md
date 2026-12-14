@@ -1,5 +1,15 @@
 # 更新日志
 
+## 未发布 — 闭架 G3.2b-C3（t3 单入口上线、v2 结果与桥接接线）
+
+- `/story/verify` 统一改用 `inspectVerifyReceiptDetailed`：v1 accepted/rejected 保持原语义；v2 同 ID 重放返回原 `result` 与 `accepted`（只有 complete 为 true），不再走 C1 的“遇 v2 一律 409”窄接口。同 ID 改原文/目标/步骤仍 409，零 Jev、零写入；v1 重放响应不含 `result`，旧客户端忽略新字段即可。
+- 从 `verifyClosedStacks` 抽出唯一共享 preflight（剧本、当前任务/非结局、玩家在场与地点、指定在场 active NPC、必需 heldEvidence 与 `showTo`、原话），先跑前置再按权威当前任务分支；只有 t3 且请求匹配才进入候选判定，其他任务保持旧问法与返回。
+- t3 候选接线复用同一房间锁、`expectedSeq`、状态快照、EventLog 与真实 host 会话副本；`readT3BridgeSourceFrom` 不再二次 tryAcquire。C2b 桥接最多最近 1 轮（earlier 空），当前原话只在 state.utterance 出现一次；冻结 `decideCandidate` 一次 → `transitionCandidate` → `buildT3Batch`，无旧 context/fallback/自动重试/多 NPC 判定。模型只看到六键 state 与 A/B/X/support 四题。
+- 仅一次 `Arbiter.apply(expectedSeq)`：partial 写点+末条 v2 回执；unchanged/clarify/conflict 只写回执保留点；complete 写 step t4、证据/证词、本人与陈默各一条记忆、非空点清空、末条回执；不额外拼 v1 回执。cause 为 `story.verify`，id 与构造时一致。失败保持原错误码/HTTP 语义，不落成拒绝回执。
+- 响应 v2 增加可选 `result` 五枚举；partial/unchanged/clarify/conflict 的 facts 只由固定安全映射生成，不显示点编号/分数/谜底并明确未承认；complete 首次保留 gateReply 与正式证词，重放只给已提交提示。`CONTRACT_VERSION` 保持 4.0.0（无新 op/Envelope/错误码，旧客户端可忽略可选字段；v2 回执与桥接是内部行为）。
+- 验证：真实 `createApp`/`registerRoutes`/`FileStore`/`Arbiter` 的 t3 HTTP 测试覆盖 partial/complete、A→B、A/B 上下文、unchanged/clarify/conflict、v2 同 ID typed 重放、重启重放、改原文/目标/步骤、v1 旧 t3 回放、坏 points、无 judge/错误目标/房间锁/并发、timeout/unavailable/invalid、apply 失败重试、出站脱敏；另用真实 `OpenRouterDecisionsClient`+虚拟 key/fetch 拦截核对 wire 六键四题、单次调用与落库。受影响旧测试的 t3 替身按真实四题分派。定向、全量单 worker、typecheck、contract、G0 strict、diff --check。
+- 尚未覆盖：T20/T24 之外 41 样本与 T28 不适用，整表与真实 Jev 留待后续分段；C4/C5/C6/G4 未进入。
+
 ## 未发布 — 闭架 G3.2b-C1（t3 私有进度、v2 回执与原子批次基础）
 
 - 新增私有玩家属性 `story_t3_points`（plr string secret hidden 默认空，`writableBy:"story.verify"`）：只表示本人 t3 已取得单点（空/A/B），不代表证据已展示、NPC 记忆或当前话题；真实读值仅允许缺省/空/A/B，其他 `E_PRECONDITION`，不能兜底；旧档缺值按空。与回执同口径在所有玩家可读出口剥离。

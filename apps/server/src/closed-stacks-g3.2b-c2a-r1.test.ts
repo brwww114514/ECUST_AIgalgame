@@ -12,6 +12,7 @@ import {
 } from "./closed-stacks-g3.2b-c1-fixture.ts";
 import { T3_TARGET_ID } from "./story-verify-receipt-v2.ts";
 import { transitionCandidate } from "../../../content/story/closed-stacks/closed-stacks-t3-candidate.ts";
+import { isT3CandidateQuestions, t3UnchangedAnswers } from "./closed-stacks-t3-test-answers.ts";
 import type { T3BridgeInput, T3BridgeResult } from "./story-t3-bridge.ts";
 import { readT3BridgeHistory } from "./story-t3-bridge.ts";
 import { readT3BridgeSource } from "./story-t3-bridge-source.ts";
@@ -330,16 +331,21 @@ describe("G3.2b-C2a-R1 回归（真实房副本）", () => {
       installModel(f);
       await chat(f, "你下午是不是用我的卡进了侧门？", "r1-replay-chat");
       f.deps.storyJudge = {
-        decide: async () => ({ answers: { verdict: { choice: "reject", probabilities: { accept: 0 } }, complete: 0 } }),
+        decide: async (_context: Record<string, unknown>, questions: Record<string, unknown>) =>
+          isT3CandidateQuestions(questions)
+            ? { answers: t3UnchangedAnswers() }
+            : { answers: { verdict: { choice: "reject", probabilities: { accept: 0 } }, complete: 0 } },
       };
       const payload = { step: "t3", target: T3_TARGET_ID, text: "陈默，你下午到底做什么去了？", clientTurnId: "r1-replay-verify" };
       const first = await verify(f, payload);
       expect(first.statusCode, first.body).toBe(200);
+      expect(first.json()).toMatchObject({ result: "unchanged", accepted: false });
       const count = (await events(f)).length;
       expect(bridge(await realInput(f)).history).toEqual([]);
       expect(bridge(await realInput(f)).barrier?.code).toBe("latest_verify");
       const replay = await verify(f, payload);
-      expect([200, 409]).toContain(replay.statusCode);
+      expect(replay.statusCode, replay.body).toBe(200);
+      expect(replay.json()).toMatchObject({ result: "unchanged", accepted: false, replay: true });
       expect((await events(f)).length).toBe(count);
       expect(bridge(await realInput(f)).barrier?.code).toBe("latest_verify");
 

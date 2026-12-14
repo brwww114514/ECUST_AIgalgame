@@ -12,6 +12,7 @@ import { loadConversationPolicy } from "../../../packages/engine/src/v2/delivery
 import { closedProps, closedTasks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
 import { recentOf } from "../../../packages/engine/src/v2/conversation.step.ts";
+import { isT3CandidateQuestions, t3CompleteAnswers } from "./closed-stacks-t3-test-answers.ts";
 import {
   SILENT, actorsOf, bodiesInPlayerInput, boot, deliveriesTo, headers, historySection, move, only, post, readLog, readSnapshotFile, thisRound,
   restart, say, sseEvents, type Call, type Fx, type ModelReply,
@@ -40,7 +41,10 @@ const outcomeOf = (events: ReturnType<typeof sseEvents>, npcId: string) => {
   return (committed?.data.outcomes as Array<{ npcId: string; kind: string; reason?: string }> | undefined)?.find((o) => o.npcId === npcId);
 };
 const accept = () => ({
-  decide: async () => ({ answers: { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1, grounded: 1 } }),
+  decide: async (_context: Record<string, unknown>, questions: Record<string, unknown>) => {
+    if (isT3CandidateQuestions(questions)) return { answers: t3CompleteAnswers() };
+    return { answers: { verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1, grounded: 1 } };
+  },
 });
 async function inspect(f: Fx, step: string, propId: string): Promise<void> {
   const res = await f.app.inject({ method: "POST", url: `${f.path}/story/inspect`, headers, payload: { step, propId } });

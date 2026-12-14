@@ -299,6 +299,19 @@ function inspectDetailed(
     return { kind: "conflict", message: "核对回执缺失或矛盾，请刷新后重试。" };
   }
   const { event, receipt } = matches[0]!;
+  // v2 只走共享的 batch 校验一次；不要在这里再重复扫描 cause/seq/末条。
+  if (receipt.v === 2) {
+    if (receipt.k !== key.digest || receipt.s !== key.scope || receipt.fp !== key.fingerprint || receipt.step !== expectation.step) {
+      return {
+        kind: "conflict",
+        message: "同一 clientTurnId 的核对请求内容与已提交记录不一致，请刷新后使用新的 clientTurnId。",
+      };
+    }
+    const batch = inspectT3BatchEvent(events, event, receipt, expectation);
+    return batch.ok
+      ? { kind: "v2", accepted: receipt.r === "complete", result: batch.result, feedback: batch.feedback }
+      : { kind: "conflict", message: batch.message };
+  }
   if (event.roomId !== expectation.roomId || event.actorId !== expectation.actorId) {
     return { kind: "conflict", message: "核对回执不属于当前房间或角色，不能重放。" };
   }
@@ -356,11 +369,6 @@ function inspectDetailed(
     };
   }
   const others = same.filter((entry) => entry !== event);
-  if (receipt.v === 2) {
-    const batch = inspectT3BatchEvent(events, event, receipt, expectation);
-    if (!batch.ok) return { kind: "conflict", message: batch.message };
-    return { kind: "v2", accepted: receipt.r === "complete", result: batch.result, feedback: batch.feedback };
-  }
   return inspectV1Batch(others, receipt, expectation);
 }
 

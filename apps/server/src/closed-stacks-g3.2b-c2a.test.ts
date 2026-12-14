@@ -8,9 +8,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   boot, setupT3, post, move, verify, prepare, apply, events, closeAndRemove,
-  answers, hit, miss, none, supportHit, type Fx,
+  answers, hit, miss, none, supportHit, expectation, type Fx,
 } from "./closed-stacks-g3.2b-c1-fixture.ts";
 import { T3_TARGET_ID } from "./story-verify-receipt-v2.ts";
+import { verifyCauseId, verifyReceiptProposal } from "./story-verify-receipt.ts";
 import { transitionCandidate, decideCandidate, CANDIDATE_QUESTIONS } from "../../../content/story/closed-stacks/closed-stacks-t3-candidate.ts";
 import {
   readT3BridgeHistory, buildT3BridgeCandidateRequest, type T3BridgeInput, type T3BridgeResult,
@@ -260,15 +261,15 @@ describe("G3.2b-C2a 只读桥接（真实 HTTP → host/recent + EventLog）", (
       await setupT3(f1);
       installModel(f1, "broadcast");
       await chat(f1, "你下午是不是用我的卡进了侧门？", "c2a-v1-q");
-      const judge = f1.deps.storyJudge!;
-      f1.deps.storyJudge = {
-        decide: async () => ({ answers: { verdict: { choice: "reject", probabilities: { accept: 0 } }, complete: 0 } }),
-      };
-      const rejected = await verify(f1, {
-        step: "t3", target: T3_TARGET_ID, text: "陈默，你下午到底做什么去了？", clientTurnId: "c2a-v1",
-      });
-      expect(rejected.statusCode, rejected.body).toBe(200);
-      expect(rejected.json().accepted).toBe(false);
+      const exp = expectation(f1, "c2a-v1", { text: "陈默，你下午到底做什么去了？" });
+      const seq = await (f1.deps.store as unknown as { load(roomId: string): Promise<number> }).load(f1.roomId);
+      const v1 = verifyReceiptProposal(exp, { accepted: false, feedback: "rejected" });
+      const applied = await f1.deps.arbiter.apply(f1.roomId, [v1.proposal], {
+        v: 1, id: verifyCauseId(f1.roomId, seq, 1_800_000_000_000 + seq), roomId: f1.roomId,
+        seq: seq + 1, ts: 1_800_000_000_000 + seq, actorId: f1.actorId, type: "story.verify",
+        payload: { step: "t3", target: T3_TARGET_ID, clientTurnId: "c2a-v1" },
+      }, { expectedSeq: seq });
+      expect(applied.ok, JSON.stringify(applied)).toBe(true);
       const last = await events(f1);
       const latest = last.at(-1)!;
       const b = await bridge(f1);
@@ -276,7 +277,6 @@ describe("G3.2b-C2a 只读桥接（真实 HTTP → host/recent + EventLog）", (
       expect(b.result.barrier?.code).toBe("latest_verify");
       expect(b.result.barrier?.detail).toContain("v1_rejected");
       expect(latest.seq).toBe(b.input.currentSeq);
-      void judge;
     } finally {
       await closeAndRemove(f1, dirA);
     }

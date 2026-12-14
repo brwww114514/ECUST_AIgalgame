@@ -206,7 +206,7 @@ async function closeAndRemove(f: Fx, dataDir: string): Promise<void> {
 }
 
 describe("G3.2b-C1 t3 私有进度与 v2 批次", () => {
-  it("partial A：真实批次落点+回执；旧路由遇 v2 409；出站与模型请求不泄露", async () => {
+  it("partial A：真实批次落点+回执；同 ID 改走 typed 重放且零判定；出站与模型请求不泄露", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "galgame-g32b-c1-a-"));
     const f = await boot(dataDir);
     try {
@@ -234,18 +234,19 @@ describe("G3.2b-C1 t3 私有进度与 v2 批次", () => {
       expect(detailed).toMatchObject({ kind: "v2", accepted: false, result: "partial", feedback: "partial_a" });
 
       const before = all.length;
+      const decide = vi.spyOn(f.deps.storyJudge!, "decide");
       const old = await verify(f, {
         step: "t3", target: T3_TARGET_ID, text: prepared.expectation.text, clientTurnId: "c1-a",
       });
-      expect(old.statusCode, old.body).toBe(409);
+      expect(old.statusCode, old.body).toBe(200);
+      expect(old.json()).toMatchObject({ replay: true, result: "partial", accepted: false });
+      expect(decide).not.toHaveBeenCalled();
       const changed = await verify(f, {
         step: "t3", target: T3_TARGET_ID, text: `${prepared.expectation.text}改`, clientTurnId: "c1-a",
       });
       expect(changed.statusCode, changed.body).toBe(409);
-      const newId = await verify(f, {
-        step: "t3", target: T3_TARGET_ID, text: "陈默，你下午到底去做什么了？", clientTurnId: "c1-a-new",
-      });
-      expect(newId.statusCode, newId.body).toBe(409);
+      expect(decide).not.toHaveBeenCalled();
+      decide.mockRestore();
       expect((await events(f)).length).toBe(before);
 
       const stateRes = await get(f, `${f.path}/state`);
@@ -390,7 +391,8 @@ describe("G3.2b-C1 t3 私有进度与 v2 批次", () => {
       const old = await verify(f, {
         step: "t3", target: T3_TARGET_ID, text: partial.expectation.text, clientTurnId: "c1-keep-1",
       });
-      expect(old.statusCode, old.body).toBe(409);
+      expect(old.statusCode, old.body).toBe(200);
+      expect(old.json()).toMatchObject({ replay: true, result: "partial", accepted: false });
       const detailOld = inspectVerifyReceiptDetailed(all, receiptRawOf(all), partial.expectation);
       expect(detailOld).toMatchObject({ kind: "v2", result: "partial", feedback: "partial_a" });
       const detailConflict = inspectVerifyReceiptDetailed(all, receiptRawOf(all), conflict.expectation);
@@ -572,7 +574,8 @@ describe("G3.2b-C1 t3 私有进度与 v2 批次", () => {
       const t3Old = await verify(f, {
         step: "t3", target: T3_TARGET_ID, text: partial.expectation.text, clientTurnId: "mix-t3",
       });
-      expect(t3Old.statusCode, t3Old.body).toBe(409);
+      expect(t3Old.statusCode, t3Old.body).toBe(200);
+      expect(t3Old.json()).toMatchObject({ replay: true, result: "partial", accepted: false });
       expect(verifyKeyOf(partial.expectation).digest).toMatch(/^[a-f0-9]{64}$/);
     } finally {
       await closeAndRemove(f, dataDir);

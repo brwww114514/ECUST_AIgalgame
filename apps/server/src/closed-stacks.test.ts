@@ -10,6 +10,7 @@ import {
 } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import { createApp } from "./bootstrap.ts";
 import { registerRoutes } from "./routes.ts";
+import { isT3CandidateQuestions, t3CompleteAnswers, t3UnchangedAnswers } from "./closed-stacks-t3-test-answers.ts";
 
 type Investigation = ReturnType<typeof closedInvestigation>;
 const headers = { origin: "https://galgame.test" };
@@ -47,6 +48,10 @@ function fakeJudge(getMode: () => JudgeMode, onCall?: (context: Record<string, u
       onCall?.(context, questions);
       const mode = getMode();
       if (mode === "timeout") throw Object.assign(new Error("timeout"), { kind: "timeout" });
+      if (isT3CandidateQuestions(questions)) {
+        if (mode === "format") return { answers: {} };
+        return { answers: mode === "reject" ? t3UnchangedAnswers() : t3CompleteAnswers() };
+      }
       if (mode === "format") return { answers: {} };
       if (mode === "reject") {
         return { answers: {
@@ -136,12 +141,20 @@ it.each([0, 1, 2, 3])("《闭架》经真实 HTTP/FileStore 完成十五步并�
       expect(verified.json().ok, verified.body).toBe(true);
       expect(verified.json().accepted, verified.body).toBe(true);
       const call = calls.at(-1)!;
-      expect(call.context.playerStatement).toBe(text);
-      expect(JSON.stringify(call.context.background)).toContain(task.clue);
-      expect(JSON.stringify(call.questions)).toContain("不需要预先说出");
-      const known = call.context.knownEvidence as Array<{ id: string }>;
-      for (const entry of known) expect(heldBefore.has(entry.id), `${task.id} 提前泄露 ${entry.id}`).toBe(true);
-      for (const yielded of task.yield) expect(known.map((entry) => entry.id)).not.toContain(yielded);
+      if (task.id === "t3") {
+        expect(Object.keys(call.context).sort()).toEqual(["cut", "earlier", "latest", "speaker", "target", "utterance"]);
+        expect(call.context.speaker).toBe("林晓");
+        expect(call.context.target).toBe("陈默");
+        expect(call.context.utterance).toBe(text);
+        expect(Object.keys(call.questions).sort()).toEqual(["A", "B", "X", "support"]);
+      } else {
+        expect(call.context.playerStatement).toBe(text);
+        expect(JSON.stringify(call.context.background)).toContain(task.clue);
+        expect(JSON.stringify(call.questions)).toContain("不需要预先说出");
+        const known = call.context.knownEvidence as Array<{ id: string }>;
+        for (const entry of known) expect(heldBefore.has(entry.id), `${task.id} 提前泄露 ${entry.id}`).toBe(true);
+        for (const yielded of task.yield) expect(known.map((entry) => entry.id)).not.toContain(yielded);
+      }
       const now = await view();
       expect(now.completed).toBe(index + 1);
       expect(now.current?.title).toBe(closedTasks[index + 1]?.title);

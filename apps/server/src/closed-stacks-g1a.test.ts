@@ -21,6 +21,7 @@ import { createApp, type App } from "./bootstrap.ts";
 import type { ServerConfig } from "./config.ts";
 import { LlmSwitch } from "./llm-switch.ts";
 import { registerRoutes } from "./routes.ts";
+import { isT3CandidateQuestions, t3CompleteAnswers } from "./closed-stacks-t3-test-answers.ts";
 
 const headers = { origin: "https://galgame.test", "x-user-id": "u_g1a" };
 
@@ -171,9 +172,12 @@ const NATURAL: Record<string, string> = {
 };
 
 function accept() {
-  return { decide: async () => ({ answers: {
-    verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1, grounded: 1,
-  } }) };
+  return { decide: async (_context: Record<string, unknown>, questions: Record<string, unknown>) => {
+    if (isT3CandidateQuestions(questions)) return { answers: t3CompleteAnswers() };
+    return { answers: {
+      verdict: { choice: "accept", probabilities: { accept: 1 } }, complete: 1, grounded: 1,
+    } };
+  } };
 }
 
 async function appendLegacyMemory(f: Fx, npcId: string, content: string, tags: string[]): Promise<void> {

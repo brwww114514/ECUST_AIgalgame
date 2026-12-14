@@ -41,7 +41,12 @@ export interface ClosedStoryView {
   /** 已由核对/对话提交、已对玩家交付的权威顺序；旧表态不得覆盖。 */
   authoritative: ClosedStoryLine[];
   /** 本轮许可（仅纯函数预演输入可产生）：必说/可说事实，独立于已交付权威段。 */
-  permit?: { required: ClosedStoryLine[]; allowed: ClosedStoryLine[] };
+  permit?: {
+    required: ClosedStoryLine[];
+    allowed: ClosedStoryLine[];
+    /** 内部 typed exact 模式：可信证词原文，供引擎仅在真实 permitGate 通过后生成严格逐字指令。 */
+    exact?: { content: string };
+  };
   /** 预演候选：带许可的完整视图；引擎只在同次直问且计划允许时整体换用。 */
   permitCandidate?: ClosedStoryView;
   /** 旧档 seed/已核对证词的结构化过滤规则；按来源整条过滤，不屏蔽独立记忆。 */
@@ -294,6 +299,8 @@ function buildKnowledge(
     ? {
         // 必说：剧本真源里的证词原文（本轮明确许可，不等于已交付）。
         required: [line(permit.testimony.text, "本人陈述")],
+        // 内部 typed exact：引擎不认剧本键/人名，只认这个正式许可派生字段。
+        exact: { content: permit.testimony.text },
         // 可说：当前阶段允许公开分享的事实（仍只限本人可确认的部分）。
         allowed: knowledge.facts
           .filter((fact) => fact.stance === "shareable" && conditionMet(state, npcId, fact.activeWhen))

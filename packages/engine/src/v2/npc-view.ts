@@ -73,7 +73,15 @@ export interface NpcStoryView {
   /** 本轮的行为边界：按当前已提交状态给出的直问/旁听差异与披露阶段；不含答案。 */
   stance?: readonly StoryLine[];
   /** 本轮许可（仅剧本视角、仅纯函数预演输入可产生）：必说/可说事实，独立于已交付权威段。 */
-  permit?: { required: readonly StoryLine[]; allowed: readonly StoryLine[] };
+  permit?: {
+    required: readonly StoryLine[];
+    allowed: readonly StoryLine[];
+    /**
+     * 内部 typed exact 模式：仅当正式许可只有唯一必说证词时，由可信剧本投影附带证词原文；
+     * 引擎只在真实 permitGate 通过且候选仍命中本字段时启用严格逐字生成指令。
+     */
+    exact?: { content: string };
+  };
   /**
    * 预演候选：带许可的完整视图（含阶段/动机/行为边界/许可段）。
    * 引擎只在同次直问且回复计划允许时整体换用；否则使用外层完整无许可视图。
@@ -234,7 +242,7 @@ export function storyRow(row: StoryLine): string {
   return `- ${row.text}${row.source ? `（来源：${row.source}）` : ""}`;
 }
 
-export function storyPromptLines(story: NpcStoryView): string[] {
+export function storyPromptLines(story: NpcStoryView, options: { exact?: string } = {}): string[] {
   const lines: string[] = [];
   const block = (title: string, rows: readonly StoryLine[]) => {
     if (rows.length === 0) return;
@@ -257,13 +265,21 @@ export function storyPromptLines(story: NpcStoryView): string[] {
   block("你亲历并共同核验的", story.witnessed);
   block("本轮行为边界", story.stance ?? []);
   if (story.permit) {
-    lines.push(
-      "【剧情·本轮许可（脚本真源）】",
-      "本轮你有明确许可：下面必须说清的事实按原文说——这是通用自然改述规则的特例，只要求这几句保留原文、不扩写/不增删细节，其余仍可自然改述；这只是本轮许可，不等于已经对玩家交付过。",
-      ...story.permit.required.map(storyRow),
-    );
-    if (story.permit.allowed.length > 0) {
-      lines.push("可说（有据可查）：", ...story.permit.allowed.map(storyRow));
+    if (options.exact !== undefined) {
+      lines.push(
+        "【剧情·本轮许可（脚本真源）】",
+        "本轮是正式证词逐字模式：你的唯一回复内容就是下面这条证词，必须逐字输出；不得添加前后话、表情动作、引号或解释，也不得改述、扩写或省略。这只是本轮许可，不等于已经对玩家交付过。",
+        ...story.permit.required.map(storyRow),
+      );
+    } else {
+      lines.push(
+        "【剧情·本轮许可（脚本真源）】",
+        "本轮你有明确许可：下面必须说清的事实按原文说——这是通用自然改述规则的特例，只要求这几句保留原文、不扩写/不增删细节，其余仍可自然改述；这只是本轮许可，不等于已经对玩家交付过。",
+        ...story.permit.required.map(storyRow),
+      );
+      if (story.permit.allowed.length > 0) {
+        lines.push("可说（有据可查）：", ...story.permit.allowed.map(storyRow));
+      }
     }
   }
   return lines;

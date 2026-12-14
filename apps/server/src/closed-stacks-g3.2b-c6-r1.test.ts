@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { boot, setupT3, post, verify, closeAndRemove, answers, hit, miss, none, supportHit, type Fx } from "./closed-stacks-g3.2b-c1-fixture.ts";
 import { T3_TARGET_ID } from "./story-verify-receipt-v2.ts";
-import { readT3BridgeSource } from "./story-t3-bridge-source.ts";
+import { readT3BridgeSource, readT3BridgeSourceFrom } from "./story-t3-bridge-source.ts";
 import { readT3BridgeHistory } from "./story-t3-bridge.ts";
 import { t3UnchangedAnswers } from "./closed-stacks-t3-test-answers.ts";
 import { OpenRouterDecisionsClient } from "./jev-client.ts";
@@ -103,6 +103,64 @@ describe("G3.2b-C6-R1 同轮第三人公开插话", () => {
     } finally { await closeAndRemove(f, dir); }
   }, 60_000);
 
+  it("T37 真实路由：公开插话→partial→重启同 ID 重放零新增→第二句 complete", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "galgame-c6-r1-t37-"));
+    let f = await boot(dir);
+    try {
+      await setupT3(f); installMulti(f);
+      await chat(f, "c6r1-t37-chat");
+      const firstAnswers = answers(hit, miss, none, supportHit);
+      f.deps.storyJudge = { decide: async () => ({ answers: firstAnswers }) };
+      const before = (await f.deps.store.events(f.roomId, 0)).length;
+      const first = await verify(f, { step: "t3", target: T3_TARGET_ID, text: "是你刷了我的卡吗？", clientTurnId: "c6r1-t37-partial" });
+      expect(first.statusCode, first.body).toBe(200);
+      expect(first.json().result).toBe("partial");
+      expect((await f.deps.store.events(f.roomId, 0)).length).toBeGreaterThan(before);
+      const reuse = { roomId: f.roomId, actorId: f.actorId };
+      await f.close();
+      f = await boot(dir, reuse);
+      const afterRestart = (await f.deps.store.events(f.roomId, 0)).length;
+      const replay = await verify(f, { step: "t3", target: T3_TARGET_ID, text: "是你刷了我的卡吗？", clientTurnId: "c6r1-t37-partial" });
+      expect(replay.statusCode, replay.body).toBe(200);
+      expect(replay.json().replay).toBe(true);
+      expect((await f.deps.store.events(f.roomId, 0)).length).toBe(afterRestart);
+      f.deps.storyJudge = { decide: async () => ({ answers: answers(miss, hit, none, supportHit) }) };
+      const second = await verify(f, { step: "t3", target: T3_TARGET_ID, text: "那你进去干嘛了？", clientTurnId: "c6r1-t37-complete" });
+      expect(second.statusCode, second.body).toBe(200);
+      expect(second.json().result).toBe("complete");
+      const afterComplete = (await f.deps.store.events(f.roomId, 0)).length;
+      const replayDone = await verify(f, { step: "t3", target: T3_TARGET_ID, text: "那你进去干嘛了？", clientTurnId: "c6r1-t37-complete" });
+      expect(replayDone.json().replay).toBe(true);
+      expect((await f.deps.store.events(f.roomId, 0)).length).toBe(afterComplete);
+    } finally { await f.close().catch(() => {}); await rm(dir, { recursive: true, force: true }); }
+  }, 60_000);
+
+  it("sourceFrom 同快照：墓碑/非 NPC/名单残留都不进入 active 身份集", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "galgame-c6-r1-identities-"));
+    const f = await boot(dir);
+    try {
+      await setupT3(f); installMulti(f); await chat(f, "c6r1-identities");
+      const events = await f.deps.store.events(f.roomId, 0);
+      const base = await f.deps.store.snapshot(f.roomId);
+      const session = f.deps.conversation?.host.getByRoom(f.roomId);
+      const req = { roomId: f.roomId, playerId: f.actorId, targetId: T3_TARGET_ID, locationId: "loc_canteen" };
+      const variants = ["tombstoned", "non_npc", "missing"] as const;
+      for (const variant of variants) {
+        const state = structuredClone(base);
+        if (variant === "tombstoned") state.entities[JIN]!.status = "tombstoned";
+        if (variant === "non_npc") state.entities[JIN]!.kind = "item";
+        if (variant === "missing") delete state.entities[JIN];
+        const src = readT3BridgeSourceFrom(req, state, events, events.at(-1)?.seq ?? 0, session);
+        expect(src.ok).toBe(true);
+        if (!src.ok) continue;
+        expect(src.input.validNpcIds).not.toContain(JIN);
+        const result = readT3BridgeHistory({ ...src.input, utterance: "那你进去干嘛了？" });
+        expect(result.history).toEqual([]);
+        expect(result.barrier?.code).toBe("other_speaker");
+      }
+    } finally { await closeAndRemove(f, dir); }
+  }, 60_000);
+
   it("T24 吃饭与 NAT 双问仍只取当前最新两行，不向前回搜", async () => {
     const dir = await mkdtemp(join(tmpdir(), "galgame-c6-r1-latest-"));
     let f = await boot(dir);
@@ -131,10 +189,28 @@ describe("G3.2b-C6-R1 同轮第三人公开插话", () => {
       const round = input.session!.recent.at(-1)!;
       const make = (deliveries: typeof round.deliveries) => readT3BridgeHistory({ ...input, utterance: "那你进去干嘛了？", session: { ...input.session!, recent: [...input.session!.recent.slice(0, -1), { ...round, deliveries }] } });
       const jin = round.deliveries.find((d) => d.speaker === JIN)!;
-      const selfOnly = [{ ...jin, to: JIN }];
+      const replaceJin = (patch: (d: typeof jin) => typeof jin) => round.deliveries.map((d) => d.speaker === JIN ? patch(d) : d);
+      expect(make(round.deliveries).history.map((line) => line.speaker)).toEqual(["player", "npc"]);
+      const withoutJin = round.deliveries.filter((d) => d.speaker !== JIN);
+      const oneJin = { ...jin, to: JIN, utteranceId: "one" };
+      const selfOnly = [...withoutJin, oneJin];
       expect(make(selfOnly).history).toEqual([]);
-      expect(make([{ ...jin, to: JIN }, { ...jin, to: input.playerId, mode: "whisper", channels: ["action"], content: undefined }]).history).toEqual([]);
-      expect(make([{ ...jin, to: JIN }, { ...jin, to: input.playerId, content: "   " }]).history).toEqual([]);
+      expect(make(selfOnly).barrier?.code).toBe("no_content");
+      const playerCopy = { ...oneJin, to: input.playerId, content: "foo" };
+      const selfNoMemory = [...withoutJin, playerCopy, { ...oneJin, memoryId: undefined }];
+      for (const order of [selfNoMemory, [...withoutJin, { ...oneJin, memoryId: undefined }, playerCopy]]) {
+        expect(make(order).history).toEqual([]);
+        expect(make(order).barrier?.code).toBe("missing_memory");
+      }
+      const actionBogus = { ...oneJin, channels: ["action"], content: undefined, memoryId: "bogus" };
+      for (const order of [[...withoutJin, playerCopy, actionBogus], [...withoutJin, actionBogus, playerCopy]]) {
+        expect(make(order).history).toEqual([]);
+        expect(make(order).barrier?.code).toBe("invalid_round");
+      }
+      const addressed = [...withoutJin, { ...oneJin, to: input.playerId, mode: "addressed", target: input.targetId }];
+      expect(make(addressed).history.map((line) => line.speaker)).toEqual(["player", "npc"]);
+      const noIdentities = { ...input, validNpcIds: undefined };
+      expect(readT3BridgeHistory({ ...noIdentities, utterance: "那你进去干嘛了？" }).barrier?.code).toBe("other_speaker");
     } finally { await closeAndRemove(f, dir); }
   }, 60_000);
 

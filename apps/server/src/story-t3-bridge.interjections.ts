@@ -20,11 +20,11 @@ export function validateInterjections(
 ): T3BridgeResult | Interjection[] {
   const session = input.session;
   if (!session) return empty("no_session");
-  const active = new Set(input.validNpcIds ?? input.scene.presentIds);
+  const active = input.validNpcIds ? new Set(input.validNpcIds) : undefined;
   const groups = new Map<string, T3BridgeDelivery[]>();
   for (const delivery of round.deliveries) {
     if (delivery.speaker === input.playerId || delivery.speaker === input.targetId) continue;
-    if (!delivery.speaker || !active.has(delivery.speaker) || !session.participants.includes(delivery.speaker)) {
+    if (!delivery.speaker || !active || !active.has(delivery.speaker) || !session.participants.includes(delivery.speaker)) {
       return empty("other_speaker");
     }
     if (!delivery.utteranceId) return empty("invalid_round", undefined, "interjection utteranceId missing");
@@ -43,6 +43,7 @@ export function validateInterjections(
     const recipients = new Set<string>();
     let text: string | undefined;
     let memoryId: string | undefined;
+    let addressedTarget: string | undefined;
     let playerVisible = false;
     for (const delivery of list) {
       if (!delivery.utteranceId || delivery.utteranceId !== utteranceId || delivery.mode !== mode) {
@@ -53,6 +54,9 @@ export function validateInterjections(
       }
       recipients.add(delivery.to);
       const hasContent = delivery.channels.includes("content");
+      if (!delivery.memoryId) return empty("missing_memory");
+      if (memoryId === undefined) memoryId = delivery.memoryId;
+      else if (memoryId !== delivery.memoryId) return empty("invalid_round", undefined, "interjection memory conflict");
       if (hasContent !== (delivery.content !== undefined)) {
         return empty("invalid_round", undefined, "interjection content/channel mismatch");
       }
@@ -62,14 +66,13 @@ export function validateInterjections(
         }
         if (text === undefined) text = delivery.content;
         else if (text !== delivery.content) return empty("invalid_round", undefined, "interjection content conflict");
-        if (memoryId === undefined) memoryId = delivery.memoryId;
-        else if (memoryId !== delivery.memoryId) return empty("invalid_round", undefined, "interjection memory conflict");
         if (delivery.to === input.playerId) playerVisible = true;
-      } else if (delivery.memoryId !== undefined && memoryId !== undefined && delivery.memoryId !== memoryId) {
-        return empty("invalid_round", undefined, "interjection memory conflict");
       }
       if (mode === "addressed") {
-        if (delivery.target !== input.playerId) return empty("other_target");
+        if (delivery.target !== input.playerId && delivery.target !== input.targetId) return empty("other_target");
+        if (delivery.target === delivery.speaker) return empty("other_target");
+        if (addressedTarget === undefined) addressedTarget = delivery.target;
+        else if (addressedTarget !== delivery.target) return empty("invalid_round", undefined, "interjection target conflict");
       } else if (delivery.target !== undefined && !session.participants.includes(delivery.target)) {
         return empty("invalid_round", undefined, "interjection broadcast target outside participants");
       }

@@ -60,11 +60,17 @@ export function buildCandidates(
   const seen = new Set<string>();
   const out: Candidate[] = [];
   for (const raw of suggestions) {
-    const { text: rawText, kind } = normalizeSuggestion(raw);
+    const { text: rawText, kind, actorId } = normalizeSuggestion(raw);
     const text = rawText.trim();
     if (text.length === 0 || seen.has(text)) continue;
     seen.add(text);
-    out.push({ id: `${kind}:${text}`, text, kind, hint: String(out.length + 1) });
+    out.push({
+      id: `${kind}:${text}`,
+      text,
+      kind,
+      hint: String(out.length + 1),
+      ...(kind === "talk" && actorId ? { actorId } : {}),
+    });
     if (out.length >= max) break;
   }
   return out;

@@ -45,6 +45,7 @@ import type { Line, LineKind } from "./ui.ts";
 import type { ConversationEvent } from "../../../packages/shared/src/contract/v2.ts";
 import { convModeAfterProbe, detectConversation, fetchUtteranceModes, runConversationAuto, runConversationTurn, runConversationUtterance } from "./conversation-api.ts";
 import type { UtteranceDraft, UtteranceModeInfo } from "./conversation-api.ts";
+import type { StoryCommitSignal } from "./story-refresh.ts";
 import { DEFAULT_LISTEN_TIMEOUT_MS, initialConversationView, isListeningExpired, linesFromView, pendingLinesFor, reduceConversationView } from "./conversation-view.ts";
 import type { ConversationView } from "./conversation-view.ts";
 import DebugPanel from "./DebugPanel.tsx";
@@ -127,6 +128,9 @@ export default function App() {
   convLinesRef.current = convLines;
   /** v2 说话类型清单（GET /conversation/modes）；空数组 = 老流程或取清单失败 */
   const [v2Modes, setV2Modes] = useState<UtteranceModeInfo[]>([]);
+  /** 真实 conversation.committed 的刷新信号；只在消费 SSE 的当前房间/角色内产生 */
+  const [conversationCommit, setConversationCommit] = useState<StoryCommitSignal | null>(null);
+  const commitSeq = useRef(0);
   const convView = useRef<ConversationView>(initialConversationView());
   const [waitingInterjection, setWaitingInterjection] = useState(false);
   const listenTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -310,6 +314,7 @@ const [earlier, setEarlier] = useState<EarlierState>(NO_EARLIER);
     setConvLines([]);
     setTypedConv([]);
     setV2Modes([]);
+    setConversationCommit(null);
     convView.current = initialConversationView();
     setView({});
     setLines([]);
@@ -815,6 +820,7 @@ const token = scopeRef.current.current();
         if (ev.type === "conversation.committed") {
           setState(ev.state);
           setStateRev((v) => v + 1);
+          setConversationCommit({ roomId, actorId, nonce: ++commitSeq.current });
         }
         // 引擎把玩家自己的 utterance 作为 delivery 投回来：真行已到，清掉乐观行
         if (ev.type === "conversation.utterance" && ev.delivery.to === actorId && ev.delivery.speaker === actorId) {
@@ -1351,6 +1357,7 @@ await runTurn(
             onSendUtterance={convMode === "v2" ? sendV2Utterance : undefined}
             onAutoRound={convMode === "v2" ? autoRound : undefined}
             pendingLines={pendingLines}
+            conversationCommit={conversationCommit}
             inside={insideSceneId}
             onInsideChange={setInsideSceneId}
           />

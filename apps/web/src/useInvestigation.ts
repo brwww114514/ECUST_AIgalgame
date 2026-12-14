@@ -65,6 +65,7 @@ export function useInvestigation(roomId: string, actorId: string, enabled: boole
     viewSeq.current.invalidate();
     setView(investigation);
     setFacts(nextFacts);
+    setError("");
     return true;
   }
 
@@ -238,5 +239,16 @@ export function useInvestigation(roomId: string, actorId: string, enabled: boole
     void refresh(signal, () => setError("调查进度暂时无法读取。")).catch(() => {});
   }
 
-  return { view, facts, error, pending, lastVerify, inspect, verify, retryVerify, discardVerify, ending, reload };
+  /**
+   * 聊天提交成功后只重取权威手记视图：不发核对/检查请求、不清草稿，
+   * 也不等写锁释放。晚返回的旧 GET 会由 ViewSequence 丢弃，不会覆盖核对/检查结果。
+   */
+  function refreshFromServer(): void {
+    const signal = connection.current?.signal;
+    if (!signal) return;
+    setError("");
+    void refresh(signal, () => setError("调查进度暂时无法读取。")).catch(() => {});
+  }
+
+  return { view, facts, error, pending, lastVerify, inspect, verify, retryVerify, discardVerify, ending, reload, refreshFromServer };
 }

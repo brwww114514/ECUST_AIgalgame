@@ -721,6 +721,11 @@
   padding: 4px 16px 0 !important;
   gap: 8px !important;
 }
+.v2-effective-sender {
+  padding: 4px 16px 0 !important;
+  color: var(--px-ink-soft);
+  font-size: 12px;
+}
 /* ---------------------------------------------------------------- 推理板（悬浮面板） */
 .deduction-board {
   position: absolute; right: 18px; top: 18px; z-index: 70;

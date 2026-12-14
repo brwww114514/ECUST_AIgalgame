@@ -119,4 +119,13 @@ describe("buildCandidates（过滤 / 去重 / 截断 / 编号 / 分组）", () =
     ]);
     expect(out.map((c) => c.kind)).toEqual(["action", "talk"]);
   });
+
+  it("talk 候选保留自己的 actorId，场景行动不携带任何对象", () => {
+    const out = buildCandidates([
+      { text: "和甲说话", kind: "talk", actorId: "npc_a" },
+      { text: "看公告栏", kind: "action" },
+    ]);
+    expect(out[0]?.actorId).toBe("npc_a");
+    expect(out[1]?.actorId).toBeUndefined();
+  });
 });

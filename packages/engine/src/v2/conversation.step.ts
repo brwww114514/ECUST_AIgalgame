@@ -7,8 +7,8 @@ import { createHash } from "node:crypto";
 import { expectAttrsFor } from "../attr-expect.ts";
 import { isRoomSyncFault } from "../store-write.ts";
 import {
-  proposalSignature, sealRestrictedWriteGrant, snapshotProposal, snapshotProposals,
-  type RestrictedWriteGrant,
+  createRestrictedWriteAuthority, proposalSignature, snapshotProposal, snapshotProposals,
+  type RestrictedWriteGrant, type RestrictedWriteOpenContext, type RestrictedWriteOpenResult,
 } from "../restricted-writes.ts";
 import type { ArbiterApplyResult } from "../arbiter.ts";
 import type {
@@ -28,6 +28,17 @@ import {
   formatDeliveryFor, type HistoryLine, type MemoryPromptEntry, type NpcDecisionResult, type PresentActor,
 } from "./npc-agent.ts";
 import type { TalkChannel } from "./talk-budget.ts";
+
+// 唯一可信实例：只在模块私有持有；Arbiter 通过导出的验签函数只认这一实例的 grant。
+const atomicWrites = createRestrictedWriteAuthority();
+
+/** 只导出验签；Arbiter 只认这个私有实例签出的 grant，其他实例无法兑换。 */
+export function verifyRestrictedWrites(
+  grant: unknown,
+  ctx: RestrictedWriteOpenContext,
+): RestrictedWriteOpenResult {
+  return atomicWrites.verify(grant, ctx);
+}
 
 /** 重放一次落盘失败所需的全部输入；宿主重试时用同一 cause + expectedSeq + expectAttrs 重新裁决 */
 export interface StoreRetry {
@@ -688,6 +699,13 @@ function validExpectedReceipt(receipt: Proposal, playerId: ActorId): boolean {
     && receipt.args.key.length > 0;
 }
 
+/** 回执前（含业务段）任何写同一玩家同一键的操作都不能夹带；不限于同一条回执签名。 */
+function writesReceiptKey(proposal: Proposal, receipt: Proposal): boolean {
+  return proposal.args.entityId === receipt.args.entityId
+    && typeof proposal.args.key === "string"
+    && proposal.args.key === receipt.args.key;
+}
+
 /** 终批顺序固定为：普通提案（含目标记忆）+ 业务段 + 最后一枚回执。 */
 function atomicFinalBatch(
   ctx: StepCtx,
@@ -755,7 +773,7 @@ async function finalizeAutoStory(
     const receiptSignature = proposalSignature(expectedReceipt);
     if (business.length === 0 || !validExpectedReceipt(expectedReceipt, ctx.playerId) ||
         receiptSignature === undefined ||
-        business.some((proposal) => proposalSignature(proposal) === receiptSignature)) {
+        business.some((proposal) => writesReceiptKey(proposal, expectedReceipt))) {
       dropTargetStage(ctx, stage, "auto_story_veto");
       return { kind: "dropped", atomicAttempted: true };
     }
@@ -819,7 +837,7 @@ async function settleAtomicAutoStory(
     return false;
   }
   if (plannedBatch.some((proposal, index) =>
-    index !== plannedBatch.length - 1 && proposalSignature(proposal) === receiptSignature)) {
+    index !== plannedBatch.length - 1 && writesReceiptKey(proposal, atomic.expectedReceipt))) {
     dropTargetStage(ctx, atomic.stage, "auto_story_veto");
     return false;
   }
@@ -846,9 +864,20 @@ async function settleAtomicAutoStory(
     dropTargetStage(ctx, atomic.stage, "auto_story_veto");
     return false;
   }
+  // settle 是 await；签发前再核一次 reservation 与真实请求字段，防异步期间被端口改写。
+  const afterReservation = atomicReservationStillValid(ctx, plan, atomic.targetId);
+  const afterFingerprint = autoStoryRequestFingerprint(
+    ctx.s.roomId, ctx.input.clientTurnId, utterance, ctx.playerId, atomic.targetId,
+  );
+  if (ctx.autoStory !== plan || plan.targetId !== atomic.targetId ||
+      !afterReservation || afterReservation !== atomic.reservation ||
+      afterFingerprint !== atomic.requestFingerprint) {
+    dropTargetStage(ctx, atomic.stage, "auto_story_veto");
+    return false;
+  }
   const businessStart = plannedBatch.length - 1 - atomic.business.length;
   const businessEnd = plannedBatch.length - 2;
-  const grant = sealRestrictedWriteGrant({
+  const grant = atomicWrites.seal({
     roomId: ctx.s.roomId, causeId: `evt_conv_${ctx.input.clientTurnId}`, actorId: utterance.speaker,
     expectedSeq: ctx.seq, plan, playerId: ctx.playerId, targetId: atomic.targetId,
     clientTurnId: ctx.input.clientTurnId, requestFingerprint,

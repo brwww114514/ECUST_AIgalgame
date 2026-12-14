@@ -21,6 +21,7 @@ import { NpcAgent } from "./npc-agent.ts";
 import { ConversationAudit } from "./audit.ts";
 import { ConversationHostV2 } from "./conversation.ts";
 import { TalkBudget } from "./talk-budget.ts";
+import { createRestrictedWriteAuthority } from "../restricted-writes.ts";
 import type {
   AutoStoryFinalizeInput, AutoStoryFinalizeResult, AutoStoryPort, AutoStoryPrepareInput,
   AutoStoryPrepareResult, AutoStorySettleInput, AutoStorySettleResult,
@@ -110,6 +111,7 @@ interface PortControl {
   noSettle?: boolean;
   omitExpectedReceipt?: boolean;
   mutateReservation?: "replace" | "delete" | "state" | "state-inplace" | "seq";
+  settleMutate?: "utterance" | "reservation";
 }
 
 class AtomicPort implements AutoStoryPort {
@@ -203,6 +205,11 @@ class AtomicPort implements AutoStoryPort {
     if (!input.atomic) return { kind: "none" };
     const token = input.atomic.token;
     this.lastToken = token;
+    if (this.control.settleMutate === "utterance") {
+      input.utterance.content += "（异步改）";
+    } else if (this.control.settleMutate === "reservation" && input.plan.reservation) {
+      (input.plan.reservation as { expectedSeq: number }).expectedSeq += 1;
+    }
     const mode = this.control.settleMode ?? "ok";
     const receipt = this.receipt();
     if (mode === "throw") throw new Error("settle down");
@@ -463,6 +470,82 @@ describe("G4-C2a 引擎：受限授权与原子终批", () => {
   });
 
   it.each([
+    ["attr.set", { op: "attr.set", args: { entityId: PLR, key: "test_receipt", value: "other" }, by: "x", reason: "y" }],
+    ["attr.delta", { op: "attr.delta", args: { entityId: PLR, key: "test_receipt", delta: 1 } }],
+  ] as const)("业务段夹带回执同键的 %s（不同值/原因）：整批否决，不发布台词/剧情", async (_name, bad) => {
+    const f = await setup({
+      port: {
+        finalizeResult: {
+          kind: "atomic", proposals: [bad as Proposal],
+          expectedReceipt: {
+            op: "attr.set", args: { entityId: PLR, key: "test_receipt", value: "receipt" },
+            by: "test.auto", reason: "receipt",
+          },
+        },
+      },
+    });
+    const events = await collect(f.host.run(f.session.id, { clientTurnId: `atomic-same-key-${_name}`, utterance: ASK }));
+    expect(f.port.settles).toHaveLength(0);
+    expect(utterances(events).some((d) => d.speaker === MA)).toBe(false);
+    const state = await f.store.snapshot(ROOM);
+    expect(state.entities[PLR]!.attrs.test_receipt).toBeUndefined();
+    expect(state.entities[PLR]!.attrs.test_restricted).toBeUndefined();
+  });
+
+  it("业务段写不同键仍正常提交，最后回执精确匹配", async () => {
+    const f = await setup({
+      port: {
+        finalizeResult: {
+          kind: "atomic",
+          proposals: [{ op: "attr.set", args: { entityId: PLR, key: "test_restricted", value: "business" }, by: "test.auto", reason: "business" }],
+          expectedReceipt: {
+            op: "attr.set", args: { entityId: PLR, key: "test_receipt", value: "receipt" },
+            by: "test.auto", reason: "receipt",
+          },
+        },
+      },
+    });
+    const events = await collect(f.host.run(f.session.id, { clientTurnId: "atomic-different-key", utterance: ASK }));
+    expect(committed(events)).toBeDefined();
+    expect(utterances(events).some((d) => d.speaker === MA)).toBe(true);
+    const state = await f.store.snapshot(ROOM);
+    expect(state.entities[PLR]!.attrs.test_restricted).toBe("business");
+    expect(state.entities[PLR]!.attrs.test_receipt).toBe("receipt");
+  });
+
+  it("独立 authority 签发的 grant 不被真实 Arbiter 认可；随后正常回合仍成功", async () => {
+    const f = await setup();
+    const seq = await f.store.load(ROOM);
+    const rogueGrant = createRestrictedWriteAuthority().seal({
+      roomId: ROOM, causeId: "evt_conv_rogue", actorId: PLR, expectedSeq: seq,
+      plan: {}, playerId: PLR, targetId: MA, clientTurnId: "rogue", requestFingerprint: "rogue",
+      batch: [
+        { op: "attr.set", args: { entityId: PLR, key: "test_restricted", value: "rogue" } },
+        { op: "attr.set", args: { entityId: PLR, key: "test_receipt", value: "rogue" } },
+      ],
+      businessStart: 0, businessEnd: 0,
+    });
+    expect(rogueGrant).toBeDefined();
+    const cause: Envelope = {
+      v: 1, id: "evt_conv_rogue", roomId: ROOM, seq: seq + 1, ts: 1000,
+      actorId: PLR, type: "dialogue.speak", payload: {},
+    };
+    const rejected = await f.arbiter.apply(ROOM, [
+      { op: "attr.set", args: { entityId: PLR, key: "test_restricted", value: "rogue" } },
+      { op: "attr.set", args: { entityId: PLR, key: "test_receipt", value: "rogue" } },
+    ], cause, { expectedSeq: seq, restrictedWrites: rogueGrant });
+    expect(rejected.ok).toBe(false);
+    expect(rejected.error?.code).toBe("E_FORBIDDEN");
+    expect((await f.store.load(ROOM))).toBe(seq);
+
+    const normal = await collect(f.host.run(f.session.id, { clientTurnId: "atomic-after-rogue", utterance: ASK }));
+    expect(committed(normal)).toBeDefined();
+    const state = await f.store.snapshot(ROOM);
+    expect(state.entities[PLR]!.attrs.test_restricted).toBe("business");
+    expect(state.entities[PLR]!.attrs.test_receipt).toBe("receipt");
+  });
+
+  it.each([
     "wrong_receipt_value", "wrong_receipt_key", "wrong_receipt_entity", "wrong_receipt_op",
   ] as const)("终回执 %s：预期回执精确比对失败，整批不 simulate", async (mode) => {
     const f = await setup({ port: { settleMode: mode } });
@@ -484,6 +567,19 @@ describe("G4-C2a 引擎：受限授权与原子终批", () => {
     const roomEvents = await f.store.events(ROOM, 0);
     expect(JSON.stringify(roomEvents)).not.toContain("FORGED");
   });
+
+  it.each(["utterance", "reservation"] as const)(
+    "settle await 期间端口改写 %s：签发前复验失败，台词/业务/回执都不落",
+    async (mode) => {
+      const f = await setup({ port: { settleMutate: mode } });
+      const events = await collect(f.host.run(f.session.id, { clientTurnId: `atomic-settle-mutate-${mode}`, utterance: ASK }));
+      expect(f.port.settles).toHaveLength(1);
+      expect(utterances(events).some((d) => d.speaker === MA)).toBe(false);
+      const state = await f.store.snapshot(ROOM);
+      expect(state.entities[PLR]!.attrs.test_restricted).toBeUndefined();
+      expect(state.entities[PLR]!.attrs.test_receipt).toBeUndefined();
+    },
+  );
 
   it.each([
     ["blocked", { port: {} as PortControl, audit: (() => { const a = new TestAudit(); a.blocked.add(MA); return a; })() }],

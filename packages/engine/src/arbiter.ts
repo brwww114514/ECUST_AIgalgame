@@ -32,7 +32,8 @@ import { validateOp } from "./arbiter.ops.ts";
 import type { EventLog } from "./store.ts";
 import { type TurnCommitEvidence, commitMarker } from "./turn.evidence.ts";
 import { isRoomSyncFault } from "./store-write.ts";
-import { openRestrictedWrites, type RestrictedWriteGrant } from "./restricted-writes.ts";
+import type { RestrictedWriteGrant } from "./restricted-writes.ts";
+import { verifyRestrictedWrites } from "./v2/conversation.step.ts";
 
 /** 全部来自 docs/02 §3、03 §8 与 03 §10.4 的默认值；改这里等于改玩法手感，要同步文档 */
 export type ArbiterLimits = OpLimits & {
@@ -229,7 +230,7 @@ export class DefaultArbiter {
 
       let restricted: { match(proposal: Proposal, index: number): boolean } | undefined;
       if (opts.restrictedWrites) {
-        const opened = openRestrictedWrites(opts.restrictedWrites, {
+        const opened = verifyRestrictedWrites(opts.restrictedWrites, {
           roomId, cause, expectedSeq: opts.expectedSeq, mode, batch: ops,
         });
         if (!opened.ok) {

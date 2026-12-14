@@ -27,6 +27,7 @@ import { validateUtteranceDraft } from "./conversation-api.ts";
 import type { UtteranceDraft, UtteranceModeInfo } from "./conversation-api.ts";
 import InvestigationHud from "./InvestigationHud.tsx";
 import { useInvestigation } from "./useInvestigation.ts";
+import { shouldClearDraft, type DraftSnapshot } from "./story-verify.ts";
 import { CLOSED_STACKS_SCENARIO, type EndingChoice } from "./story-api.ts";
 import { npcArtId, phaseLabel } from "./ui.ts";
 import type { Line, LineKind } from "./ui.ts";
@@ -196,10 +197,27 @@ export default function ChatPanel({
   const investigation = useInvestigation(roomId, actorId, isInvestigation);
   const dockBusy = busy || investigation.pending;
   const logRef = useRef<HTMLDivElement | null>(null);
+  // 完成回调必须读“回调发生时”的真实草稿，不能读点击闭包里的旧值。
   const inputRef = useRef(input);
   inputRef.current = input;
   const talkingRef = useRef(talking);
   talkingRef.current = talking;
+  const viewRef = useRef(investigation.view);
+  viewRef.current = investigation.view;
+  const roomRef = useRef(roomId);
+  roomRef.current = roomId;
+  const actorRef = useRef(actorId);
+  actorRef.current = actorId;
+  function captureDraft(): DraftSnapshot {
+    return {
+      roomId: roomRef.current,
+      actorId: actorRef.current,
+      step: viewRef.current?.step ?? "",
+      target: talkingRef.current?.id ?? viewRef.current?.current?.target,
+      text: inputRef.current,
+      talkingId: talkingRef.current?.id ?? null,
+    };
+  }
 
   useEffect(() => {
     // 换房/换身份/换调查步骤/结束调查时，不把上一段的核对模式或结果带过来。
@@ -782,7 +800,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
           <div className="investigation-verify" role="status">
             {investigation.view.verify.ready
               ? investigation.view.step === "t3"
-                ? "可以分次核对；普通聊天不会判定。最近的公开对话会作为追问上下文；点“核对证据”提交这次要核对的内容。"
+                ? "可以分次核对；普通聊天不会判定。只有紧邻当前对象的一次公开直问可能作为追问上下文；点“核对证据”提交这次要核对的内容。"
                 : "证据已经齐了：点“核对证据”，把这次要核对的事实说清楚。"
               : `还缺：${investigation.view.verify.missing.map((entry) => entry.name).join("、") || "当前场景/在场条件"}`}
           </div>
@@ -790,16 +808,24 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
         {investigation.lastVerify && investigation.lastVerify.step === investigation.view?.step && (
           <div className={`investigation-verify-result ${investigation.lastVerify.phase}`} role="status" aria-live="polite">
             <span>{investigation.lastVerify.message}</span>
+            {investigation.lastVerify.phase === "unconfirmed" && (
+              <button type="button" className="btn" disabled={dockBusy} onClick={() => investigation.discardVerify()}>
+                放弃本次核对
+              </button>
+            )}
             {investigation.lastVerify.phase === "unconfirmed" && investigation.lastVerify.retryable && (
               <button
                 type="button"
                 className="btn retry"
                 disabled={dockBusy}
                 onClick={() => {
-                  const submittedText = inputRef.current;
-                  const submittedTalking = talkingRef.current?.id ?? null;
+                  const clickDraft = captureDraft();
                   void investigation.retryVerify().then((res) => {
-                    if (res.ok && res.clearDraft && res.request && inputRef.current === submittedText && (talkingRef.current?.id ?? null) === submittedTalking) {
+                    if (res.request && shouldClearDraft(res.request, clickDraft, captureDraft(), {
+                      result: res.result,
+                      accepted: res.accepted,
+                      completedStep: res.completedStep,
+                    })) {
                       onInput("");
                     }
                   });
@@ -959,11 +985,14 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             if (verifyActive) {
               if (submitDisabled) return;
               const target = talking?.id ?? investigation.view?.current?.target;
-              const submittedText = input;
-              const submittedTalking = talking?.id ?? null;
+              const clickDraft = captureDraft();
               void investigation.verify(input, target).then((res) => {
-                // 只清“这次提交的原稿”；等待期间改过字或换了对话对象，绝不误清后来的内容。
-                if (res.ok && res.clearDraft && res.request && inputRef.current === submittedText && (talkingRef.current?.id ?? null) === submittedTalking) {
+                // 用原始 request 对比点击时与完成时真实草稿；重试旧请求时点击草稿是新内容，不会误清。
+                if (res.request && shouldClearDraft(res.request, clickDraft, captureDraft(), {
+                  result: res.result,
+                  accepted: res.accepted,
+                  completedStep: res.completedStep,
+                })) {
                   onInput("");
                 }
               });
@@ -1023,8 +1052,8 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                   : isInvestigation
                   ? investigation.view?.step === "t3"
                     ? talking
-                      ? `对${talkingName}说话；普通聊天不判定，核对请点“核对证据”…`
-                      : "输入你要调查或告诉对方的话；普通聊天不判定，核对请点“核对证据”…"
+                      ? `对${talkingName}说话；普通聊天不判定；只有紧邻当前对象的一次公开直问可能提供上下文；核对请点“核对证据”…`
+                      : "输入你要调查或告诉对方的话；普通聊天不判定；只有紧邻当前对象的一次公开直问可能提供上下文；核对请点“核对证据”…"
                     : talking
                       ? `对${talkingName}说话，或点“核对证据”提交结论…`
                       : "输入你要调查或告诉对方的事实；核对结论请点“核对证据”…"
@@ -1045,10 +1074,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
               className={`btn verify-toggle${verifyActive ? " active" : ""}`}
               aria-pressed={verifyActive}
               title="显式提交证据核对；普通聊天不会触发判定"
-              onClick={() => {
-                if (verifyMode) investigation.discardVerify();
-                setVerifyMode((value) => !value);
-              }}
+              onClick={() => setVerifyMode((value) => !value)}
               disabled={dockBusy || !investigation.view?.current}
             >
               核对证据

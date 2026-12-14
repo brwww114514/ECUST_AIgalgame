@@ -14,6 +14,7 @@ import {
   type StorySubmit,
   type StoryVerifyResult,
 } from "./story-api.ts";
+import { validateStoryPayload } from "./story-view-validate.ts";
 
 export { STORY_VERIFY_RESULTS };
 export type { StoryVerifyResult };
@@ -62,7 +63,6 @@ export type VerifyOutcome =
 
 export interface VerifyAttemptResult {
   request: VerifyRequest;
-  reused: boolean;
   attempt: VerifyAttempt;
 }
 
@@ -98,15 +98,33 @@ export class ViewSequence {
   }
 }
 
-/** 同步双击闸门：React 状态尚未提交时，第二次点击也必须被挡住。 */
-export function tryBeginSubmit(guard: { current: boolean }): boolean {
-  if (guard.current) return false;
-  guard.current = true;
-  return true;
-}
+/** 写操作所有权：同代本人 finally 必须释放；旧操作不能解新锁。 */
+export class OperationOwnership {
+  private seq = 0;
+  private active: number | null = null;
 
-export function endSubmit(guard: { current: boolean }): void {
-  guard.current = false;
+  begin(): number | null {
+    if (this.active !== null) return null;
+    this.active = this.seq += 1;
+    return this.active;
+  }
+
+  isHeld(): boolean {
+    return this.active !== null;
+  }
+
+  owns(token: number): boolean {
+    return this.active === token;
+  }
+
+  end(token: number): void {
+    if (this.active === token) this.active = null;
+  }
+
+  reset(): void {
+    this.active = null;
+    this.seq += 1;
+  }
 }
 
 export function normalizeTarget(target: string | undefined | null): string | undefined {
@@ -129,7 +147,7 @@ export function nextVerifyRequest(
 ): VerifyAttemptResult {
   const key = draftKey(draft);
   if (previous?.phase === "unconfirmed" && previous.draftKey === key) {
-    return { request: previous.request, reused: true, attempt: previous };
+    return { request: previous.request, attempt: previous };
   }
   const request: VerifyRequest = {
     roomId: draft.roomId,
@@ -139,11 +157,7 @@ export function nextVerifyRequest(
     text: draft.text,
     clientTurnId: idFactory(),
   };
-  return { request, reused: false, attempt: { request, draftKey: key, phase: "unconfirmed" } };
-}
-
-export function currentDraftMatches(attempt: VerifyAttempt | null, draft: VerifyDraft): boolean {
-  return Boolean(attempt && attempt.draftKey === draftKey(draft));
+  return { request, attempt: { request, draftKey: key, phase: "unconfirmed" } };
 }
 
 export function isFiveResult(value: unknown): value is StoryVerifyResult {
@@ -173,14 +187,10 @@ export function validateStorySubmit(value: unknown): ValidStorySubmit {
     error: { kind: "bad-success", retryable: false, message },
   });
   if (!body) return bad("核对返回为空。");
-  const investigation = record(body.investigation);
-  if (!investigation || typeof investigation.step !== "string" || !("current" in investigation)) {
-    return bad("核对返回缺少有效调查进度。");
+  if (!validateStoryPayload(body)) {
+    return bad("核对返回的调查进度或事实结构不完整。");
   }
-  if (!Array.isArray(body.facts) || !body.facts.every((entry) => typeof entry === "string")) {
-    return bad("核对返回缺少事实列表。");
-  }
-  if (body.accepted !== undefined && typeof body.accepted !== "boolean") return bad("核对返回的 accepted 不合法。");
+  if (typeof body.accepted !== "boolean") return bad("核对返回缺少 accepted。");
   if (body.replay !== undefined && typeof body.replay !== "boolean") return bad("核对返回的 replay 不合法。");
   let result: StoryVerifyResult | undefined;
   if (body.result !== undefined) {
@@ -259,6 +269,48 @@ export function clearDraftAfter(outcome: VerifyOutcome): boolean {
   return outcome.result === "complete" || (outcome.result === undefined && outcome.accepted === true);
 }
 
+export interface DraftSnapshot {
+  roomId: string;
+  actorId: string;
+  step: string;
+  target?: string;
+  text: string;
+  talkingId: string | null;
+}
+
+export interface VerifyCompletion {
+  result?: VerifyResult;
+  accepted?: boolean;
+  completedStep?: string;
+}
+
+function sameTarget(left: string | undefined, right: string | undefined): boolean {
+  return normalizeTarget(left) === normalizeTarget(right);
+}
+
+/**
+ * 首发与重试共用的清稿判定：原始 request 必须等于点击时快照，点击时快照必须等于
+ * 完成时真实草稿；complete 推进步骤时只允许新步骤等于服务端返回步骤，target 随步骤变化，
+ * 但房间/身份/原文/选中对象仍必须一致。重试旧请求时点击草稿是新内容，因此不会误清。
+ */
+export function shouldClearDraft(
+  request: VerifyRequest,
+  click: DraftSnapshot,
+  completion: DraftSnapshot,
+  done: VerifyCompletion,
+): boolean {
+  const clears = done.result === "complete" || (done.result === undefined && done.accepted === true);
+  if (!clears) return false;
+  if (request.roomId !== click.roomId || request.actorId !== click.actorId || request.step !== click.step) return false;
+  if (request.text !== click.text || !sameTarget(request.target, click.target)) return false;
+  if (request.roomId !== completion.roomId || request.actorId !== completion.actorId) return false;
+  if (click.text !== completion.text || click.talkingId !== completion.talkingId) return false;
+  if (click.step !== completion.step) {
+    return Boolean(done.completedStep) && completion.step === done.completedStep;
+  }
+  return sameTarget(click.target, completion.target);
+}
+
 /** 只生成给玩家看的文案；不显示 A/B/X、评分、答案，也不复制服务端 facts。 */
 export function verifyFeedbackText(outcome: VerifyOutcome): string {
   if (outcome.phase === "inactive") return "";
@@ -274,7 +326,7 @@ export function verifyFeedbackText(outcome: VerifyOutcome): string {
   if (outcome.result === "partial") return `${prefix}已记录这次的部分内容，还没有完成；可以继续追问，或继续核对。`;
   if (outcome.result === "unchanged") return `${prefix}这次没有形成新的核对进展；可以继续聊天或换个问法。`;
   if (outcome.result === "clarify") return `${prefix}没有核对通过：请说清你要核对的是哪件事、哪个人。`;
-  if (outcome.result === "conflict") return `${prefix}没有核对通过：你的说法与已知事实相冲突。`;
+  if (outcome.result === "conflict") return `${prefix}这次核对没有对上已知线索；可以继续追问，或换一种说法。`;
   if (outcome.accepted === true) return `${prefix}核对已提交，进度已更新。`;
   if (outcome.accepted === false) return `${prefix}核对未通过；可以继续聊天、补充后再核对。`;
   return `${prefix}核对已提交。`;

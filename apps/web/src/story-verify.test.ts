@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { StoryApiError, type Investigation, type StorySubmit } from "./story-api.ts";
+import { StoryApiError, fetchStoryView, type Investigation, type StorySubmit } from "./story-api.ts";
 import {
-  ViewSequence, classifyVerifyError, clearDraftAfter, draftKey, endSubmit, nextVerifyRequest, submitVerify, tryBeginSubmit, validateStorySubmit,
-  verifyFeedbackText, type VerifyDraft, type VerifyRequest,
+  OperationOwnership, ViewSequence, classifyVerifyError, clearDraftAfter, draftKey, nextVerifyRequest, shouldClearDraft, submitVerify, validateStorySubmit,
+  verifyFeedbackText, type DraftSnapshot, type VerifyDraft, type VerifyRequest,
 } from "./story-verify.ts";
 
 const baseDraft: VerifyDraft = { roomId: "r1", actorId: "p1", step: "t3", target: "npc_closed_ma", text: "你刷了我的卡吗？" };
@@ -41,13 +41,86 @@ describe("C5 读取顺序", () => {
   });
 });
 
-describe("C5 双击闸门", () => {
-  it("同一同步 tick 第二次提交被挡，结束后才可再提交", () => {
-    const guard = { current: false };
-    expect(tryBeginSubmit(guard)).toBe(true);
-    expect(tryBeginSubmit(guard)).toBe(false);
-    endSubmit(guard);
-    expect(tryBeginSubmit(guard)).toBe(true);
+describe("C5 操作所有权（deferred）", () => {
+  it("丢弃的 stale complete 响应仍释放本人锁；随后可再次提交", async () => {
+    const ops = new OperationOwnership();
+    const op = ops.begin()!;
+    let step = "t3";
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const task = (async () => {
+      try {
+        await pending;
+        return step === "t3" ? "applied" : "stale";
+      } finally {
+        if (ops.owns(op)) ops.end(op);
+      }
+    })();
+    step = "t4"; // 权威 GET 已推进步骤
+    release();
+    await expect(task).resolves.toBe("stale");
+    expect(ops.begin()).not.toBeNull();
+  });
+
+  it("旧 token 的 finally 不能解开新锁", () => {
+    const ops = new OperationOwnership();
+    const old = ops.begin()!;
+    ops.end(old);
+    const fresh = ops.begin()!;
+    ops.end(old);
+    expect(ops.owns(fresh)).toBe(true);
+    ops.end(fresh);
+  });
+});
+
+describe("C5 清稿快照", () => {
+  const request: VerifyRequest = { ...baseDraft, clientTurnId: "id-a" };
+  const snap = (over: Partial<DraftSnapshot> = {}): DraftSnapshot => ({
+    roomId: "r1", actorId: "p1", step: "t3", target: "npc_closed_ma", text: baseDraft.text, talkingId: "npc_closed_ma", ...over,
+  });
+  it("正常 complete 推进新步仍清原稿；partial 不清", () => {
+    expect(shouldClearDraft(request, snap(), snap({ step: "t4" }), { result: "complete", accepted: true, completedStep: "t4" })).toBe(true);
+    expect(shouldClearDraft(request, snap(), snap({ step: "t4" }), { result: "partial", accepted: false, completedStep: "t4" })).toBe(false);
+  });
+  it("重试 old payload 时点击草稿已是新内容，不清", () => {
+    expect(shouldClearDraft(request, snap({ text: "乙" }), snap({ text: "乙" }), { result: "complete", accepted: true, completedStep: "t4" })).toBe(false);
+  });
+  it("等待时改字/换对象/换房或新步不是服务端返回步，都不清", () => {
+    expect(shouldClearDraft(request, snap(), snap({ text: "乙", step: "t4" }), { result: "complete", accepted: true, completedStep: "t4" })).toBe(false);
+    expect(shouldClearDraft(request, snap(), snap({ talkingId: "npc_closed_jin", target: "npc_closed_jin", step: "t4" }), { result: "complete", accepted: true, completedStep: "t4" })).toBe(false);
+    expect(shouldClearDraft(request, snap(), snap({ step: "t5" }), { result: "complete", accepted: true, completedStep: "t4" })).toBe(false);
+    expect(shouldClearDraft(request, snap(), snap({ roomId: "r2" }), { result: "complete", accepted: true, completedStep: "t4" })).toBe(false);
+  });
+});
+
+describe("C5 GET 视图校验", () => {
+  it("坏 GET 不进入视图", async () => {
+    const old = globalThis.fetch;
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      ok: true, roomId: "r1", arcId: "a", step: "t3", route: "r",
+      investigation: { step: "t3", current: {} },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+    try {
+      await expect(fetchStoryView("r1")).rejects.toThrow("结构不完整");
+    } finally {
+      globalThis.fetch = old;
+    }
+  });
+});
+
+describe("C5 操作所有权/双击闸门", () => {
+  it("同代第二次 begin 被挡；本人 end 后恢复；旧 token 不能解新锁", () => {
+    const ops = new OperationOwnership();
+    const a = ops.begin();
+    expect(a).not.toBeNull();
+    expect(ops.begin()).toBeNull();
+    ops.end(a!);
+    const b = ops.begin();
+    expect(b).not.toBeNull();
+    ops.end(a!);
+    expect(ops.owns(b!)).toBe(true);
+    ops.end(b!);
+    expect(ops.begin()).not.toBeNull();
   });
 });
 
@@ -63,7 +136,7 @@ describe("C5 核对快照/ID", () => {
     const first = nextVerifyRequest(null, baseDraft, ids);
     const previous = { ...first.attempt, phase: "unconfirmed" as const };
     const retry = nextVerifyRequest(previous, baseDraft, ids);
-    expect(retry.reused).toBe(true);
+    expect(retry.attempt).toBe(previous);
     expect(retry.request).toBe(first.request);
     expect(retry.request.clientTurnId).toBe(first.request.clientTurnId);
   });
@@ -79,7 +152,6 @@ describe("C5 核对快照/ID", () => {
       { ...baseDraft, actorId: "p2" },
     ]) {
       const next = nextVerifyRequest(previous, draft, ids);
-      expect(next.reused).toBe(false);
       expect(next.request.clientTurnId).not.toBe(first.request.clientTurnId);
     }
   });
@@ -88,7 +160,6 @@ describe("C5 核对快照/ID", () => {
     const first = nextVerifyRequest(null, baseDraft, ids);
     const previous = { ...first.attempt, phase: "confirmed" as const };
     const next = nextVerifyRequest(previous, baseDraft, ids);
-    expect(next.reused).toBe(false);
     expect(next.request.clientTurnId).not.toBe(first.request.clientTurnId);
     expect(draftKey({ ...baseDraft, target: undefined })).not.toBe(draftKey(baseDraft));
     expect(draftKey({ ...baseDraft, actorId: "p2" })).not.toBe(draftKey(baseDraft));
@@ -110,6 +181,11 @@ describe("C5 成功包校验", () => {
     const v1 = validateStorySubmit(body({ accepted: false, replay: true }));
     expect(v1.ok).toBe(true);
     if (v1.ok) { expect(v1.result).toBeUndefined(); expect(v1.replay).toBe(true); expect(v1.accepted).toBe(false); }
+  });
+
+  it("真实响应结构不全、缺 accepted 的 verify 成功包必须拒绝", () => {
+    expect(validateStorySubmit({ ok: true, investigation: { step: "t3", current: {} }, facts: [], accepted: true, result: "complete" }).ok).toBe(false);
+    expect(validateStorySubmit({ investigation: investigation(), facts: [] }).ok).toBe(false);
   });
 
   it("缺 investigation/facts、未知 result、非布尔 accepted/replay 都按坏包拒绝", () => {
@@ -150,7 +226,7 @@ describe("C5 五态文案", () => {
     expect(texts[1]).toContain("继续");
     expect(texts[2]).not.toContain("错误");
     expect(texts[3]).toContain("说清");
-    expect(texts[4]).toContain("冲突");
+    expect(texts[4]).toContain("线索");
   });
 
   it("replay 标为上次结果；技术失败保留原稿提示；v1 accepted 区分", () => {

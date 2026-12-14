@@ -11,7 +11,8 @@ import {
   boot, setupT3, headers as H, answers, hit, miss, none, supportHit,
 } from "../../../apps/server/src/closed-stacks-g3.2b-c1-fixture.ts";
 import { T3_TARGET_ID } from "../../../apps/server/src/story-verify-receipt-v2.ts";
-import { verifyStory } from "./story-api.ts";
+import { fetchStoryView, inspectStory, verifyStory } from "./story-api.ts";
+import { validateInvestigation } from "./story-view-validate.ts";
 import { nextVerifyRequest, submitVerify, type VerifyAttempt, type VerifyDraft } from "./story-verify.ts";
 
 const originalFetch = globalThis.fetch;
@@ -55,6 +56,13 @@ describe("C5 真实链路：partial 丢响应→同 ID 重放→新 ID complete"
         });
       }) as typeof fetch;
 
+      const initialView = await fetchStoryView(f.roomId, new AbortController().signal);
+      expect(validateInvestigation(initialView.investigation)).toBe(true);
+      const inspectable = initialView.investigation.current?.props[0];
+      if (inspectable) {
+        const inspected = await inspectStory(f.roomId, initialView.investigation.step, inspectable.id, new AbortController().signal);
+        expect(validateInvestigation(inspected.investigation)).toBe(true);
+      }
       const draft: VerifyDraft = { roomId: f.roomId, actorId: f.actorId, step: "t3", target: T3_TARGET_ID, text: "是你刷了我的卡吗？" };
       const first = nextVerifyRequest(null, draft, () => "c5-partial-id");
       const api = (req: typeof first.request, signal: AbortSignal) => verifyStory(req.roomId, req.step, req.text, req.target, signal, req.clientTurnId);
@@ -89,7 +97,6 @@ describe("C5 真实链路：partial 丢响应→同 ID 重放→新 ID complete"
       const confirmedAttempt: VerifyAttempt = { ...first.attempt, phase: "confirmed" };
       const secondDraft: VerifyDraft = { ...draft, text: "那你进去干嘛了？" };
       const second = nextVerifyRequest(confirmedAttempt, secondDraft, () => "c5-complete-id");
-      expect(second.reused).toBe(false);
       expect(second.request.clientTurnId).not.toBe(first.request.clientTurnId);
       const complete = await submitVerify(second.request, api, new AbortController().signal);
       expect(complete.phase).toBe("confirmed");
@@ -118,6 +125,7 @@ describe("C5 真实链路：partial 丢响应→同 ID 重放→新 ID complete"
       expect(verifyBodies[0]?.clientTurnId).toBe("c5-partial-id");
       expect(verifyBodies[1]?.clientTurnId).toBe("c5-partial-id");
       expect(verifyBodies[2]?.clientTurnId).toBe("c5-complete-id");
+
     } finally {
       globalThis.fetch = originalFetch;
       await f.close();

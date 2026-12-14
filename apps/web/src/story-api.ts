@@ -1,4 +1,5 @@
 import { GameError, apiFetch, httpErrorFrom, jsonHeaders } from "./http.ts";
+import { validateInvestigation } from "./story-view-validate.ts";
 
 export const CLOSED_STACKS_SCENARIO = "closed_stacks";
 
@@ -96,6 +97,9 @@ export async function fetchStoryView(roomId: string, signal?: AbortSignal): Prom
   if (body?.ok !== true) {
     const fail = body as { code?: string; message?: string };
     throw new GameError(fail.code ?? "E_MODULE_FAULT", fail.message ?? "剧情读取失败");
+  }
+  if (!validateInvestigation(body.investigation)) {
+    throw new GameError("E_SCHEMA_INVALID", "剧情返回结构不完整。");
   }
   return body;
 }

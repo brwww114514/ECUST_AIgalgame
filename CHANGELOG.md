@@ -4,10 +4,11 @@
 
 - Web `story-api` 的 `StorySubmit` 增加可选 `result` 五态（complete/partial/unchanged/clarify/conflict），保留无 result 的 v1 包（含旧 t3 回执）与 inspect/ending；新增带 HTTP 状态的 `StoryApiError`，把 409 房间忙与 409 前置失败区分开。
 - 新增 `story-verify` 纯协调层：身份/房间/步骤/目标/原文组成逻辑快照；只有“技术未确认且同一草稿”复用 clientTurnId，改文/改人/换步/换房/已确认语义（含拒绝）都换新 ID；同步双击闸门；`accepted` 只有 complete 可为 true，坏成功包不推进、不清稿；按 HTTP/code/retryable 分类技术失败与确定失败，不把所有 409 同类；只有 complete（或 v1 accepted）清原稿，partial/unchanged/clarify/conflict 保留原稿供继续核对。
-- `useInvestigation` 改为显式核对状态机：一次逻辑提交快照与草稿分离，仅内存；技术失败保留完全相同的 request 和“重试上次核对”，确定失败释放并刷新权威视图；GET 读取序号与写成功序号防止旧刷新覆盖新进度；房间/身份/启用切换、卸载、旧 GET/POST/finally 不污染；不读 localStorage、不推导私有点、不自动调用 Jev。
-- `ChatPanel` 增加可访问的内联结果区（五态文案、replay 标注“上次结果”、partial 可继续核对、unchanged 不冒充错误、冲突中性、clarify 提醒说清对象），t3 提示改成“可以分次核对、普通聊天不判定、最近公开对话作为追问上下文”，不再要求事实完整说全；`verifyActive` 时 contentless 不再遮挡输入；完整成功且原稿/对话对象未变才清输入，partial 等保留。
-- 真实链路测试：`story-verify-server.test.ts` 用真实 Web `verifyStory`→拦截 fetch→`createApp/registerRoutes/FileStore` HTTP→受控 judge，服务端已提交 partial 后丢响应，同 ID 重放零 judge/零事件，新 ID 才补齐 complete；核对 body clientTurnId、回执/证词不重复、状态被实际消费。纯函数测试覆盖五态/坏包/v1、ID 复用与新 ID、双击闸门、读取顺序、错误分类、原稿清空时机。
-- 验证：定向、`build:web`、全量单 worker、typecheck、contract、G0 strict、git diff --check。未改后端/契约/题面/引擎/其他玩法，未引入依赖，未用真实模型/网络，未 push/PR/部署/amend。UI 自动点测未做（无 jsdom），结果区/模式切换以类型/构建/纯状态机覆盖并在交付说明。
+- `useInvestigation` 改为显式核对状态机：一次逻辑提交快照与草稿分离，仅内存；技术失败/坏成功包保留完全相同的 request 和“重试上次核对”，确定失败释放并刷新权威视图；`OperationOwnership` 以操作 token + 代次隔离，写开始即失效更早 GET、成功再失效，同代本人 finally 无条件释放而旧操作不能解新锁；房间/身份/启用切换、卸载、旧 GET/POST/finally 不污染；过期 GET 的成功和错误都不落地；不读 localStorage、不推导私有点、不自动调用 Jev。
+- `ChatPanel` 增加可访问的内联结果区（五态文案、replay 标注“上次结果”、partial 可继续核对、unchanged 不冒充错误、冲突中性、clarify 提醒说清对象），t3 提示改成“可以分次核对、普通聊天不判定、只有紧邻当前对象的一次公开直问可能作为追问上下文”，不再要求事实完整说全；`verifyActive` 时 contentless 不再遮挡输入；首发与重试统一用原始 request 对比点击时/完成时真实草稿（房间/身份/原步骤/实际 target/原文/选中对象），正常 complete 推进新步才清，partial 等保留；关闭核对模式不再隐式放弃，独立“放弃本次核对”保留输入且不自动 POST。
+- 真实链路测试：`story-verify-server.test.ts` 用真实 Web `verifyStory`→拦截 fetch→`createApp/registerRoutes/FileStore` HTTP→受控 judge，服务端已提交 partial 后丢响应，同 ID 重放零 judge/零事件，新 ID 才补齐 complete；核对 body clientTurnId、回执/证词不重复、状态被实际消费；另用真实 GET 校验 investigation 结构、真实 inspect 响应消费。纯函数测试覆盖五态/坏包/v1、ID 复用与新 ID、操作所有权（deferred）/旧 token 不解新锁、GET/读写顺序、错误分类、原稿快照清空时机。
+- 结构校验：`story-view-validate.ts` 校验 GET/verify 的 investigation 渲染必需结构（briefing、current 可为 null 的嵌套 props、evidence/showTo、verify/missing、endings、journal）；verify 成功必须有布尔 accepted，v1 仅允许省 result；坏包 phase unconfirmed/retryable true，同 ID 可手动重试并保留原稿。GET 刷新坏视图不落地；inspect/ending 共用 investigation 校验，ending 无 facts 的响应保持兼容。
+- 验证：定向、`build:web`、全量单 worker、typecheck、contract、G0 strict、git diff --check。未改后端/契约/题面/引擎/其他玩法，未引入依赖，未用真实模型/网络，未 push/PR/部署/amend。UI 自动点测未做（无 jsdom），结果区/模式切换以类型/构建/纯状态机/真实 HTTP 覆盖并在交付说明。
 
 ## 未发布 — 闭架 G3.2b-C4（t3 旧判定/提示清理与 41 样本离线回归）
 

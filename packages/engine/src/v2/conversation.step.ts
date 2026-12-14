@@ -946,7 +946,8 @@ export async function runStep(
   // 本轮资格只规划一次；prepare 与 decide 必须消费同一份 call/speak 结果，
   // 避免目标被预算挡住却先写占位、调判定，或两次规划导致计量漂移。
   const planned = planCalls(ctx, player.utterance);
-  // 审核已在 playerStep 内完成；NPC 生成前按实际投递调用一次 prepare。
+  // prepare 必须在 restorePhase 前：directPublicTarget 要看到本轮入口的 listening，
+  // 插话后首轮直问只恢复 phase、不进入自动判定；审核已在 playerStep 内完成。
   await prepareAutoStory(ctx, player.utterance, player.deliveries, planned);
   const listening = s.phase === "listening";
   // #136：插话后玩家终于开口——必须先切回 speaking，否则 decideStep 把 hardCapReached

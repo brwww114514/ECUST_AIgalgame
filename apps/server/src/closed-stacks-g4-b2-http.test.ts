@@ -236,6 +236,33 @@ describe("G4-B2 路由/引擎真实链路", () => {
       .inspect(expectation("b2-other-denied"))).toMatchObject({ kind: "committed" });
   });
 
+  it("interject 进入 listening 后的首轮直问不判定、无占位；下一轮才判定一次", async () => {
+    dataDir = await mkdtemp(join(tmpdir(), "g4-b2-listening-"));
+    f = await boot(dataDir, undefined, { g4B2: true });
+    await setupT3(f);
+    installReply();
+    const judge = installJudge();
+    const interjected = await post(f, `${f.path}/conversation`, {
+      actorId: f.actorId, clientTurnId: "b2-listening-interject", interject: T3_TARGET_ID,
+    });
+    expect(interjected.statusCode, interjected.body).toBe(200);
+    expect(interjected.body).toContain("listening");
+    const first = await chat(CONTENT, "b2-listening-first");
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.body).toContain("conversation.committed");
+    expect(first.body).toContain("我下午只是去还书。");
+    expect(judge.calls()).toBe(0);
+    expect(autoEvents(await events(f))).toHaveLength(0);
+    expect(await new AutoAttemptRecorder({ store: f.deps.store, arbiter: f.deps.arbiter })
+      .inspect(expectation("b2-listening-first"))).toMatchObject({ kind: "none" });
+    const second = await chat(CONTENT, "b2-listening-second");
+    expect(second.statusCode, second.body).toBe(200);
+    expect(second.body).toContain("conversation.committed");
+    expect(judge.calls()).toBe(1);
+    expect(await new AutoAttemptRecorder({ store: f.deps.store, arbiter: f.deps.arbiter })
+      .inspect(expectation("b2-listening-second"))).toMatchObject({ kind: "committed" });
+  });
+
   it("最终 append 失败后同 ID 恢复：零新判定、零新 LLM 调用", async () => {
     dataDir = await mkdtemp(join(tmpdir(), "g4-b2-final-append-"));
     f = await boot(dataDir, undefined, { g4B2: true });

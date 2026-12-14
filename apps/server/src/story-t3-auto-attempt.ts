@@ -95,7 +95,9 @@ function admissionError(
       return "投递动作与请求不一致";
     }
   } else {
-    if (action !== "" || delivery.channels.includes("action")) return "投递夹带了未请求的动作";
+    // channels 是模式可用通道（delivery.ts:188），不等于实际内容；无 action 字段时
+    // action 通道存在是合法的，只有夹带非空动作才拒绝。
+    if (action !== "") return "投递夹带了未请求的动作";
   }
   return undefined;
 }

@@ -40,7 +40,7 @@ function admission(req = request()): AutoAttemptAdmission {
     audited: true, hardPreconditionPassed: true, directTargetId: req.target,
     delivery: {
       speaker: f.actorId, to: req.target, mode: "addressed", target: req.target,
-      channels: ["content"], content: req.content,
+      channels: ["content", "action"], content: req.content,
     },
   };
 }
@@ -77,7 +77,8 @@ describe("G4-B1 自动判定私有出口隔离（真实 createApp/FileStore）",
     });
     expect(alias.statusCode, alias.body).toBe(200);
     expect(captured).toHaveLength(2);
-    for (const input of captured) {
+    let expectedSeq = await (f.deps.store as unknown as { load(roomId: string): Promise<number> }).load(f.roomId);
+    for (const [index, input] of captured.entries()) {
       expect(input.utterance).toMatchObject({
         speaker: f.actorId, mode: "addressed", target: TARGET, content: CONTENT,
       });
@@ -88,8 +89,21 @@ describe("G4-B1 自动判定私有出口隔离（真实 createApp/FileStore）",
         && delivery.channels.includes("content"));
       expect(direct).toBeTruthy();
       expect(direct!.content).toBe(CONTENT);
+      expect(direct!.channels).toContain("action");
       expect(direct!.channels.includes("notice")).toBe(false);
       expect(direct!.action).toBeUndefined();
+      const recorder = new AutoAttemptRecorder({ store: f.deps.store, arbiter: f.deps.arbiter });
+      const outcome = await recorder.prepare({
+        roomId: f.roomId, actorId: f.actorId, playerId: f.actorId,
+        clientTurnId: `capture-record-${index}`, request: request(),
+        admission: {
+          audited: true, hardPreconditionPassed: true, directTargetId: TARGET,
+          delivery: direct!,
+        },
+        expectedSeq,
+      });
+      expect(outcome).toMatchObject({ kind: "permit" });
+      expectedSeq += 1;
     }
   });
 

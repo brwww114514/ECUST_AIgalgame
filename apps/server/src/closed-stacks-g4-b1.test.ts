@@ -42,7 +42,7 @@ function admission(req = request(), delivery: Partial<AutoAttemptAdmission["deli
     directTargetId: req.target!,
     delivery: {
       speaker: f.actorId, to: req.target!, mode: "addressed",
-      target: req.target, channels: ["content"], content: req.content, ...delivery,
+      target: req.target, channels: ["content", "action"], content: req.content, ...delivery,
     },
   };
 }

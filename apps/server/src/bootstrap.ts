@@ -772,6 +772,7 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     conversation: {
       host: conversation, modes: conversationModes, dataDir: dataRoot,
       ...(cfg.g4B2 === true ? { g4B2: true } : {}),
+      ...(cfg.g4C2b === true ? { g4C2b: true } : {}),
     },
     deduction,
     turn,

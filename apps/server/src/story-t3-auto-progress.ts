@@ -109,6 +109,43 @@ export function progressAutoAttemptProposal(
   };
 }
 
+/**
+ * 全日志守门：任何 `evt_conv_*` 批次只要写了 t3 业务属性或剧情记忆，就必须以
+ * 唯一 v2 自动成功回执收口。旧 v1 消费记录或伪造 v2 记录不能成为后续 prior。
+ */
+export function autoProgressHistoryError(
+  events: readonly Envelope[],
+  roomId: string,
+  playerId: string,
+): string | undefined {
+  const byCause = new Map<string, Envelope[]>();
+  for (const event of events) {
+    if (event.roomId !== roomId || event.actorId !== playerId || !event.causedBy?.startsWith("evt_conv_")) continue;
+    const list = byCause.get(event.causedBy) ?? [];
+    list.push(event);
+    byCause.set(event.causedBy, list);
+  }
+  for (const [cause, list] of byCause) {
+    const sorted = [...list].sort((a, b) => a.seq - b.seq);
+    const touchesBusiness = sorted.some((event) => {
+      if (event.type === "attr.changed") {
+        const key = pay(event)?.key;
+        return typeof key === "string" && ATTR_BUSINESS_KEYS.has(key);
+      }
+      return event.type === "memory.written" && isStoryTags(tagsOf(event));
+    });
+    if (!touchesBusiness) continue;
+    const autoEvents = sorted.filter((event) => event.type === "attr.changed"
+      && pay(event)?.key === AUTO_ATTEMPT_ATTR);
+    if (autoEvents.length !== 1 || autoEvents[0] !== sorted.at(-1)) {
+      return `自动推进批次 ${cause} 缺少末条唯一 v2 回执`;
+    }
+    const decoded = decodeAutoProgressRecord(pay(autoEvents[0]!)?.to);
+    if (!decoded.ok) return `自动推进批次 ${cause} 仍使用旧消费记录，不能充当自动得分`;
+  }
+  return undefined;
+}
+
 type Rec = Record<string, unknown>;
 type ProgressValidation =
   | { ok: true; result: "partial" | "complete"; added: T3Point[] }

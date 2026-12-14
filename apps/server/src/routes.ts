@@ -53,6 +53,8 @@ import {
 import { T3_STEP, T3_TARGET_ID } from "./story-verify-receipt-v2.ts";
 import { buildT3Batch } from "./story-t3-batch.ts";
 import { readT3Points, T3_POINTS_ATTR } from "./story-t3-points.ts";
+import { t3PriorBefore, t3PriorMatchesState } from "./story-t3-prior.ts";
+import { autoProgressHistoryError } from "./story-t3-auto-progress.ts";
 import { readT3BridgeSourceFrom } from "./story-t3-bridge-source.ts";
 import { readT3BridgeHistoryForC3 } from "./story-t3-bridge-c2b.ts";
 import { T3_BRIDGE_SPEAKER_LABEL, T3_BRIDGE_TARGET_LABEL } from "./story-t3-bridge.ts";
@@ -136,6 +138,8 @@ export interface AppDeps {
     host: ConversationHostV2; modes?: Map<string, UtteranceModeDef>; dataDir?: string;
     /** G4-B2：显式启用自动判定消费；默认关闭。 */
     g4B2?: boolean;
+    /** G4-C2b：内部 opt-in 自动推进；默认关闭，不提供客户端/环境开关。 */
+    g4C2b?: boolean;
   };
   /** 推理板动作（3.9.0）：board / link / accuse，不进回合 */
   deduction?: DeductionService;
@@ -618,8 +622,12 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
   if (deps.conversation) {
     const host = deps.conversation.host;
     const b2Enabled = deps.conversation.g4B2 === true;
-    const b2Recorder = b2Enabled ? createStoryT3AutoAttemptRecorder(deps) : undefined;
-    if (b2Enabled) host.setAutoStory(createStoryT3AutoAttemptPort(deps));
+    const c2bEnabled = deps.conversation.g4C2b === true;
+    const autoAttemptEnabled = b2Enabled || c2bEnabled;
+    const b2Recorder = autoAttemptEnabled ? createStoryT3AutoAttemptRecorder(deps) : undefined;
+    if (autoAttemptEnabled) {
+      host.setAutoStory(createStoryT3AutoAttemptPort(deps, { autoProgress: c2bEnabled }));
+    }
     /** roomId → sessionId：进程内映射；会话本体/幂等缓存也在 host 内存里，重启即新会话 */
     const sessions = new Map<string, string>();
     // 淘汰阈值默认 256；env 仅供单测压低到个位数触发淘汰路径（与 GALGAME_GOSSIP_SCAN_MS 同风格）
@@ -908,7 +916,7 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
           } finally {
             // 最终 append/落盘失败时 host 已留下待重试批次；此时不能先恢复 talk 租约，
             // 否则恢复事件会推进 seq，导致同 ID 重试的 pending 批次 E_SEQ_GAP。
-            const keepFrozenForRetry = b2Enabled
+            const keepFrozenForRetry = autoAttemptEnabled
               && out.some((event) => event.type === "conversation.error" && event.retryable === true)
               && host.hasPendingFlushByRoom(roomId, actorId, body.clientTurnId);
             if (!keepFrozenForRetry && suspendedNpcIds.length > 0) {
@@ -1278,6 +1286,21 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             });
           }
           const seq = expectedSeq ?? (events.at(-1)?.seq ?? 0);
+          const autoHistoryError = autoProgressHistoryError(events, roomId, player.id);
+          if (autoHistoryError) {
+            return reply.code(409).send({
+              ok: false, code: "E_PRECONDITION",
+              message: "t3 自动推进历史无法校验，不能继续核对；请刷新后重试。",
+            });
+          }
+          // 显式与自动共用同一权威 EventLog 前序；状态与日志漂移时不能继续判词/写入。
+          const prior = t3PriorBefore(events, roomId, player.id, seq + 1);
+          if (!prior.ok || !t3PriorMatchesState(prior.state, state, player.id)) {
+            return reply.code(409).send({
+              ok: false, code: "E_PRECONDITION",
+              message: "t3 前序与权威事件日志不一致，不能继续核对；请刷新后重试。",
+            });
+          }
           const source = readT3BridgeSourceFrom(
             { roomId, playerId: player.id, targetId: task.doneOnTalk, locationId: task.doneAtLoc },
             state, events, seq, deps.conversation?.host.getByRoom(roomId),

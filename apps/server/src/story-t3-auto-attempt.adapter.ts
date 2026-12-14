@@ -1,17 +1,13 @@
 /**
  * G4-B2：t3 自然对话消费判定的服务端 adapter。
  *
- * 只在显式启用且当前 t3 陈默公开直问时工作：保留占位前快照/序号/桥接上下文，
- * 写一条 B1 pending，调用一次 decideCandidate；成功后才让引擎 +1 并可在同批
- * 追加 committed 回执。默认仍为消费模式：不推进剧情、不发许可、不写点/证词。
- *
- * G4-C1 起内部计划改成可判别联合，并由本端口用 WeakMap 做运行时绑定；只有本端口
- * 生成且同房/同玩家/同目标/同 clientTurnId/同一步/同一次 reservation 的计划才能
- * 进入 finalize/settle。正式许可只在 complete 时进入 typed plan 的 formal 字段，
- * 默认不挂到 AutoStoryPlan.story，也不会出现在 SSE/事件/prompt 里。
+ * G4-C2b 起同一 adapter 可在服务端内部 opt-in 为自动推进模式：prepare 先写
+ * B1 pending 再调用一次 Jev；partial/complete 只有目标公开 addressed 交付通过
+ * 审核后才由引擎原子提交真实业务与 v2 成功回执。默认（未 opt-in）保持 B2 消费
+ * 语义，不签发许可、不写点/证词、不推进剧情。
  */
 import type { ActorId, Proposal, WorldState } from "../../../packages/shared/src/index.ts";
-import { closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
+import { closedStacks, closedTasks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { decideCandidate } from "../../../content/story/closed-stacks/closed-stacks-t3-candidate.ts";
 import { verifyClosedStacksPreflight } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
 import type {
@@ -28,16 +24,23 @@ import {
   AutoAttemptRecorder, committedAutoAttemptProposal, normalizeAutoAttemptRequest,
   type AutoAttemptAdmission, type AutoAttemptExpectation,
 } from "./story-t3-auto-attempt.ts";
+import { autoAttemptFingerprintOf, autoAttemptKeyOf } from "./story-t3-auto-attempt.identity.ts";
 import {
-  buildT3AutoPlan, checkT3AutoBinding, transitionT3Candidate,
-  type T3AutoDecision, type T3AutoPlan,
+  buildT3AutoPlan, checkT3AutoBinding, checkT3CompleteDelivery, checkT3PartialDelivery,
+  transitionT3Candidate, type T3AutoDecision, type T3AutoPlan,
 } from "./story-t3-auto-plan.ts";
+import { buildT3Business } from "./story-t3-batch.ts";
+import {
+  autoProgressHistoryError, dialogueMemoryText, progressAutoAttemptProposal,
+} from "./story-t3-auto-progress.ts";
+import { t3PriorBefore, t3PriorMatchesState } from "./story-t3-prior.ts";
 
 interface BoundPlan {
   expectation: AutoAttemptExpectation;
   autoPlan: AutoStoryPlan;
   typed: T3AutoPlan;
   reservation: NonNullable<AutoStoryPlan["reservation"]>;
+  progressReceipt?: Proposal;
 }
 
 function targetDelivery(input: AutoStoryPrepareInput, playerId: ActorId): AutoAttemptAdmission["delivery"] | undefined {
@@ -48,13 +51,58 @@ function targetDelivery(input: AutoStoryPrepareInput, playerId: ActorId): AutoAt
     && delivery.channels.includes("content"));
 }
 
+function stateStillEligible(
+  state: Readonly<WorldState>,
+  roomId: string,
+  playerId: string,
+  locId: string,
+): boolean {
+  const player = state.entities[playerId];
+  const target = state.entities[T3_TARGET_ID];
+  return state.room.id === roomId
+    && player?.kind === "plr" && player.status === "active" && !player.tombstonedAt
+    && state.room.members.some((member) => member.actorId === playerId && member.role === "player")
+    && target?.kind === "npc" && target.status === "active" && !target.tombstonedAt
+    && state.room.scene.locId === locId
+    && state.room.scene.presentIds.includes(playerId)
+    && state.room.scene.presentIds.includes(T3_TARGET_ID);
+}
+
+function requestFingerprint(
+  roomId: string,
+  playerId: string,
+  utterance: { mode: string; target?: unknown; content?: string; action?: string },
+): string | undefined {
+  if (typeof utterance.target !== "string") return undefined;
+  const normalized = normalizeAutoAttemptRequest({
+    mode: utterance.mode,
+    target: utterance.target,
+    ...(utterance.content ? { content: utterance.content } : {}),
+    ...(utterance.action ? { action: utterance.action } : {}),
+  });
+  if (!normalized.ok) return undefined;
+  return autoAttemptFingerprintOf({ roomId, actorId: playerId, request: normalized.request });
+}
+
+function requestStillMatches(bound: BoundPlan, input: AutoStoryFinalizeInput | AutoStorySettleInput): boolean {
+  if (input.utterance.speaker !== bound.expectation.actorId) return false;
+  const actual = requestFingerprint(input.roomId, bound.expectation.playerId, input.utterance);
+  return actual !== undefined && actual === autoAttemptKeyOf(bound.expectation).fingerprint;
+}
+
+function t3Task(): (typeof closedTasks)[number] | undefined {
+  return closedTasks.find((task) => task.id === T3_STEP);
+}
+
 export class StoryT3AutoAttemptPort implements AutoStoryPort {
   private readonly recorder: AutoAttemptRecorder;
+  private readonly autoProgress: boolean;
   /** 只认本端口 prepare 生成并在本轮原样传回的计划对象；客户端无法注入。 */
   private readonly bindings = new WeakMap<AutoStoryPlan, BoundPlan>();
 
-  constructor(private readonly deps: AppDeps) {
+  constructor(private readonly deps: AppDeps, options: { autoProgress?: boolean } = {}) {
     if (!deps.arbiter) throw new Error("G4-B2 需要 Arbiter");
+    this.autoProgress = options.autoProgress === true;
     this.recorder = new AutoAttemptRecorder({ store: deps.store, arbiter: deps.arbiter });
   }
 
@@ -82,6 +130,13 @@ export class StoryT3AutoAttemptPort implements AutoStoryPort {
     if (!normalized.ok) return { kind: "skip" };
 
     const events = await this.deps.store.events(input.roomId, 0);
+    if (this.autoProgress) {
+      const historyError = autoProgressHistoryError(events, input.roomId, playerId);
+      if (historyError) return { kind: "skip" };
+      if (!stateStillEligible(input.state, input.roomId, playerId, pre.preflight.task.doneAtLoc)) return { kind: "skip" };
+      const prior = t3PriorBefore(events, input.roomId, playerId, input.seq + 1);
+      if (!prior.ok || !t3PriorMatchesState(prior.state, input.state, playerId)) return { kind: "skip" };
+    }
     const source = readT3BridgeSourceFrom(
       { roomId: input.roomId, playerId, targetId: T3_TARGET_ID, locationId: pre.preflight.task.doneAtLoc },
       input.state, events, input.seq, this.deps.conversation?.host.getByRoom(input.roomId),
@@ -108,6 +163,19 @@ export class StoryT3AutoAttemptPort implements AutoStoryPort {
 
     // 占位已确认落盘；读取同一时刻的落盘后快照，供引擎做 expectAttrs，不碰缓存。
     const after = await this.deps.store.snapshot(input.roomId);
+    if (this.autoProgress) {
+      if (permit.seq !== input.seq + 1 ||
+          !stateStillEligible(after, input.roomId, playerId, pre.preflight.task.doneAtLoc)) {
+        return { kind: "skip" };
+      }
+      const request = requestFingerprint(input.roomId, playerId, utterance);
+      if (request === undefined || request !== autoAttemptKeyOf(expectation).fingerprint) {
+        return { kind: "skip" };
+      }
+      const eventsAfter = await this.deps.store.events(input.roomId, 0);
+      const priorAfter = t3PriorBefore(eventsAfter, input.roomId, playerId, permit.seq + 1);
+      if (!priorAfter.ok || !t3PriorMatchesState(priorAfter.state, after, playerId)) return { kind: "skip" };
+    }
     // 只调用一次 decideCandidate 与 transitionCandidate；失败与已决由判别联合表达，
     // 不再存在 decision/decisionOk 可能分离的状态。
     let decision: T3AutoDecision;
@@ -135,9 +203,12 @@ export class StoryT3AutoAttemptPort implements AutoStoryPort {
       decision,
     });
     const reservation = { expectedSeq: input.seq, state: after, advance: 1 as const };
+    const story = this.autoProgress && typed.formal.kind === "candidate"
+      ? typed.formal.story : undefined;
     const autoPlan: AutoStoryPlan = {
       targetId: T3_TARGET_ID,
       plan: typed,
+      ...(story ? { story } : {}),
       reservation,
     };
     this.bindings.set(autoPlan, { expectation, autoPlan, typed, reservation });
@@ -149,8 +220,60 @@ export class StoryT3AutoAttemptPort implements AutoStoryPort {
     if (!bound) return { kind: "veto" };
     const binding = checkT3AutoBinding(input, bound.typed);
     if (!binding.ok || input.plan.reservation !== bound.reservation) return { kind: "veto" };
-    // B2 默认消费模式：不签发证词，也不把 complete 当作已交付；普通聊天照旧。
-    return { kind: "none" };
+    if (!this.autoProgress) return { kind: "none" };
+    if (!requestStillMatches(bound, input)) return { kind: "veto" };
+    const decision = bound.typed.decision;
+    if (decision.kind !== "decided") return { kind: "none" };
+    const result = decision.transition.result;
+    if (result !== "partial" && result !== "complete") return { kind: "none" };
+    const task = t3Task();
+    const playerId = bound.typed.binding.playerId;
+    if (!task || !stateStillEligible(input.state, input.roomId, playerId, task.doneAtLoc)) {
+      return { kind: "none" };
+    }
+    let events: Awaited<ReturnType<AppDeps["store"]["events"]>>;
+    try {
+      events = await this.deps.store.events(input.roomId, 0);
+    } catch {
+      return { kind: "none" };
+    }
+    if (autoProgressHistoryError(events, input.roomId, playerId)) return { kind: "none" };
+    const prior = t3PriorBefore(events, input.roomId, playerId, input.seq + 1);
+    if (!prior.ok || !t3PriorMatchesState(prior.state, input.state, playerId)) return { kind: "none" };
+
+    let targetLine: string;
+    let targetAction: string | undefined;
+    if (result === "complete") {
+      const checked = checkT3CompleteDelivery(input, bound.typed);
+      if (!checked.ok) return { kind: "veto" };
+      const delivery = input.deliveries[0]!;
+      targetLine = delivery.content!;
+    } else {
+      const checked = checkT3PartialDelivery(input, bound.typed);
+      if (!checked.ok) return { kind: "veto" };
+      const delivery = input.deliveries[0]!;
+      targetLine = delivery.content!;
+      targetAction = delivery.action;
+    }
+    const targetMemoryText = dialogueMemoryText(targetLine, targetAction);
+    if (!targetMemoryText) return { kind: "veto" };
+    const player = input.state.entities[playerId];
+    const target = input.state.entities[T3_TARGET_ID];
+    if (!player || player.kind !== "plr" || !target || target.kind !== "npc") return { kind: "veto" };
+    let business;
+    try {
+      business = buildT3Business({
+        player, state: input.state, task, target, prior: prior.state.points, transition: decision.transition,
+      }, { by: "story.auto" });
+    } catch {
+      return { kind: "veto" };
+    }
+    if (business.proposals.length === 0) return { kind: "veto" };
+    const receipt = progressAutoAttemptProposal(
+      bound.expectation, { result, added: decision.transition.added }, targetMemoryText,
+    ).proposal;
+    bound.progressReceipt = receipt;
+    return { kind: "atomic", proposals: business.proposals, expectedReceipt: receipt };
   }
 
   /** C2a 测试装配用：复用真实 B1 committed proposal 作为预绑定终回执。 */
@@ -164,6 +287,38 @@ export class StoryT3AutoAttemptPort implements AutoStoryPort {
     if (!bound) return { kind: "none" };
     const binding = checkT3AutoBinding(input, bound.typed);
     if (!binding.ok || input.plan.reservation !== bound.reservation) return { kind: "none" };
+    if (this.autoProgress) {
+      if (!requestStillMatches(bound, input)) return { kind: "none" };
+      const task = t3Task();
+      const playerId = bound.typed.binding.playerId;
+      if (!task || !stateStillEligible(input.state, input.roomId, playerId, task.doneAtLoc)) {
+        return { kind: "none" };
+      }
+      let events: Awaited<ReturnType<AppDeps["store"]["events"]>>;
+      try {
+        events = await this.deps.store.events(input.roomId, 0);
+      } catch {
+        return { kind: "none" };
+      }
+      if (autoProgressHistoryError(events, input.roomId, playerId)) return { kind: "none" };
+      const prior = t3PriorBefore(events, input.roomId, playerId, input.seq + 1);
+      if (!prior.ok || !t3PriorMatchesState(prior.state, input.state, playerId)) {
+        return { kind: "none" };
+      }
+      if (input.atomic) {
+        if (bound.typed.decision.kind !== "decided") return { kind: "none" };
+        const result = bound.typed.decision.transition.result;
+        if ((result !== "partial" && result !== "complete") || !bound.progressReceipt) {
+          return { kind: "none" };
+        }
+        return { kind: "atomic_receipt", token: input.atomic.token, receipt: bound.progressReceipt };
+      }
+      if (bound.typed.decision.kind !== "decided") return { kind: "none" };
+      return {
+        kind: "proposals",
+        proposals: [committedAutoAttemptProposal(bound.expectation).proposal],
+      };
+    }
     if (bound.typed.decision.kind !== "decided") return { kind: "none" };
     return {
       kind: "proposals",
@@ -173,8 +328,11 @@ export class StoryT3AutoAttemptPort implements AutoStoryPort {
 }
 
 /** route/engine 共用的可注入实例；生产只在配置显式开启时创建。 */
-export function createStoryT3AutoAttemptPort(deps: AppDeps): StoryT3AutoAttemptPort {
-  return new StoryT3AutoAttemptPort(deps);
+export function createStoryT3AutoAttemptPort(
+  deps: AppDeps,
+  options: { autoProgress?: boolean } = {},
+): StoryT3AutoAttemptPort {
+  return new StoryT3AutoAttemptPort(deps, options);
 }
 
 /** 测试/路由查重可直接复用同一 recorder 语义。 */

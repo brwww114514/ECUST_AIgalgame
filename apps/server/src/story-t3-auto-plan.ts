@@ -241,3 +241,54 @@ export function checkT3CompleteDelivery(
   }
   return { ok: true };
 }
+
+/**
+ * partial 只能由目标公开 addressed 给玩家本人、经审核后的可见副本推进一个单点；
+ * 不签发许可、不要求证词原文、不产生业务记忆。action 通道是公开模式允许的附带动作。
+ */
+export function checkT3PartialDelivery(
+  input: AutoStoryFinalizeInput,
+  plan: T3AutoPlan,
+): T3DeliveryCheck {
+  const binding = checkT3AutoBinding(input, plan);
+  if (!binding.ok) return { ok: false, reason: `binding:${binding.reason}` };
+  if (plan.decision.kind !== "decided" || plan.decision.transition.result !== "partial" ||
+      plan.formal.kind !== "none") {
+    return { ok: false, reason: "plan_not_partial" };
+  }
+  if (!Array.isArray(input.deliveries) || input.deliveries.length !== 1) {
+    return { ok: false, reason: input.deliveries.length === 0 ? "missing_delivery" : "multiple_deliveries" };
+  }
+  const delivery = input.deliveries[0]!;
+  if (delivery.speaker !== plan.binding.targetId) return { ok: false, reason: "wrong_speaker" };
+  if (delivery.to !== plan.binding.playerId) return { ok: false, reason: "wrong_recipient" };
+  if (delivery.target !== plan.binding.playerId) return { ok: false, reason: "wrong_target" };
+  if (delivery.mode !== "addressed") return { ok: false, reason: "wrong_mode" };
+  if (!Array.isArray(delivery.channels) || !delivery.channels.includes("content")) {
+    return { ok: false, reason: "missing_content_channel" };
+  }
+  if (delivery.channels.some((channel: string) => channel !== "content" && channel !== "action")) {
+    return { ok: false, reason: "unexpected_channel" };
+  }
+  if (Object.prototype.hasOwnProperty.call(delivery, "notice")) return { ok: false, reason: "extra_notice" };
+  if (Object.prototype.hasOwnProperty.call(delivery, "coverAction")) {
+    return { ok: false, reason: "extra_cover" };
+  }
+  const allowedFields = new Set([
+    "to", "speaker", "utteranceId", "mode", "channels", "target", "content",
+    "speakerLabel", "targetLabel", "memoryId", "action",
+  ]);
+  if (Object.keys(delivery).some((key) => !allowedFields.has(key))) {
+    return { ok: false, reason: "unexpected_field" };
+  }
+  if (typeof delivery.content !== "string" || delivery.content.trim().length === 0) {
+    return { ok: false, reason: "missing_content" };
+  }
+  if (delivery.action !== undefined) {
+    if (typeof delivery.action !== "string" || delivery.action.trim().length === 0 ||
+        !delivery.channels.includes("action")) {
+      return { ok: false, reason: "invalid_action" };
+    }
+  }
+  return { ok: true };
+}

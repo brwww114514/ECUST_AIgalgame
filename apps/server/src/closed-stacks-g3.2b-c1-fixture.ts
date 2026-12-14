@@ -26,13 +26,14 @@ import {
 export const headers = { origin: "https://galgame.test", "x-user-id": "u_g32b_c1" };
 export const T3_TASK = closedTasks.find((task) => task.id === "t3")!;
 
-export function config(dataDir: string, g4B2 = false): ServerConfig {
+export function config(dataDir: string, g4B2 = false, g4C2b = false): ServerConfig {
   return {
     port: 0, host: "127.0.0.1", dataDir, contentDir: "content", adminToken: "test",
     trustUserHeader: true,
     llm: { baseUrl: "", model: "mock", apiKey: "", timeoutMs: 1000 },
     audit: { baseUrl: "", model: "", apiKey: "", timeoutMs: 1000 },
     ...(g4B2 ? { g4B2: true } : {}),
+    ...(g4C2b ? { g4C2b: true } : {}),
   };
 }
 
@@ -49,10 +50,10 @@ export interface Fx {
 export async function boot(
   dataDir: string,
   reused?: { roomId: string; actorId: string },
-  opts: { g4B2?: boolean } = {},
+  opts: { g4B2?: boolean; g4C2b?: boolean } = {},
 ): Promise<Fx> {
   process.env.GALGAME_GOSSIP_SCAN_MS = "0";
-  const deps = await createApp(config(dataDir, opts.g4B2 === true));
+  const deps = await createApp(config(dataDir, opts.g4B2 === true, opts.g4C2b === true));
   const llmCalls: string[] = [];
   const sw = (deps.settings as unknown as { sw: { chat: (req: unknown) => Promise<unknown> } }).sw;
   const spy = vi.spyOn(sw, "chat").mockImplementation(async (req): Promise<unknown> => {

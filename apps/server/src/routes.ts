@@ -57,6 +57,8 @@ import { readT3BridgeSourceFrom } from "./story-t3-bridge-source.ts";
 import { readT3BridgeHistoryForC3 } from "./story-t3-bridge-c2b.ts";
 import { T3_BRIDGE_SPEAKER_LABEL, T3_BRIDGE_TARGET_LABEL } from "./story-t3-bridge.ts";
 import { T3_REPLAY_FACT, t3ResultFacts } from "./story-t3-feedback.ts";
+import { createStoryT3AutoAttemptPort, createStoryT3AutoAttemptRecorder } from "./story-t3-auto-attempt.adapter.ts";
+import { normalizeAutoAttemptBody, type AutoAttemptExpectation } from "./story-t3-auto-attempt.identity.ts";
 import { closedEndings, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import type { RoomCapabilities } from "./room-capabilities.ts";
 import type { Arbiter } from "../../../packages/shared/src/contract/types.ts";
@@ -129,7 +131,11 @@ export interface AppDeps {
     subscribe(roomId: RoomId, viewer: ActorId, cb: (ev: GossipEvent) => void): () => void;
   };
   /** dev/v2：群聊会话宿主（未接线时不注册端点；#90 起会话从独立快照文件恢复，见 bootstrap.ts） */
-  conversation?: { host: ConversationHostV2; modes?: Map<string, UtteranceModeDef>; dataDir?: string };
+  conversation?: {
+    host: ConversationHostV2; modes?: Map<string, UtteranceModeDef>; dataDir?: string;
+    /** G4-B2：显式启用自动判定消费；默认关闭。 */
+    g4B2?: boolean;
+  };
   /** 推理板动作（3.9.0）：board / link / accuse，不进回合 */
   deduction?: DeductionService;
   /** 剧情进度经现有裁决器提交。 */
@@ -610,6 +616,9 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
   // ---------------------------------------------------------------- dev/v2 群聊回合（issue #89）
   if (deps.conversation) {
     const host = deps.conversation.host;
+    const b2Enabled = deps.conversation.g4B2 === true;
+    const b2Recorder = b2Enabled ? createStoryT3AutoAttemptRecorder(deps) : undefined;
+    if (b2Enabled) host.setAutoStory(createStoryT3AutoAttemptPort(deps));
     /** roomId → sessionId：进程内映射；会话本体/幂等缓存也在 host 内存里，重启即新会话 */
     const sessions = new Map<string, string>();
     // 淘汰阈值默认 256；env 仅供单测压低到个位数触发淘汰路径（与 GALGAME_GOSSIP_SCAN_MS 同风格）
@@ -793,7 +802,57 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
       req.raw.once("close", onClientClose);
       try {
         await serializeTurn(roomId, async () => {
-          if (!(await reserveTurn())) { denied = true; return; }
+          // G4-B2：历史查重必须在额度预留和 host.seen 之前完成；两个入口共用归一化请求。
+          // committed 只允许复用 host 里可证明的原聊天；pending 只允许完成已有落盘重试批。
+          let b2Replay: "committed" | "pending" | undefined;
+          if (b2Recorder && body.utterance) {
+            const normalized = normalizeAutoAttemptBody({ utterance: body.utterance });
+            const request = normalized.ok
+              ? normalized.request
+              // 不合法的改文/目标仍要先查同 clientTurnId，防止借“新消息不合资格”绕开旧记录。
+              : { mode: "addressed" as const, target: "__invalid__", content: "__invalid__" };
+            const expectation: AutoAttemptExpectation = {
+              roomId, actorId, playerId: actorId, clientTurnId: body.clientTurnId, request,
+            };
+            let lookup;
+            try {
+              lookup = await b2Recorder.inspect(expectation);
+            } catch {
+              reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "判定历史读取失败，请稍后重试。" });
+              denied = true;
+              return;
+            }
+            if (lookup.kind === "conflict") {
+              reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "同一 clientTurnId 的判定请求与已登记记录不一致，请刷新或使用新的 clientTurnId。" });
+              denied = true;
+              return;
+            }
+            if (lookup.kind === "committed" && host.hasPendingFlushByRoom(roomId, actorId, body.clientTurnId)) {
+              // 最终批次已 append 但 flush 失败：仍优先完成同一落盘批次，绝不重判。
+              b2Replay = "pending";
+            } else if (lookup.kind === "committed") {
+              if (!host.hasCommittedByRoom(roomId, actorId, body.clientTurnId)) {
+                reply.code(409).send({
+                  ok: false, code: "E_PRECONDITION",
+                  message: "该 clientTurnId 的判定已提交，但会话快照不可用；请刷新或使用新的 clientTurnId，不能重判。",
+                });
+                denied = true;
+                return;
+              }
+              b2Replay = "committed";
+            } else if (lookup.kind === "pending") {
+              if (!host.hasPendingFlushByRoom(roomId, actorId, body.clientTurnId)) {
+                reply.code(409).send({
+                  ok: false, code: "E_PRECONDITION",
+                  message: "该 clientTurnId 的上一轮判定尚未完成，请使用新的 clientTurnId 重试；不会重复判定。",
+                });
+                denied = true;
+                return;
+              }
+              b2Replay = "pending";
+            }
+          }
+          if (!b2Replay && !(await reserveTurn())) { denied = true; return; }
           try {
             const r = await openOrReuse(roomId, actorId, access.state);
             sessionId = r.sessionId;

@@ -527,14 +527,14 @@ function playerVisibleTargetCopies(
 }
 
 function storyRequiresDisclosure(plan: AutoStoryPlan): boolean {
-  return plan.story.permitCandidate !== undefined;
+  return plan.story?.permitCandidate !== undefined;
 }
 
 function validAutoStoryPlan(value: unknown): value is AutoStoryPlan {
   if (typeof value !== "object" || value === null) return false;
   const plan = value as { targetId?: unknown; story?: unknown };
   return typeof plan.targetId === "string" && plan.targetId.length > 0
-    && typeof plan.story === "object" && plan.story !== null;
+    && (plan.story === undefined || (typeof plan.story === "object" && plan.story !== null));
 }
 
 /** 玩家审核通过后、NPC 生成前调用一次；异常/未配置等同无计划，不阻断普通对话。 */
@@ -556,6 +556,18 @@ async function prepareAutoStory(
     if (result.kind === "plan" && validAutoStoryPlan(result.plan)
       && result.plan.targetId === targetId
       && ctx.actors.some((actor) => actor.id === result.plan.targetId)) {
+      const reservation = result.plan.reservation;
+      if (reservation !== undefined) {
+        // 只接受“刚才这次 prepare 的精确序号 +1 + 同一份落盘后快照”的预留证明。
+        if (reservation.advance !== 1 || reservation.expectedSeq !== ctx.seq ||
+            typeof reservation.state !== "object" || reservation.state === null ||
+            reservation.state.room?.id !== ctx.s.roomId) {
+          ctx.autoStory = undefined;
+          return;
+        }
+        ctx.seq += 1;
+        ctx.state = reservation.state;
+      }
       ctx.autoStory = result.plan;
     }
   } catch {
@@ -627,6 +639,39 @@ async function finalizeAutoStory(
   }
   dropTargetStage(ctx, stage, "auto_story_error");
   return false;
+}
+
+/**
+ * 可选的服务端结算钩子：只把私有消费回执并入本轮 Proposal，不改变投递/许可。
+ * 失败不阻断普通聊天；未 prepare 成功时不会调用。
+ */
+async function settleAutoStory(
+  ctx: StepCtx,
+  utterance: Utterance | undefined,
+  targetPublished: boolean,
+): Promise<void> {
+  const port = ctx.deps.autoStory;
+  const plan = ctx.autoStory;
+  if (!port?.settle || !plan || !utterance || !ctx.playerId) return;
+  try {
+    const result = await port.settle({
+      roomId: ctx.s.roomId,
+      state: ctx.state,
+      session: ctx.s,
+      clientTurnId: ctx.input.clientTurnId,
+      seq: ctx.seq,
+      playerId: ctx.playerId,
+      utterance,
+      plan,
+      targetPublished,
+    });
+    if (result.kind === "proposals" && Array.isArray(result.proposals)) {
+      // 放在最后：最终批次以消费回执收口，供下一轮屏障核对。
+      ctx.proposals.push(...result.proposals);
+    }
+  } catch {
+    // 消费回执是可选的；失败保留 pending，普通聊天仍按原批次提交。
+  }
 }
 
 /** ⑤ 每个在场 NPC 各自一次 LLM；玩家不在场时受 autonomousWhenPlayerAbsent 控制 */
@@ -899,6 +944,7 @@ export async function runStep(
   const decisions = await decideStep(ctx, player.utterance);
   const stage = await auditStep(ctx, decisions, player.utterance);
   const targetPublished = stage ? await finalizeAutoStory(ctx, stage, player.utterance) : false;
+  await settleAutoStory(ctx, player.utterance, targetPublished);
   const done = await commitStep(ctx, player.utterance);
   if (!done.ok) {
     // 批次没落库就没有任何对外发言；只保留 commitStep 写入的 conversation.error。

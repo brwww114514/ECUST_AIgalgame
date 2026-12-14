@@ -40,7 +40,17 @@ export interface AutoStoryPrepareInput {
 export interface AutoStoryPlan {
   targetId: ActorId;
   plan: unknown;
-  story: NpcStoryView;
+  /** 可选：只给目标 NPC 的临时剧情视图；不提供时沿用原投影（B2 消费判定不需要许可视图）。 */
+  story?: NpcStoryView;
+  /**
+   * 可选：服务端在 prepare 内已完成的持久预留。仅允许精确 +1；引擎据此把 ctx.seq
+   * 前移一次，并用同一份落盘后快照计算后续 expectAttrs，绝不自行重新猜序号。
+   */
+  reservation?: {
+    expectedSeq: number;
+    state: WorldState;
+    advance: 1;
+  };
 }
 
 export type AutoStoryPrepareResult =
@@ -74,4 +84,25 @@ export type AutoStoryFinalizeResult =
 export interface AutoStoryPort {
   prepare(input: AutoStoryPrepareInput): Promise<AutoStoryPrepareResult>;
   finalize(input: AutoStoryFinalizeInput): Promise<AutoStoryFinalizeResult>;
+  /**
+   * 可选：finalize 之后、commitStep 之前调用一次。用于把“已消费判定”的私有回执
+   * 并入同一次提交；只有 prepare 返回 plan 才会调用，错误不得阻断普通聊天。
+   */
+  settle?(input: AutoStorySettleInput): Promise<AutoStorySettleResult>;
 }
+
+export interface AutoStorySettleInput {
+  roomId: RoomId;
+  state: Readonly<WorldState>;
+  session: Readonly<ConversationSessionV2>;
+  clientTurnId: string;
+  seq: number;
+  playerId: ActorId;
+  utterance: Utterance;
+  plan: AutoStoryPlan;
+  targetPublished: boolean;
+}
+
+export type AutoStorySettleResult =
+  | { kind: "none" }
+  | { kind: "proposals"; proposals: readonly Proposal[] };

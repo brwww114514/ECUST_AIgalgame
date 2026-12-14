@@ -242,6 +242,18 @@ export class ConversationHostV2 implements ConversationTurnV2 {
     return s ? this.hasCommitted(s.id, actorId, clientTurnId) : false;
   }
 
+  /** 重启后同 ID 仍有在内存里的落盘重试批（可完成原批，不重新判定/生成）。 */
+  hasPendingFlushByRoom(roomId: RoomId, actorId: string, clientTurnId: string): boolean {
+    const s = this.getByRoom(roomId);
+    if (!s) return false;
+    return this.pendingFlush.has(JSON.stringify([s.id, actorId, clientTurnId]));
+  }
+
+  /** 服务端可选注入（G4-B2）；默认未注入时旧行为不变。 */
+  setAutoStory(port: AutoStoryPort | undefined): void {
+    this.deps.autoStory = port;
+  }
+
   /** 插话超时恢复；返回被恢复的会话 id（保留旧签名供 server tick 使用） */
   resumeExpired(now = this.deps.now?.() ?? Date.now()): Id[] {
     return this.resumeExpiredEvents(now).flatMap((e) => (e.type === "conversation.phase" ? [e.sessionId] : []));

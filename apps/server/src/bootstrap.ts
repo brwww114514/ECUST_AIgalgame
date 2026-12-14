@@ -769,7 +769,10 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     ...(simPolicy?.autoChat ? { autoChat: simPolicy.autoChat } : {}),
     roomCapabilities,
     storyJudge,
-    conversation: { host: conversation, modes: conversationModes, dataDir: dataRoot },
+    conversation: {
+      host: conversation, modes: conversationModes, dataDir: dataRoot,
+      ...(cfg.g4B2 === true ? { g4B2: true } : {}),
+    },
     deduction,
     turn,
     map,

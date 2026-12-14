@@ -154,6 +154,13 @@ describe("G4-C2a t3 共用纯业务提案", () => {
     expect(doubleBatch.proposals).toContainEqual(expect.objectContaining({
       op: "memory.write", args: expect.objectContaining({ ownerId: T3_TARGET_ID, visibility: "private" }),
     }));
+    const autoLabelled = buildT3Business(doubleInput, { by: "story.auto" });
+    expect(autoLabelled.proposals.every((proposal) => proposal.by === "story.auto")).toBe(true);
+    expect(autoLabelled.proposals.some((proposal) => proposal.by === "story.verify")).toBe(false);
+    expect(autoLabelled.proposals.some((proposal) => {
+      const args = proposal.args as { key?: string };
+      return args.key === VERIFY_RECEIPT_ATTR;
+    })).toBe(false);
     expect((await applyBusiness(doubleBatch.proposals, "biz-double")).ok).toBe(true);
     expect((await snapshot(f)).entities[f.actorId]!.attrs.story_step).toBe("t4");
     expect((await snapshot(f)).entities[T3_TARGET_ID]!.attrs.story_testimony).toContain(T3_TASK.testimony!.id);

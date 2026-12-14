@@ -65,6 +65,11 @@ export interface T3BusinessBatch {
   added: T3Point[];
 }
 
+/** 自动分支使用自己的报告来源，不沿用显式 story.verify 标注；显式默认保持不变。 */
+export interface BuildT3BusinessOptions {
+  by?: string;
+}
+
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new T3BatchError(message);
 }
@@ -104,7 +109,7 @@ function validateTransition(prior: T3Points, transition: CandidateTransition): T
  * partial 只新增一个点，complete 复用 proposeAccepted 的 step/证据/双方记忆等，
  * 非推进结果零业务提案。这里绝不生成显式 v2 回执，也不接收 cause。
  */
-export function buildT3Business(input: BuildT3BusinessInput): T3BusinessBatch {
+export function buildT3Business(input: BuildT3BusinessInput, options: BuildT3BusinessOptions = {}): T3BusinessBatch {
   const { player, state, task, target, prior, transition } = input;
   assert(player.kind === "plr", "t3 批次的主体必须是玩家");
   const actualPlayer = state.entities[player.id];
@@ -149,7 +154,10 @@ export function buildT3Business(input: BuildT3BusinessInput): T3BusinessBatch {
       proposals.push(writeT3PointsProposal(actualPlayer.id, "", "t3 合齐后清空单点"));
     }
   }
-  return { proposals, result: transition.result, added };
+  const labelled = options.by
+    ? proposals.map((proposal) => ({ ...proposal, by: options.by }))
+    : proposals;
+  return { proposals: labelled, result: transition.result, added };
 }
 
 /**

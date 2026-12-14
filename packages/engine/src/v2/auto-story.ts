@@ -74,12 +74,14 @@ export interface AutoStoryFinalizeInput {
 /**
  * `none`：目标回复可以正常提交，但不写剧情；
  * `veto`：目标整个输出与剧情一起丢弃（已通过的投递也不能先发再撤）；
- * `commit`：把提案并入同一次 Arbiter.apply，与目标回复同批提交。
+ * `commit`：把提案并入同一次 Arbiter.apply，与目标回复同批提交（旧路径）；
+ * `atomic`：仅暂存目标台词与业务提案，必须等 settle 返回唯一终回执后再一起发布/提交。
  */
 export type AutoStoryFinalizeResult =
   | { kind: "none" }
   | { kind: "veto" }
-  | { kind: "commit"; proposals: readonly Proposal[] };
+  | { kind: "commit"; proposals: readonly Proposal[] }
+  | { kind: "atomic"; proposals: readonly Proposal[] };
 
 export interface AutoStoryPort {
   prepare(input: AutoStoryPrepareInput): Promise<AutoStoryPrepareResult>;
@@ -101,8 +103,14 @@ export interface AutoStorySettleInput {
   utterance: Utterance;
   plan: AutoStoryPlan;
   targetPublished: boolean;
+  /** 仅 atomic finalize 后提供：服务端必须原样带回 token，且只返回这一枚终回执。 */
+  atomic?: { token: AutoStoryAtomicToken };
 }
+
+/** 引擎铸造的不透明能力；没有可序列化品牌，只能原样带回本次 settle。 */
+export type AutoStoryAtomicToken = object;
 
 export type AutoStorySettleResult =
   | { kind: "none" }
-  | { kind: "proposals"; proposals: readonly Proposal[] };
+  | { kind: "proposals"; proposals: readonly Proposal[] }
+  | { kind: "atomic_receipt"; token: AutoStoryAtomicToken; receipt: Proposal };

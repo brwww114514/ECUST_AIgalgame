@@ -3,15 +3,22 @@
  * 这里只做编排：投递 → 并行 NPC 决策 → 审核 → 一次性 Proposal；不直接写状态。
  * 每个私有步骤都控制在 50 行以内（AGENTS.md §6）；runStep 只保留顺序。
  */
+import { createHash } from "node:crypto";
 import { expectAttrsFor } from "../attr-expect.ts";
 import { isRoomSyncFault } from "../store-write.ts";
+import {
+  createRestrictedWriteGrant, proposalSignature, snapshotProposal, snapshotProposals,
+  verifyRestrictedWriteGrantBinding, type RestrictedWriteGrant,
+} from "../restricted-writes.ts";
 import type { ArbiterApplyResult } from "../arbiter.ts";
 import type {
   ActorId, AttrExpectation, ConversationEvent, ConversationSessionV2, ConversationTurnInput,
-  Delivery, Envelope, Id, MemoryHit, NpcOutcome, Proposal, Utterance, WorldState,
+  Delivery, Envelope, Id, MemoryHit, NpcOutcome, Proposal, RoomId, Utterance, WorldState,
 } from "../../../shared/src/index.ts";
 import { deliver, validateUtterance, type InternalDelivery } from "./delivery.ts";
-import type { AutoStoryFinalizeResult, AutoStoryPlan, AutoStoryPrepareResult } from "./auto-story.ts";
+import type {
+  AutoStoryFinalizeResult, AutoStoryPlan, AutoStoryPrepareResult, AutoStorySettleResult,
+} from "./auto-story.ts";
 import type { UtteranceModeDef } from "../../../shared/src/index.ts";
 import { shouldWake, type SceneManager } from "./scene.ts";
 import { fitMemoryContent, mentalFields, mentalProposal, memoryProposals, publicSceneText, utteranceFields } from "./conversation.helpers.ts";
@@ -28,6 +35,8 @@ export interface StoreRetry {
   cause: Envelope;
   expectedSeq: number;
   expectAttrs: AttrExpectation[];
+  /** 原子自动剧情批次重试时必须带上同一份受限写能力，否则受限键 E_FORBIDDEN。 */
+  restrictedWrites?: RestrictedWriteGrant;
 }
 
 export class StoreFlushError extends Error {
@@ -117,6 +126,36 @@ interface StepCtx {
   autoStoryTarget?: ActorId;
   /** 本步内各角色当时的剧情视图（称呼表）；按角色缓存，投递与历史渲染共用 */
   views: Map<ActorId, ReturnType<ConversationDeps["npc"]["storyView"]>>;
+  /** 本轮 atomic 自动剧情成功后的受限写能力；只交给同一轮 commitStep/重试。 */
+  restrictedWrites?: RestrictedWriteGrant;
+}
+
+/** 已暂存、等待唯一终回执的原子自动剧情目标。 */
+interface AtomicAutoStoryState {
+  stage: AutoTargetStage;
+  business: readonly Proposal[];
+  grant: RestrictedWriteGrant;
+  targetId: ActorId;
+  clientTurnId: string;
+  requestFingerprint: string;
+}
+
+type AutoStoryFinalizeOutcome =
+  | { kind: "published" }
+  | { kind: "dropped" }
+  | { kind: "atomic"; atomic: AtomicAutoStoryState };
+
+function autoStoryRequestFingerprint(
+  roomId: RoomId, clientTurnId: string, utterance: Utterance, playerId: ActorId, targetId: ActorId,
+): string {
+  const request = {
+    roomId, clientTurnId, playerId, targetId,
+    speaker: utterance.speaker, mode: utterance.mode, target: utterance.target ?? null,
+    content: utterance.content ?? null, action: utterance.action ?? null,
+    coverAction: utterance.coverAction ?? null, notice: utterance.notice ?? null,
+    salience: utterance.salience ?? null,
+  };
+  return createHash("sha256").update(JSON.stringify(request)).digest("hex");
 }
 
 /** 统一 turn 口径：day*100+tick（#135；写入侧同口径，老存档在 memory 里归一） */
@@ -597,18 +636,23 @@ function publishTargetStage(ctx: StepCtx, stage: AutoTargetStage): void {
 /**
  * 目标候选已过审核；只有 finalize 明确批准才发布。
  * finalize 抛错、返回 veto 或坏形状一律 fail closed：目标与剧情都不落。
+ * atomic 结果只暂存台词与业务提案，等 settle 的唯一终回执再发布/提交。
  */
 async function finalizeAutoStory(
   ctx: StepCtx,
   stage: AutoTargetStage,
   utterance: Utterance | undefined,
-): Promise<boolean> {
+): Promise<AutoStoryFinalizeOutcome> {
   const port = ctx.deps.autoStory;
   const plan = ctx.autoStory;
   if (!port || !plan || !utterance) {
     dropTargetStage(ctx, stage, "auto_story_error");
-    return false;
+    return { kind: "dropped" };
   }
+  // 请求指纹在调用 port 前锁定；若 port 在 finalize 中改动 utterance，settle 重算会不匹配而否决。
+  const requestFingerprint = ctx.playerId
+    ? autoStoryRequestFingerprint(ctx.s.roomId, ctx.input.clientTurnId, utterance, ctx.playerId, stage.targetId)
+    : undefined;
   let result: AutoStoryFinalizeResult | undefined;
   try {
     result = await port.finalize({
@@ -617,33 +661,115 @@ async function finalizeAutoStory(
     });
   } catch {
     dropTargetStage(ctx, stage, "auto_story_error");
-    return false;
+    return { kind: "dropped" };
   }
   if (!result || result.kind === "veto") {
     dropTargetStage(ctx, stage, "auto_story_veto");
-    return false;
+    return { kind: "dropped" };
+  }
+  if (result.kind === "atomic") {
+    if (Object.keys(result).some((key) => key !== "kind" && key !== "proposals")) {
+      dropTargetStage(ctx, stage, "auto_story_error");
+      return { kind: "dropped" };
+    }
+    const business = snapshotProposals(result.proposals);
+    if (!business || !ctx.playerId || !requestFingerprint || stage.targetId !== plan.targetId) {
+      dropTargetStage(ctx, stage, business ? "auto_story_veto" : "auto_story_error");
+      return { kind: "dropped" };
+    }
+    const grant = createRestrictedWriteGrant({
+      roomId: ctx.s.roomId, causeId: `evt_conv_${ctx.input.clientTurnId}`, actorId: utterance.speaker,
+      expectedSeq: ctx.seq, plan, playerId: ctx.playerId, targetId: stage.targetId,
+      clientTurnId: ctx.input.clientTurnId, requestFingerprint, proposals: business,
+    });
+    if (!grant) {
+      dropTargetStage(ctx, stage, "auto_story_error");
+      return { kind: "dropped" };
+    }
+    return {
+      kind: "atomic",
+      atomic: {
+        stage, business, grant, targetId: stage.targetId,
+        clientTurnId: ctx.input.clientTurnId, requestFingerprint,
+      },
+    };
   }
   const disclosure = storyRequiresDisclosure(plan);
   if (result.kind === "none") {
     if (disclosure) {
       // 正式许可计划只允许「批准并带剧情 Proposal」；none 不能把授权台词先发出去。
       dropTargetStage(ctx, stage, "auto_story_veto");
-      return false;
+      return { kind: "dropped" };
     }
     publishTargetStage(ctx, stage);
-    return true;
+    return { kind: "published" };
   }
   if (result.kind === "commit" && Array.isArray(result.proposals)) {
     if (disclosure && result.proposals.length === 0) {
       dropTargetStage(ctx, stage, "auto_story_veto");
-      return false;
+      return { kind: "dropped" };
     }
     publishTargetStage(ctx, stage);
     ctx.proposals.push(...result.proposals);
-    return true;
+    return { kind: "published" };
   }
   dropTargetStage(ctx, stage, "auto_story_error");
-  return false;
+  return { kind: "dropped" };
+}
+
+/** atomic 模式：只有唯一、匹配本轮能力的终回执才发布目标台词与业务，并与回执同批提交。 */
+async function settleAtomicAutoStory(
+  ctx: StepCtx,
+  atomic: AtomicAutoStoryState,
+  utterance: Utterance | undefined,
+): Promise<boolean> {
+  const port = ctx.deps.autoStory;
+  const plan = ctx.autoStory;
+  if (!port?.settle || !plan || !utterance || !ctx.playerId) {
+    dropTargetStage(ctx, atomic.stage, "auto_story_veto");
+    return false;
+  }
+  const expected = {
+    roomId: ctx.s.roomId, causeId: `evt_conv_${ctx.input.clientTurnId}`, actorId: utterance.speaker,
+    expectedSeq: ctx.seq, plan, playerId: ctx.playerId, targetId: atomic.targetId,
+    clientTurnId: ctx.input.clientTurnId,
+    requestFingerprint: autoStoryRequestFingerprint(
+      ctx.s.roomId, ctx.input.clientTurnId, utterance, ctx.playerId, atomic.targetId,
+    ),
+    proposals: atomic.business,
+  };
+  if (expected.requestFingerprint !== atomic.requestFingerprint ||
+      !verifyRestrictedWriteGrantBinding(atomic.grant, expected)) {
+    dropTargetStage(ctx, atomic.stage, "auto_story_veto");
+    return false;
+  }
+  let result: AutoStorySettleResult | undefined;
+  try {
+    result = await port.settle({
+      roomId: ctx.s.roomId, state: ctx.state, session: ctx.s, clientTurnId: ctx.input.clientTurnId,
+      seq: ctx.seq, playerId: ctx.playerId, utterance, plan, targetPublished: false,
+      atomic: { token: atomic.grant },
+    });
+  } catch {
+    dropTargetStage(ctx, atomic.stage, "auto_story_veto");
+    return false;
+  }
+  if (!result || typeof result !== "object" || result.kind !== "atomic_receipt" ||
+      Object.keys(result).some((key) => key !== "kind" && key !== "token" && key !== "receipt") ||
+      result.token !== atomic.grant) {
+    dropTargetStage(ctx, atomic.stage, "auto_story_veto");
+    return false;
+  }
+  const receipt = snapshotProposal(result.receipt);
+  if (!receipt || atomic.business.some((proposal) => proposalSignature(proposal) === proposalSignature(receipt)) ||
+      !verifyRestrictedWriteGrantBinding(result.token, expected)) {
+    dropTargetStage(ctx, atomic.stage, "auto_story_veto");
+    return false;
+  }
+  ctx.restrictedWrites = atomic.grant;
+  publishTargetStage(ctx, atomic.stage);
+  ctx.proposals.push(...atomic.business, receipt);
+  return true;
 }
 
 /**
@@ -872,12 +998,14 @@ async function commitStep(ctx: StepCtx, utterance?: Utterance): Promise<{ ok: bo
   // 若期间被别的提交改过（后台 tick / 另一请求）→ 整批 E_PRECONDITION，不叠加旧值 delta。
   const applied = await arbiter.apply(s.roomId, ctx.proposals, cause, {
     expectedSeq: seq, captureState: true, expectAttrs: expectAttrsFor(ctx.state, ctx.proposals),
+    ...(ctx.restrictedWrites ? { restrictedWrites: ctx.restrictedWrites } : {}),
   });
   if (!applied.ok) {
     // ③ 写盘失败是暂时故障：必须走 retryable 分支，绝不能进 seen 缓存
     if (applied.error?.code === "E_STORE_FAULT") {
       throw new StoreFlushError(s.roomId, applied, deps.policy.messages.storeFlushFailed, {
         ops: ctx.proposals, cause, expectedSeq: seq, expectAttrs: expectAttrsFor(ctx.state, ctx.proposals),
+        ...(ctx.restrictedWrites ? { restrictedWrites: ctx.restrictedWrites } : {}),
       }, ctx.fresh, ctx.outcomes, ctx.autoStoryTarget);
     }
     out.push({
@@ -955,8 +1083,16 @@ export async function runStep(
   restorePhase(ctx, player.utterance, listening);
   const decisions = await decideStep(ctx, player.utterance, planned);
   const stage = await auditStep(ctx, decisions, player.utterance);
-  const targetPublished = stage ? await finalizeAutoStory(ctx, stage, player.utterance) : false;
-  await settleAutoStory(ctx, player.utterance, targetPublished);
+  const finalized: AutoStoryFinalizeOutcome = stage
+    ? await finalizeAutoStory(ctx, stage, player.utterance)
+    : { kind: "dropped" };
+  let targetPublished = false;
+  if (finalized.kind === "atomic") {
+    targetPublished = await settleAtomicAutoStory(ctx, finalized.atomic, player.utterance);
+  } else {
+    targetPublished = finalized.kind === "published";
+    await settleAutoStory(ctx, player.utterance, targetPublished);
+  }
   const done = await commitStep(ctx, player.utterance);
   if (!done.ok) {
     // 批次没落库就没有任何对外发言；只保留 commitStep 写入的 conversation.error。

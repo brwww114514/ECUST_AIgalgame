@@ -30,6 +30,8 @@ export interface OpCtx {
   nextMemorySeq?: () => number;
   /** dev/v2：本批消息序号，用于生成可回放的 msg id */
   nextMessageSeq?: () => number;
+  /** 本次 apply 的精确受限写授权；只允许 attr.set 的 writableBy 检查使用。 */
+  restrictedWrite?: boolean;
 }
 
 /** 记忆的最小只读视图（避免 engine 的 ops 层依赖整个 Memory 服务） */
@@ -145,7 +147,7 @@ export function validateOp(
       if (!e) return { fail: fail("E_ENTITY_MISSING", `实体 ${a.entityId} 不存在或已删除`) };
       const def = reg.attr(a.key);
       if (!def && !isXKey(a.key)) return { fail: fail("E_ATTR_UNKNOWN", `属性 ${a.key} 未在 attrs.json 声明`) };
-      if (def?.writableBy && ctx.cause.type !== def.writableBy) {
+      if (def?.writableBy && ctx.cause.type !== def.writableBy && ctx.restrictedWrite !== true) {
         return { fail: fail("E_FORBIDDEN", `${a.key} 只允许 ${def.writableBy} 写入`) };
       }
       const budget = keyBudget(e, a.key, limits);

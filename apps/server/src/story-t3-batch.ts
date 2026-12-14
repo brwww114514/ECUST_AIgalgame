@@ -7,6 +7,9 @@
 import type { Entity, Proposal, WorldState } from "../../../packages/shared/src/contract/types.ts";
 import { closedEvidence, closedTasks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { proposeAccepted } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
+import {
+  canShowEvidence, closedProgress, hasClosedStacks, heldEvidence,
+} from "../../../content/story/closed-stacks/closed-stacks.ts";
 import type { CandidateTransition } from "../../../content/story/closed-stacks/closed-stacks-t3-candidate.ts";
 import {
   readT3Points, T3_POINTS_ATTR, writeT3PointsProposal, type T3Point, type T3Points,
@@ -45,6 +48,23 @@ export interface T3Batch {
   added: T3Point[];
 }
 
+/** 显式核对与自动推进共用的纯业务输入；不含回执、cause 或调用方自由文本。 */
+export interface BuildT3BusinessInput {
+  player: Entity;
+  state: Readonly<WorldState>;
+  task: (typeof closedTasks)[number];
+  target: Entity;
+  prior: T3Points;
+  transition: CandidateTransition;
+}
+
+export interface T3BusinessBatch {
+  /** 只含真实业务提案；非推进结果为空数组，绝不生成显式核对回执。 */
+  proposals: Proposal[];
+  result: T3VerifyResult;
+  added: T3Point[];
+}
+
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new T3BatchError(message);
 }
@@ -78,7 +98,62 @@ function validateTransition(prior: T3Points, transition: CandidateTransition): T
 }
 
 /**
- * 构造一次真实裁决批次。调用方必须已经在锁内完成房间/玩家/步骤/场景/目标
+ * 显式核对与自动推进共用的纯业务批次：只读权威状态并产出业务 Proposal。
+ *
+ * 校验同房 active 本人、当前任务/目标在场、证据与 prior/transition 一致；
+ * partial 只新增一个点，complete 复用 proposeAccepted 的 step/证据/双方记忆等，
+ * 非推进结果零业务提案。这里绝不生成显式 v2 回执，也不接收 cause。
+ */
+export function buildT3Business(input: BuildT3BusinessInput): T3BusinessBatch {
+  const { player, state, task, target, prior, transition } = input;
+  assert(player.kind === "plr", "t3 批次的主体必须是玩家");
+  const actualPlayer = state.entities[player.id];
+  assert(actualPlayer?.id === player.id && actualPlayer.kind === "plr" &&
+    actualPlayer.status === "active" && !actualPlayer.tombstonedAt, "t3 玩家不在当前房间或不是 active 本人");
+  assert(state.room.members.some((member) => member.actorId === actualPlayer.id && member.role === "player"),
+    "t3 玩家不在当前房间成员中");
+  assert(hasClosedStacks(actualPlayer), "t3 批次属于《闭架》调查");
+  const { step, index, ending } = closedProgress(actualPlayer);
+  assert(!ending && step === T3_STEP, `t3 批次只处理当前 ${T3_STEP}`);
+  const currentTask = closedTasks[index];
+  assert(currentTask?.id === T3_STEP, "t3 批次拿到的任务不是当前任务");
+  assert(task.id === currentTask.id, "t3 批次的任务与当前任务不一致");
+  assert(currentTask.doneOnTalk === T3_TARGET_ID && target.id === T3_TARGET_ID,
+    "t3 批次的目标必须是剧本指定的陈默");
+  const actualTarget = state.entities[target.id];
+  assert(actualTarget?.id === target.id && actualTarget.kind === "npc" &&
+    actualTarget.status === "active" && !actualTarget.tombstonedAt, "t3 目标不在场");
+  assert(state.room.scene.locId === currentTask.doneAtLoc, "t3 批次不在指定场景");
+  assert(state.room.scene.presentIds.includes(actualPlayer.id), "玩家不在 t3 场景");
+  assert(state.room.scene.presentIds.includes(actualTarget.id), "陈默不在 t3 场景");
+
+  const held = heldEvidence(actualPlayer);
+  const evidence = currentTask.requires.map((id) => {
+    const entry = closedEvidence.get(id);
+    assert(entry && held.has(id), "t3 批次缺少当前任务所需的已持有证据");
+    assert(canShowEvidence(id, actualTarget.id), "t3 批次的证据不能出示给当前目标");
+    return { id: entry.id, name: entry.name, text: entry.text };
+  });
+  const actual = readT3Points(actualPlayer.attrs[T3_POINTS_ATTR]);
+  if (!actual.ok) throw new T3BatchError(actual.message);
+  assert(actual.points === prior, "传入的 prior 与真实玩家进度不一致");
+
+  const added = validateTransition(prior, transition);
+  const proposals: Proposal[] = [];
+  if (transition.result === "partial") {
+    const point = requirePoint(added[0]!);
+    proposals.push(writeT3PointsProposal(actualPlayer.id, point, "t3 取得单个要点"));
+  } else if (transition.result === "complete") {
+    proposals.push(...proposeAccepted(actualPlayer, state, currentTask, actualTarget, evidence));
+    if (prior !== "") {
+      proposals.push(writeT3PointsProposal(actualPlayer.id, "", "t3 合齐后清空单点"));
+    }
+  }
+  return { proposals, result: transition.result, added };
+}
+
+/**
+ * 构造一次真实显式裁决批次。调用方必须已经在锁内完成房间/玩家/步骤/场景/目标
  * 与回执未命中检查；这里再核对批次自身的形状与目标，避免拼错。
  */
 export function buildT3Batch(input: BuildT3BatchInput): T3Batch {
@@ -93,34 +168,15 @@ export function buildT3Batch(input: BuildT3BatchInput): T3Batch {
   assert(state.room.scene.presentIds.includes(target.id), "陈默不在 t3 场景");
   assert(isVerifyCauseForRoom(cause, expectation.roomId), "t3 批次 cause 形状不合法");
 
-  const actual = readT3Points(player.attrs[T3_POINTS_ATTR]);
-  if (!actual.ok) throw new T3BatchError(actual.message);
-  assert(actual.points === prior, "传入的 prior 与真实玩家进度不一致");
-
-  const added = validateTransition(prior, transition);
-  const receipt = verifyReceiptV2Proposal(expectation, transition.result, added);
-  const proposals: Proposal[] = [];
-
-  if (transition.result === "partial") {
-    const point = requirePoint(added[0]!);
-    proposals.push(writeT3PointsProposal(player.id, point, "t3 取得单个要点"));
-  } else if (transition.result === "complete") {
-    const evidence = task.requires.map((id) => closedEvidence.get(id)).filter(
-      (entry): entry is NonNullable<typeof entry> => Boolean(entry),
-    ).map((entry) => ({ id: entry.id, name: entry.name, text: entry.text }));
-    proposals.push(...proposeAccepted(player, state, task, target, evidence));
-    if (prior !== "") {
-      proposals.push(writeT3PointsProposal(player.id, "", "t3 合齐后清空单点"));
-    }
-  }
-  proposals.push(receipt.proposal);
+  const business = buildT3Business({ player, state, task, target, prior, transition });
+  const receipt = verifyReceiptV2Proposal(expectation, business.result, business.added);
   return {
-    proposals,
+    proposals: [...business.proposals, receipt.proposal],
     receipt: receipt.receipt,
     receiptValue: receipt.value,
-    result: transition.result,
+    result: business.result,
     feedback: receipt.receipt.fb,
-    added,
+    added: business.added,
   };
 }
 

@@ -285,6 +285,16 @@
       "display": { "label": "t3 私有进度", "hidden": true },
       "writableBy": "story.verify",
       "desc": "《闭架》t3 本人已取得的单点（空/A/B）；只代表已取得单点，不代表证据已展示、NPC 记忆或当前话题；只由服务端核对批次写入，任何出站投影都会剥离"
+    },
+    {
+      "key": "story_t3_auto_attempt",
+      "type": "string",
+      "scope": ["plr"],
+      "default": "",
+      "visibility": "secret",
+      "display": { "label": "自动判定尝试", "hidden": true },
+      "writableBy": "dialogue.speak",
+      "desc": "《闭架》t3 自然对话自动判定的私有尝试记录（版本化紧凑 JSON，≤512 字符）；只含作用域/键/指纹摘要与 pending/committed 状态，不含原话、证词、模型结果；只由对话服务端占位/回执写入，任何出站投影都会剥离"
     }
   ]
 }

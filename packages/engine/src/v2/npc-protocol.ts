@@ -56,6 +56,49 @@ export function parseDecision(raw: string): RawDecision | null {
   }
 }
 
+function jsonObjectOf(raw: string): Record<string, unknown> | null {
+  let text = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  const a = text.indexOf("{");
+  const b = text.lastIndexOf("}");
+  if (a < 0 || b <= a) return null;
+  try {
+    const value = JSON.parse(text.slice(a, b + 1)) as unknown;
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? value as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * NPC 编排专用：严格解析优先；只有“显式 kind=speak、utterance 是对象、
+ * 严格校验的**全部** issue 都落在未消费的 mental 上”时，整段丢弃 mental
+ * 后再用同一 schema 重验。不修 about、不补思考、不碰其他字段；think/
+ * silent/缺 kind、坏 utterance、坏 speaker 等一律仍返回 null。
+ */
+export function parseDecisionForNpc(raw: string): RawDecision | null {
+  const strict = parseDecision(raw);
+  if (strict) return strict;
+
+  const value = jsonObjectOf(raw);
+  if (!value || value.kind !== "speak") return null;
+  if (typeof value.utterance !== "object" || value.utterance === null || Array.isArray(value.utterance)) return null;
+  const utterance = value.utterance as Record<string, unknown>;
+  if (typeof utterance.content !== "string" && typeof utterance.action !== "string") return null;
+  if (typeof value.mental !== "object" || value.mental === null || Array.isArray(value.mental)) return null;
+
+  const check = RawDecisionSchema.safeParse(value);
+  if (check.success) return check.data;
+  if (check.error.issues.length === 0) return null;
+  if (!check.error.issues.every((issue) => issue.path[0] === "mental")) return null;
+
+  const withoutMental: Record<string, unknown> = { ...value };
+  delete withoutMental.mental;
+  const reparsed = RawDecisionSchema.safeParse(withoutMental);
+  return reparsed.success ? reparsed.data : null;
+}
+
 /**
  * 剧情视图下，模型只看到角色称呼；这里把模型给出的称呼/实际 ActorId 确定映射回在场 ActorId。
  * - 只接受在场者、且映射唯一；不把未知名字猜成玩家。

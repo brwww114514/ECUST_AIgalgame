@@ -19,7 +19,7 @@ import type {
   WorldState,
 } from "../../../shared/src/index.ts";
 import { buildNpcMessages } from "./npc-messages.ts";
-import { coerceDecision, parseDecision } from "./npc-protocol.ts";
+import { coerceDecision, parseDecision, parseDecisionForNpc } from "./npc-protocol.ts";
 import { worldContextText, type NpcPromptArgs, type NpcStoryView } from "./npc-view.ts";
 
 export * from "./npc-view.ts";
@@ -105,7 +105,7 @@ export class NpcAgent {
     res: { raw: string; usage?: Usage; finishReason?: string; latencyMs?: number },
     args: NpcPromptArgs,
   ): NpcDecisionResult {
-    const parsed = parseDecision(res.raw);
+    const parsed = parseDecisionForNpc(res.raw);
     if (!parsed) {
       return {
         decision: { kind: "silent", reason: "E_LLM_FORMAT" },

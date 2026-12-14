@@ -8,7 +8,7 @@ import type { Delivery, Entity, LlmMessage } from "../../../shared/src/index.ts"
 import { MockLlm } from "../../../llm/src/mock.ts";
 import { createInitialState } from "../projection.ts";
 import { loadConversationPolicy, loadModes } from "./delivery.ts";
-import { NpcAgent, buildNpcMessages, parseDecision, planReply, type NpcPromptArgs } from "./npc-agent.ts";
+import { NpcAgent, buildNpcMessages, parseDecision, parseDecisionForNpc, planReply, type NpcPromptArgs } from "./npc-agent.ts";
 
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const modes = await loadModes(`${ROOT}content/v2/utterance-modes.json`);
@@ -204,6 +204,63 @@ describe("G2 简化输出协议", () => {
     const schema = await decide('{"kind":"speak","utterance":{"target":["npc_ma",""],"content":"好"}}');
     expect(schema.r.decision).toMatchObject({ kind: "silent", reason: "E_LLM_FORMAT" });
     expect(schema.llm.calls).toBe(1);
+  });
+
+  it("NPC 编排：坏 about 只丢弃附属 mental，不把合法 speak 拖成 silent", async () => {
+    const badAbout = speak({ content: "我下午只是去还书。" }, {
+      mental: { thought: "先听他说什么。", plan: "不插话。", about: "npc_ma", salience: 3 },
+    });
+    // 严格解析仍拒绝整包；编排专用解析只丢 mental。
+    expect(parseDecision(badAbout)).toBeNull();
+    const parsed = parseDecisionForNpc(badAbout);
+    expect(parsed).toMatchObject({ kind: "speak", utterance: { content: "我下午只是去还书。" } });
+    expect(parsed?.mental).toBeUndefined();
+
+    const { r, llm } = await decide(badAbout, { deliveries: [direct()] });
+    expect(r.decision).toMatchObject({ kind: "speak", utterance: { content: "我下午只是去还书。" } });
+    expect(r.decision.kind === "speak" && r.decision.utterance).not.toHaveProperty("mental");
+    expect(llm.calls).toBe(1);
+  });
+
+  it("NPC 编排：正常解析优先，合法 mental 原样保留", () => {
+    const normal = speak({ content: "好。" });
+    expect(parseDecisionForNpc(normal)).toEqual(parseDecision(normal));
+    const withMental = speak({ content: "好。" }, { mental: { thought: "听着。", about: [MA], salience: 2 } });
+    expect(parseDecisionForNpc(withMental)).toMatchObject({ kind: "speak", mental: { thought: "听着。", about: [MA] } });
+  });
+
+  it("NPC 编排：think/silent/缺 kind、坏 utterance、坏 speaker、坏 JSON 都不走丢弃路径", () => {
+    const badMental = { about: "npc_ma" };
+    expect(parseDecisionForNpc(JSON.stringify({ kind: "think", mental: badMental }))).toBeNull();
+    expect(parseDecisionForNpc(JSON.stringify({ kind: "silent", mental: badMental }))).toBeNull();
+    expect(parseDecisionForNpc(JSON.stringify({ utterance: { content: "好。" }, mental: badMental }))).toBeNull();
+    expect(parseDecisionForNpc(JSON.stringify({ kind: "speak", mental: badMental }))).toBeNull();
+    expect(parseDecisionForNpc(JSON.stringify({ kind: "speak", utterance: ["好。"], mental: badMental }))).toBeNull();
+    expect(parseDecisionForNpc(JSON.stringify({ kind: "speak", utterance: {}, mental: badMental }))).toBeNull();
+    expect(parseDecisionForNpc(JSON.stringify({ kind: "speak", utterance: { content: "好。" }, mental: "bad" }))).toBeNull();
+    expect(parseDecisionForNpc(JSON.stringify({ kind: "speak", utterance: { content: 1 }, mental: badMental }))).toBeNull();
+    expect(parseDecisionForNpc(JSON.stringify({ kind: "speak", utterance: { content: "好。" }, speaker: 1, mental: badMental }))).toBeNull();
+    expect(parseDecisionForNpc(JSON.stringify({ kind: "speak", utterance: { mode: 1, content: "好。" }, mental: badMental }))).toBeNull();
+    expect(parseDecisionForNpc("不是 JSON")).toBeNull();
+  });
+
+  it("NPC 编排：丢弃 mental 后仍走 coerce 的限制与身份边界", async () => {
+    const bad = (utterance: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+      speak(utterance, { ...extra, mental: { thought: "坏 mental", about: "npc_ma" } });
+    const listening = await decide(bad({ content: "我插一句" }), { deliveries: [direct()], listening: true });
+    expect(listening.r.decision).toMatchObject({ kind: "silent", reason: "phase_or_cap" });
+    const capped = await decide(bad({ content: "我再说一句" }), { deliveries: [direct()], hardCapReached: true, streak: 9 });
+    expect(capped.r.decision).toMatchObject({ kind: "silent", reason: "phase_or_cap" });
+    const outerForged = await decide(bad({ content: "我替他答" }, { speaker: MA }), { deliveries: [direct()] });
+    expect(outerForged.r.decision).toMatchObject({ kind: "silent", reason: "forged_speaker" });
+    const innerForged = await decide(bad({ speaker: MA, content: "我替他答" }), { deliveries: [direct()] });
+    expect(innerForged.r.decision).toMatchObject({ kind: "silent", reason: "forged_speaker" });
+    const privateToPublic = await decide(bad({ mode: "broadcast", content: "我公开说" }), { deliveries: [direct("只给你", "dm")] });
+    expect(privateToPublic.r.decision).toMatchObject({ kind: "silent", reason: "private_boundary" });
+    const missingAction = await decide(bad({ content: "听到了" }), { deliveries: [direct("别声张", "whisper")] });
+    expect(missingAction.r.decision.kind).toBe("silent");
+    const absentTarget = await decide(bad({ mode: "addressed", target: "npc_ghost", content: "好。" }), { deliveries: [direct()] });
+    expect(absentTarget.r.decision.kind).toBe("silent");
   });
 
   it("一次请求：分层不增加模型调用", async () => {

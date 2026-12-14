@@ -56,13 +56,13 @@ export function parseDecision(raw: string): RawDecision | null {
   }
 }
 
-function jsonObjectOf(raw: string): Record<string, unknown> | null {
-  let text = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
-  const a = text.indexOf("{");
-  const b = text.lastIndexOf("}");
-  if (a < 0 || b <= a) return null;
+function strictJsonObjectOf(raw: string): Record<string, unknown> | null {
+  const text = raw.trim();
+  const fenced = /^```(?:json)?[ \t]*\r?\n?([\s\S]*?)\r?\n?```$/i.exec(text);
+  if (!fenced && (text.startsWith("```") || text.endsWith("```"))) return null;
+  const body = fenced ? fenced[1]!.trim() : text;
   try {
-    const value = JSON.parse(text.slice(a, b + 1)) as unknown;
+    const value = JSON.parse(body) as unknown;
     return typeof value === "object" && value !== null && !Array.isArray(value)
       ? value as Record<string, unknown>
       : null;
@@ -72,24 +72,24 @@ function jsonObjectOf(raw: string): Record<string, unknown> | null {
 }
 
 /**
- * NPC 编排专用：严格解析优先；只有“显式 kind=speak、utterance 是对象、
- * 严格校验的**全部** issue 都落在未消费的 mental 上”时，整段丢弃 mental
- * 后再用同一 schema 重验。不修 about、不补思考、不碰其他字段；think/
- * silent/缺 kind、坏 utterance、坏 speaker 等一律仍返回 null。
+ * NPC 编排专用：整个 trim 后必须是单个 JSON object，或完整配对的 json 围栏；
+ * 不接受首尾截取、数组、夹杂文字、半截围栏。严格校验优先；只有“显式
+ * kind=speak、utterance 是对象、严格校验的**全部** issue 都落在未消费的
+ * mental 上”时，整段丢弃 mental 后再用同一 schema 重验。不修 about、不补
+ * 思考、不碰其他字段；think/silent/缺 kind、坏 utterance、坏 speaker 等一律
+ * 仍返回 null。
  */
 export function parseDecisionForNpc(raw: string): RawDecision | null {
-  const strict = parseDecision(raw);
-  if (strict) return strict;
+  const value = strictJsonObjectOf(raw);
+  if (!value) return null;
 
-  const value = jsonObjectOf(raw);
-  if (!value || value.kind !== "speak") return null;
+  const check = RawDecisionSchema.safeParse(value);
+  if (check.success) return check.data;
+  if (value.kind !== "speak") return null;
   if (typeof value.utterance !== "object" || value.utterance === null || Array.isArray(value.utterance)) return null;
   const utterance = value.utterance as Record<string, unknown>;
   if (typeof utterance.content !== "string" && typeof utterance.action !== "string") return null;
   if (typeof value.mental !== "object" || value.mental === null || Array.isArray(value.mental)) return null;
-
-  const check = RawDecisionSchema.safeParse(value);
-  if (check.success) return check.data;
   if (check.error.issues.length === 0) return null;
   if (!check.error.issues.every((issue) => issue.path[0] === "mental")) return null;
 

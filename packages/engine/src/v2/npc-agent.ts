@@ -19,7 +19,7 @@ import type {
   WorldState,
 } from "../../../shared/src/index.ts";
 import { buildNpcMessages } from "./npc-messages.ts";
-import { coerceDecision, parseDecision, parseDecisionForNpc } from "./npc-protocol.ts";
+import { coerceDecision, parseDecisionForNpc } from "./npc-protocol.ts";
 import { worldContextText, type NpcPromptArgs, type NpcStoryView } from "./npc-view.ts";
 
 export * from "./npc-view.ts";

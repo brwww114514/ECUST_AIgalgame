@@ -147,10 +147,36 @@ describe("G3.2b-R4 坏 mental 不拖垮合法 speak", () => {
       expect(lines[0]).toMatchObject({ speaker: "林晓", text: QUESTION });
       expect(lines[1]).toMatchObject({ speaker: "陈默", text: CHEN_LINE });
       expect(JSON.stringify(shortJudge.state)).not.toContain(BAD);
+    } finally {
+      await f.close().catch(() => {});
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("HTTP：下一轮真实追问陈默，陈默收到新输入且 prompt/快照无坏 mental", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "galgame-r4-next-ma-"));
+    let f = await boot(dataDir);
+    try {
+      await setupT3(f);
+      const firstCalls = installChat(f, "bad");
+      installJudge(f);
+      await chat(f, QUESTION, "r4-chat-first");
+      expect(JSON.stringify(firstCalls)).not.toContain(BAD);
 
       const nextCalls = installChat(f, "silent");
-      await chat(f, "老赵，刚才有人来问过吗？", "r4-next", JIN);
+      const second = "陈默，你刚才说的还书，是去还哪一本？";
+      await chat(f, second, "r4-next-ma", MA);
+
+      const maCalls = nextCalls.filter((call) => String((call as { actorId?: unknown }).actorId ?? "") === MA);
+      expect(maCalls).toHaveLength(1);
+      const prompt = ((maCalls[0] as { messages?: Array<{ content?: unknown }> }).messages ?? [])
+        .map((message) => String(message.content ?? "")).join("\n");
+      expect(prompt).toContain(second);
+      expect(prompt).toContain(CHEN_LINE);
+      expect(prompt).not.toContain(BAD);
       expect(JSON.stringify(nextCalls)).not.toContain(BAD);
+      expect(JSON.stringify(await f.deps.store.snapshot(f.roomId))).not.toContain(BAD);
+      expect(JSON.stringify(f.deps.memory.all(f.roomId))).not.toContain(BAD);
     } finally {
       await f.close().catch(() => {});
       await rm(dataDir, { recursive: true, force: true });

@@ -244,6 +244,23 @@ describe("G2 简化输出协议", () => {
     expect(parseDecisionForNpc("不是 JSON")).toBeNull();
   });
 
+  it("NPC 编排：fallback 只接受整个单个 JSON object，拒绝数组/夹杂文字/坏围栏", () => {
+    const d = { kind: "speak", utterance: { content: "probe" }, mental: { about: "x" } };
+    const good = { kind: "speak", utterance: { content: "probe" } };
+    const fenced = "```json\n" + JSON.stringify(d) + "\n```";
+
+    expect(parseDecisionForNpc(JSON.stringify(d))).toMatchObject({ kind: "speak", utterance: { content: "probe" } });
+    expect(parseDecisionForNpc(fenced)).toMatchObject({ kind: "speak", utterance: { content: "probe" } });
+    expect(parseDecisionForNpc(JSON.stringify(good))).toMatchObject({ kind: "speak" });
+    expect(parseDecision(JSON.stringify(good))).toMatchObject({ kind: "speak" });
+
+    expect(parseDecisionForNpc(JSON.stringify([d]))).toBeNull();
+    expect(parseDecisionForNpc("broken " + JSON.stringify(d))).toBeNull();
+    expect(parseDecisionForNpc("```json\n" + JSON.stringify(d))).toBeNull();
+    expect(parseDecisionForNpc("```json\n" + JSON.stringify(d) + "\n``` extra")).toBeNull();
+    expect(parseDecisionForNpc("prefix ```json\n" + JSON.stringify(d) + "\n```")).toBeNull();
+  });
+
   it("NPC 编排：丢弃 mental 后仍走 coerce 的限制与身份边界", async () => {
     const bad = (utterance: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
       speak(utterance, { ...extra, mental: { thought: "坏 mental", about: "npc_ma" } });

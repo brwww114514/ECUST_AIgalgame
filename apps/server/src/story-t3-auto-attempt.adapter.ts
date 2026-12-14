@@ -3,9 +3,14 @@
  *
  * 只在显式启用且当前 t3 陈默公开直问时工作：保留占位前快照/序号/桥接上下文，
  * 写一条 B1 pending，调用一次 decideCandidate；成功后才让引擎 +1 并可在同批
- * 追加 committed 回执。不推进剧情、不发许可、不写点/证词。
+ * 追加 committed 回执。默认仍为消费模式：不推进剧情、不发许可、不写点/证词。
+ *
+ * G4-C1 起内部计划改成可判别联合，并由本端口用 WeakMap 做运行时绑定；只有本端口
+ * 生成且同房/同玩家/同目标/同 clientTurnId/同一步/同一次 reservation 的计划才能
+ * 进入 finalize/settle。正式许可只在 complete 时进入 typed plan 的 formal 字段，
+ * 默认不挂到 AutoStoryPlan.story，也不会出现在 SSE/事件/prompt 里。
  */
-import type { ActorId, Proposal, WorldState } from "../../../packages/shared/src/index.ts";
+import type { ActorId, WorldState } from "../../../packages/shared/src/index.ts";
 import { closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { decideCandidate } from "../../../content/story/closed-stacks/closed-stacks-t3-candidate.ts";
 import { verifyClosedStacksPreflight } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
@@ -23,19 +28,16 @@ import {
   AutoAttemptRecorder, committedAutoAttemptProposal, normalizeAutoAttemptRequest,
   type AutoAttemptAdmission, type AutoAttemptExpectation,
 } from "./story-t3-auto-attempt.ts";
+import {
+  buildT3AutoPlan, checkT3AutoBinding, transitionT3Candidate,
+  type T3AutoDecision, type T3AutoPlan,
+} from "./story-t3-auto-plan.ts";
 
-interface AdapterPlan {
+interface BoundPlan {
   expectation: AutoAttemptExpectation;
-  before: { state: WorldState; seq: number };
-  bridgeHistory: unknown[];
-  decision: unknown;
-  decisionOk: boolean;
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
+  autoPlan: AutoStoryPlan;
+  typed: T3AutoPlan;
+  reservation: NonNullable<AutoStoryPlan["reservation"]>;
 }
 
 function targetDelivery(input: AutoStoryPrepareInput, playerId: ActorId): AutoAttemptAdmission["delivery"] | undefined {
@@ -48,6 +50,8 @@ function targetDelivery(input: AutoStoryPrepareInput, playerId: ActorId): AutoAt
 
 export class StoryT3AutoAttemptPort implements AutoStoryPort {
   private readonly recorder: AutoAttemptRecorder;
+  /** 只认本端口 prepare 生成并在本轮原样传回的计划对象；客户端无法注入。 */
+  private readonly bindings = new WeakMap<AutoStoryPlan, BoundPlan>();
 
   constructor(private readonly deps: AppDeps) {
     if (!deps.arbiter) throw new Error("G4-B2 需要 Arbiter");
@@ -104,8 +108,9 @@ export class StoryT3AutoAttemptPort implements AutoStoryPort {
 
     // 占位已确认落盘；读取同一时刻的落盘后快照，供引擎做 expectAttrs，不碰缓存。
     const after = await this.deps.store.snapshot(input.roomId);
-    let decision: unknown;
-    let decisionOk = false;
+    // 只调用一次 decideCandidate 与 transitionCandidate；失败与已决由判别联合表达，
+    // 不再存在 decision/decisionOk 可能分离的状态。
+    let decision: T3AutoDecision;
     try {
       const decided = await decideCandidate(this.deps.storyJudge, {
         speakerLabel: T3_BRIDGE_SPEAKER_LABEL,
@@ -115,38 +120,48 @@ export class StoryT3AutoAttemptPort implements AutoStoryPort {
         locationId: pre.preflight.task.doneAtLoc,
         history: bridge.history,
       });
-      if (decided.ok) {
-        decision = decided.answers;
-        decisionOk = true;
-      }
+      decision = decided.ok
+        ? { kind: "decided", transition: transitionT3Candidate(points.points, decided.answers) }
+        : { kind: "unavailable", code: decided.code };
     } catch {
       // Jev 异常也保留 pending；仍返回精确 reservation，让普通聊天能按已落盘 seq 提交。
-      decisionOk = false;
+      decision = { kind: "unavailable", code: "unavailable" };
     }
-    const plan: AutoStoryPlan = {
+    const typed = buildT3AutoPlan({
+      expectation,
+      before: { state: beforeState, seq: beforeSeq },
+      bridgeHistory: bridge.history,
+      step: pre.preflight.task.id,
+      decision,
+    });
+    const reservation = { expectedSeq: input.seq, state: after, advance: 1 as const };
+    const autoPlan: AutoStoryPlan = {
       targetId: T3_TARGET_ID,
-      plan: {
-        expectation,
-        before: { state: beforeState, seq: beforeSeq },
-        bridgeHistory: bridge.history,
-        decision,
-        decisionOk,
-      } satisfies AdapterPlan,
-      reservation: { expectedSeq: input.seq, state: after, advance: 1 },
+      plan: typed,
+      reservation,
     };
-    return { kind: "plan", plan };
+    this.bindings.set(autoPlan, { expectation, autoPlan, typed, reservation });
+    return { kind: "plan", plan: autoPlan };
   }
 
-  async finalize(_input: AutoStoryFinalizeInput): Promise<AutoStoryFinalizeResult> {
+  async finalize(input: AutoStoryFinalizeInput): Promise<AutoStoryFinalizeResult> {
+    const bound = this.bindings.get(input.plan);
+    if (!bound) return { kind: "veto" };
+    const binding = checkT3AutoBinding(input, bound.typed);
+    if (!binding.ok || input.plan.reservation !== bound.reservation) return { kind: "veto" };
+    // B2 默认消费模式：不签发证词，也不把 complete 当作已交付；普通聊天照旧。
     return { kind: "none" };
   }
 
   async settle(input: AutoStorySettleInput): Promise<AutoStorySettleResult> {
-    const plan = record(input.plan.plan) as unknown as AdapterPlan | undefined;
-    if (!plan?.expectation || !plan.decisionOk) return { kind: "none" };
+    const bound = this.bindings.get(input.plan);
+    if (!bound) return { kind: "none" };
+    const binding = checkT3AutoBinding(input, bound.typed);
+    if (!binding.ok || input.plan.reservation !== bound.reservation) return { kind: "none" };
+    if (bound.typed.decision.kind !== "decided") return { kind: "none" };
     return {
       kind: "proposals",
-      proposals: [committedAutoAttemptProposal(plan.expectation).proposal] satisfies Proposal[],
+      proposals: [committedAutoAttemptProposal(bound.expectation).proposal],
     };
   }
 }

@@ -46,7 +46,7 @@ import {
   verifyClosedStacks, verifyClosedStacksPreflight, verifyFeedbackFacts, type ClosedVerifyPreflight,
   type StoryJudge,
 } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
-import { decideCandidate, transitionCandidate } from "../../../content/story/closed-stacks/closed-stacks-t3-candidate.ts";
+import { decideCandidate } from "../../../content/story/closed-stacks/closed-stacks-t3-candidate.ts";
 import {
   VERIFY_RECEIPT_ATTR, inspectVerifyReceiptDetailed, verifyCauseId, verifyReceiptProposal,
 } from "./story-verify-receipt.ts";
@@ -59,6 +59,7 @@ import { T3_BRIDGE_SPEAKER_LABEL, T3_BRIDGE_TARGET_LABEL } from "./story-t3-brid
 import { T3_REPLAY_FACT, t3ResultFacts } from "./story-t3-feedback.ts";
 import { createStoryT3AutoAttemptPort, createStoryT3AutoAttemptRecorder } from "./story-t3-auto-attempt.adapter.ts";
 import { normalizeAutoAttemptBody, type AutoAttemptExpectation } from "./story-t3-auto-attempt.identity.ts";
+import { transitionT3Candidate } from "./story-t3-auto-plan.ts";
 import { closedEndings, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import type { RoomCapabilities } from "./room-capabilities.ts";
 import type { Arbiter } from "../../../packages/shared/src/contract/types.ts";
@@ -1301,7 +1302,7 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
                 : { status: 503, code: "E_JEV_UNAVAILABLE", message: "核对服务暂时不可用，进度未推进；可以重试或继续聊天。" };
             return reply.code(mapped.status).send({ ok: false, code: mapped.code, retryable: true, message: mapped.message });
           }
-          const transition = transitionCandidate(points.points, decided.answers);
+          const transition = transitionT3Candidate(points.points, decided.answers);
           const causeId = verifyCauseId(roomId, seq);
           const cause = {
             v: 1 as const, id: causeId, roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,

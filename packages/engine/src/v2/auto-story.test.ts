@@ -31,6 +31,7 @@ const MA = "npc_g4a_ma";
 const JIN = "npc_g4a_jin";
 const GATE = "loc_g4a";
 const MARK = "AUTO_STORY_MARK";
+const CANDIDATE_MARK = "AUTO_STORY_CANDIDATE";
 const ASK: Utterance = { id: "utt_p", speaker: PLR, mode: "addressed", target: MA, content: "你下午去哪了？" };
 
 function entity(id: string, kind: Entity["kind"], name: string): Entity {
@@ -41,11 +42,15 @@ function env(seq: number, type: string, payload: unknown): Envelope {
 }
 const speak = (id: string, patch: Record<string, unknown> = {}): string =>
   JSON.stringify({ kind: "speak", utterance: { id, mode: "addressed", target: PLR, content: "目标发言", ...patch } });
+const rawSpeak = (patch: Record<string, unknown>): string =>
+  JSON.stringify({ kind: "speak", utterance: { id: "raw", speaker: MA, mode: "addressed", target: PLR, content: "目标发言", ...patch } });
 const think = (): string => JSON.stringify({ kind: "think", mental: { thought: "先观察", salience: 3 } });
 const STORY: NpcStoryView = {
   premise: [{ text: MARK }], known: [], suspects: [], unknown: [], withheld: [], witnessed: [],
 };
-const PLAN = (targetId = MA): AutoStoryPlan => ({ targetId, plan: { kind: "test" }, story: STORY });
+const CANDIDATE_STORY: NpcStoryView = { ...STORY, premise: [{ text: CANDIDATE_MARK }] };
+const PERMIT_STORY: NpcStoryView = { ...STORY, permitCandidate: CANDIDATE_STORY };
+const PLAN = (targetId = MA, story = STORY): AutoStoryPlan => ({ targetId, plan: { kind: "test" }, story });
 
 class TestArbiter extends DefaultArbiter {
   failOnce?: "E_STORE_FAULT" | "E_PRECONDITION";
@@ -111,7 +116,7 @@ async function setup(opts: { port?: TestPort; audit?: AuditPort; handler?: (req:
   const modes = await loadModes(`${ROOT}content/v2/utterance-modes.json`);
   const policy = await loadConversationPolicy(`${ROOT}content/v2/conversation-policy.json`);
   const auditPort = opts.audit ?? new NoopAudit();
-  const llm = new MockLlm({ handler: opts.handler ?? ((req) => req.actorId === MA ? speak("auto") : think()) });
+  const llm = new MockLlm({ handler: opts.handler ?? ((req) => req.actorId === MA ? speak("auto", { action: "点头" }) : think()) });
   const gate = new AuditGate({ arbiter, store, registry, audit: auditPort, policy: DEFAULT_AUDIT_POLICY });
   const budget = new TalkBudget(policy, () => 1000);
   const host = new ConversationHostV2({
@@ -123,7 +128,7 @@ async function setup(opts: { port?: TestPort; audit?: AuditPort; handler?: (req:
     ...(opts.port ? { autoStory: opts.port } : {}),
   });
   const session = await host.open({ roomId: ROOM, participants: [PLR, MA, JIN] });
-  return { host, session, arbiter, budget, llm, port: opts.port };
+  return { host, session, arbiter, budget, llm, memory, port: opts.port };
 }
 
 async function collect(it: AsyncIterable<ConversationEvent>): Promise<ConversationEvent[]> {
@@ -164,13 +169,27 @@ describe("G4-A AutoStoryPort：真实 Host/NpcAgent/审核/Arbiter", () => {
     expect(utterances(events).some((d) => d.speaker === MA && d.to === PLR && d.content === "目标发言")).toBe(true);
   });
 
+  it("plan.targetId 与实际直问对象不一致：不注入、不 finalize", async () => {
+    const port = new TestPort();
+    port.prepareResult = { kind: "plan", plan: PLAN(JIN) };
+    port.finalizeResult = { kind: "commit", proposals: [{ op: "attr.set", args: { entityId: PLR, key: "x.g4a", value: 1 } }] };
+    const { host, session, llm } = await setup({ port });
+    const events = await collect(host.run(session.id, { clientTurnId: "g4a-mismatch", utterance: ASK }));
+    expect(port.prepares).toHaveLength(1);
+    expect(port.finalizes).toHaveLength(0);
+    const prompt = (llm.requests.find((r) => r.actorId === MA)?.messages ?? []).map((m) => m.content).join("\n");
+    expect(prompt).not.toContain(MARK);
+    expect(utterances(events).some((d) => d.speaker === MA)).toBe(true);
+    expect((committed(events) as { proposals?: Proposal[] }).proposals ?? []).not.toContainEqual(expect.objectContaining({ op: "attr.set" }));
+  });
+
   it("finalize commit：目标回复与剧情 Proposal 同一次 apply 提交", async () => {
     const port = new TestPort();
     port.finalizeResult = {
       kind: "commit",
       proposals: [{ op: "attr.set", args: { entityId: PLR, key: "x.g4a", value: 1 }, by: "story.test", reason: "g4a" }],
     };
-    const { host, session, arbiter } = await setup({ port });
+    const { host, session, arbiter, memory } = await setup({ port });
     const events = await collect(host.run(session.id, { clientTurnId: "g4a-commit", utterance: ASK }));
     const hit = committed(events);
     expect(hit?.type).toBe("conversation.committed");
@@ -178,7 +197,60 @@ describe("G4-A AutoStoryPort：真实 Host/NpcAgent/审核/Arbiter", () => {
     expect(hit.proposals).toContainEqual(expect.objectContaining({ op: "attr.set" }));
     expect(utterances(events).some((d) => d.speaker === MA && d.content === "目标发言")).toBe(true);
     expect(arbiter.applies).toBe(1);
-    expect(port.finalizes[0]!.deliveries.some((d) => d.speaker === MA && d.to === PLR)).toBe(true);
+    expect(port.finalizes[0]!.deliveries.every((d) => d.to === PLR)).toBe(true);
+    expect(port.finalizes[0]!.deliveries.some((d) => d.speaker === MA && d.content === "目标发言")).toBe(true);
+    expect(port.finalizes[0]!.deliveries.some((d) => d.action === "点头")).toBe(true);
+    expect(memory.all(ROOM).some((r) => r.content.includes("目标发言"))).toBe(true);
+    const recent = (session as unknown as { recent?: { deliveries: { speaker: string; to: string; content?: string }[] }[] }).recent ?? [];
+    expect(recent.some((round) => round.deliveries.some((d) => d.speaker === MA && d.to === PLR && d.content === "目标发言"))).toBe(true);
+  });
+
+  it("目标回复不是公开单一回玩家（dm/换人/广播/action-only）时整段 veto，不 finalize/不发布", async () => {
+    const cases: [string, string][] = [
+      ["dm", rawSpeak({ mode: "dm", target: JIN, content: "只给林静的秘密" })],
+      ["换人", rawSpeak({ mode: "addressed", target: JIN, content: "对林静说" })],
+      ["广播", rawSpeak({ mode: "broadcast", target: undefined, content: "对所有人说" })],
+      ["action-only", rawSpeak({ mode: "signal", target: PLR, content: undefined, action: "微微偏了下头" })],
+    ];
+    for (const [name, raw] of cases) {
+      const port = new TestPort();
+      port.finalizeResult = { kind: "commit", proposals: [{ op: "attr.set", args: { entityId: PLR, key: "x.g4a", value: 1 } }] };
+      const { host, session } = await setup({ port, handler: (req) => req.actorId === MA ? raw : think() });
+      const events = await collect(host.run(session.id, { clientTurnId: `g4a-invalid-${name}`, utterance: ASK }));
+      expect(port.prepares, name).toHaveLength(1);
+      expect(port.finalizes, name).toHaveLength(0);
+      expect(utterances(events).some((d) => d.speaker === MA), name).toBe(false);
+      expect((committed(events) as { proposals?: Proposal[] }).proposals ?? [], name)
+        .not.toContainEqual(expect.objectContaining({ op: "attr.set" }));
+    }
+  });
+
+  it("permitCandidate 走 permitGate；none/空 commit 不发布授权台词，非许可 none 可发布", async () => {
+    const run = async (finalizeResult: AutoStoryFinalizeResult, story: NpcStoryView) => {
+      const port = new TestPort();
+      port.prepareResult = { kind: "plan", plan: PLAN(MA, story) };
+      port.finalizeResult = finalizeResult;
+      const result = await setup({ port, handler: (req) => req.actorId === MA ? speak("ma", { content: "正式台词" }) : think() });
+      const events = await collect(result.host.run(result.session.id, { clientTurnId: `g4a-permit-${Math.random()}`, utterance: ASK }));
+      return { ...result, events, port };
+    };
+    const proposal: Proposal = { op: "attr.set", args: { entityId: PLR, key: "x.g4a", value: 1 } };
+    const permitted = await run({ kind: "commit", proposals: [proposal] }, PERMIT_STORY);
+    const prompt = (permitted.llm.requests.find((r) => r.actorId === MA)?.messages ?? []).map((m) => m.content).join("\n");
+    expect(prompt).toContain(CANDIDATE_MARK);
+    expect(utterances(permitted.events).some((d) => d.speaker === MA && d.content === "正式台词")).toBe(true);
+    expect(permitted.port.finalizes[0]!.deliveries.every((d) => d.to === PLR)).toBe(true);
+    expect((committed(permitted.events) as { proposals?: Proposal[] }).proposals ?? []).toContainEqual(proposal);
+
+    const noProposal = await run({ kind: "none" }, PERMIT_STORY);
+    expect(utterances(noProposal.events).some((d) => d.speaker === MA)).toBe(false);
+    expect((committed(noProposal.events) as { proposals?: Proposal[] }).proposals ?? []).not.toContainEqual(expect.objectContaining({ op: "attr.set" }));
+
+    const emptyCommit = await run({ kind: "commit", proposals: [] }, PERMIT_STORY);
+    expect(utterances(emptyCommit.events).some((d) => d.speaker === MA)).toBe(false);
+
+    const nonPermitNone = await run({ kind: "none" }, STORY);
+    expect(utterances(nonPermitNone.events).some((d) => d.speaker === MA && d.content === "正式台词")).toBe(true);
   });
 
   it("目标 think：不发布心理/不推进，finalize 0 次", async () => {
@@ -242,9 +314,8 @@ describe("G4-A AutoStoryPort：真实 Host/NpcAgent/审核/Arbiter", () => {
     expect(utterances(events).some((d) => d.speaker === MA)).toBe(true);
   });
 
-  it("广播/私聊 skip 0 判：无 finalize、无剧情 Proposal", async () => {
+  it("广播/私聊/direct message 在 prepare 前被引擎资格门拒绝：0 判、0 剧情", async () => {
     const port = new TestPort();
-    port.prepareResult = { kind: "skip" };
     port.finalizeResult = { kind: "commit", proposals: [{ op: "attr.set", args: { entityId: PLR, key: "x.g4a", value: 1 } }] };
     const { host, session } = await setup({ port });
     const broadcast = await collect(host.run(session.id, {
@@ -255,9 +326,13 @@ describe("G4-A AutoStoryPort：真实 Host/NpcAgent/审核/Arbiter", () => {
       clientTurnId: "g4a-whisper",
       utterance: { ...ASK, id: "utt_w", mode: "whisper", target: MA, action: "附耳说了几句" },
     }));
-    expect(port.prepares).toHaveLength(2);
+    const dm = await collect(host.run(session.id, {
+      clientTurnId: "g4a-dm",
+      utterance: { ...ASK, id: "utt_dm", mode: "dm", target: MA },
+    }));
+    expect(port.prepares).toHaveLength(0);
     expect(port.finalizes).toHaveLength(0);
-    for (const events of [broadcast, whisper]) {
+    for (const events of [broadcast, whisper, dm]) {
       expect((committed(events) as { proposals?: Proposal[] }).proposals ?? []).not.toContainEqual(expect.objectContaining({ op: "attr.set" }));
     }
   });
@@ -292,15 +367,22 @@ describe("G4-A AutoStoryPort：真实 Host/NpcAgent/审核/Arbiter", () => {
   it("存储失败重试：复用已审核候选，不重新 prepare/finalize", async () => {
     const port = new TestPort();
     port.finalizeResult = { kind: "commit", proposals: [{ op: "attr.set", args: { entityId: PLR, key: "x.g4a", value: 1 } }] };
-    const { host, session } = await setup({ port, failOnce: "E_STORE_FAULT" });
+    const { host, session, budget } = await setup({ port, failOnce: "E_STORE_FAULT" });
+    const spy = vi.spyOn(budget, "recordSent");
     const first = await collect(host.run(session.id, { clientTurnId: "g4a-store-retry", utterance: ASK }));
     expect(committed(first)).toBeUndefined();
     expect(utterances(first).some((d) => d.speaker === MA)).toBe(false);
+    expect(spy).not.toHaveBeenCalledWith(ROOM, MA, "scene");
     const second = await collect(host.run(session.id, { clientTurnId: "g4a-store-retry", utterance: ASK }));
     expect(port.prepares).toHaveLength(1);
     expect(port.finalizes).toHaveLength(1);
     expect(utterances(second).some((d) => d.speaker === MA)).toBe(true);
     expect(committed(second)?.type).toBe("conversation.committed");
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(ROOM, MA, "scene");
+    const third = await collect(host.run(session.id, { clientTurnId: "g4a-store-retry", utterance: ASK }));
+    expect(committed(third)?.type).toBe("conversation.committed");
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 
   it("无 port 旧路径不变", async () => {

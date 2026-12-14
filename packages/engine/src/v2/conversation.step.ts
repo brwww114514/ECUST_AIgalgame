@@ -38,6 +38,7 @@ export class StoreFlushError extends Error {
     readonly retry?: StoreRetry,
     readonly fresh: InternalDelivery[] = [],
     readonly outcomes: NpcOutcome[] = [],
+    readonly autoStoryTarget?: ActorId,
   ) {
     super(message);
   }
@@ -82,6 +83,8 @@ type PlayerResult =
 interface AutoTargetStage {
   targetId: ActorId;
   deliveries: InternalDelivery[];
+  /** 仅目标对玩家的公开副本；finalize 只能看这份。 */
+  visible: InternalDelivery[];
   proposals: Proposal[];
   outcome: NpcOutcome;
   outIndex: number;
@@ -110,6 +113,8 @@ interface StepCtx {
   outcomes: NpcOutcome[];
   /** 本轮 AutoStory 临时计划；只活在 ctx，不写会话/快照/外部输出。 */
   autoStory?: AutoStoryPlan;
+  /** 已获 finalize 批准、待提交的目标；仅用于 pendingFlush 成功后补记冷却。 */
+  autoStoryTarget?: ActorId;
   /** 本步内各角色当时的剧情视图（称呼表）；按角色缓存，投递与历史渲染共用 */
   views: Map<ActorId, ReturnType<ConversationDeps["npc"]["storyView"]>>;
 }
@@ -468,6 +473,63 @@ function deliveriesOf(events: readonly ConversationEvent[]): InternalDelivery[] 
   return events.flatMap((event) => (event.type === "conversation.utterance" ? [event.delivery] : []));
 }
 
+/**
+ * 自动剧情的资格预检（引擎通用，不认剧本/关键词）：
+ * 只接受普通玩家、单一时在场 active NPC、公开具名直问、非空正文，且真实投递里
+ * 目标确实收到玩家带正文的 addressed 副本；广播/私信/旁听/action-only/notice 全部排除。
+ */
+function directPublicTarget(
+  ctx: StepCtx,
+  utterance: Utterance | undefined,
+  deliveries: readonly InternalDelivery[],
+): ActorId | undefined {
+  if (!ctx.playerId || !utterance || ctx.input.auto || ctx.input.interject || ctx.s.phase === "listening") return undefined;
+  const targetId = typeof utterance.target === "string" ? utterance.target : undefined;
+  if (!targetId || targetId === "all") return undefined;
+  const target = ctx.state.entities[targetId];
+  if (!target || target.kind !== "npc" || target.status !== "active" || !ctx.present.includes(targetId)) return undefined;
+  const mode = ctx.deps.modes.get(utterance.mode);
+  if (!mode || mode.visibility !== "public" || mode.requiresTarget !== true) return undefined;
+  if (typeof utterance.content !== "string" || utterance.content.trim().length === 0) return undefined;
+  const direct = deliveries.filter((delivery) =>
+    delivery.speaker === ctx.playerId
+    && delivery.to === targetId
+    && delivery.target === targetId
+    && delivery.channels.includes("content")
+    && typeof delivery.content === "string"
+    && delivery.content.trim().length > 0
+    && delivery.notice === undefined);
+  return direct.length === 1 ? targetId : undefined;
+}
+
+/** 目标本轮的发言必须公开、明确只回玩家本人，且玩家副本带正文；否则整段不进入 finalize。 */
+function playerVisibleTargetCopies(
+  ctx: StepCtx,
+  npcId: ActorId,
+  utterance: Utterance,
+  spoken: readonly InternalDelivery[],
+): InternalDelivery[] | undefined {
+  const playerId = ctx.playerId;
+  if (!playerId) return undefined;
+  if (utterance.speaker !== npcId || utterance.target !== playerId) return undefined;
+  if (typeof utterance.content !== "string" || utterance.content.trim().length === 0) return undefined;
+  const mode = ctx.deps.modes.get(utterance.mode);
+  if (!mode || mode.visibility !== "public" || mode.requiresTarget !== true) return undefined;
+  const copies = spoken.filter((delivery) =>
+    delivery.speaker === npcId
+    && delivery.to === playerId
+    && delivery.target === playerId
+    && delivery.channels.includes("content")
+    && typeof delivery.content === "string"
+    && delivery.content.trim().length > 0
+    && delivery.notice === undefined);
+  return copies.length === 1 ? copies : undefined;
+}
+
+function storyRequiresDisclosure(plan: AutoStoryPlan): boolean {
+  return plan.story.permitCandidate !== undefined;
+}
+
 function validAutoStoryPlan(value: unknown): value is AutoStoryPlan {
   if (typeof value !== "object" || value === null) return false;
   const plan = value as { targetId?: unknown; story?: unknown };
@@ -483,12 +545,16 @@ async function prepareAutoStory(
 ): Promise<void> {
   const port = ctx.deps.autoStory;
   if (!port || !utterance || !ctx.playerId) return;
+  const deliveriesList = deliveriesOf(deliveries);
+  const targetId = directPublicTarget(ctx, utterance, deliveriesList);
+  if (!targetId) return;
   try {
     const result: AutoStoryPrepareResult = await port.prepare({
       roomId: ctx.s.roomId, state: ctx.state, session: ctx.s, clientTurnId: ctx.input.clientTurnId,
-      seq: ctx.seq, utterance, deliveries: deliveriesOf(deliveries),
+      seq: ctx.seq, utterance, deliveries: deliveriesList,
     });
     if (result.kind === "plan" && validAutoStoryPlan(result.plan)
+      && result.plan.targetId === targetId
       && ctx.actors.some((actor) => actor.id === result.plan.targetId)) {
       ctx.autoStory = result.plan;
     }
@@ -504,6 +570,7 @@ function dropTargetStage(ctx: StepCtx, stage: AutoTargetStage, reason: string): 
 
 function publishTargetStage(ctx: StepCtx, stage: AutoTargetStage): void {
   const events: ConversationEvent[] = stage.deliveries.map((delivery) => ({ type: "conversation.utterance", delivery }));
+  ctx.autoStoryTarget = stage.targetId;
   ctx.out.splice(stage.outIndex, 0, ...events);
   ctx.fresh.splice(stage.freshIndex, 0, ...stage.deliveries);
   ctx.proposals.splice(stage.proposalIndex, 0, ...stage.proposals);
@@ -529,7 +596,7 @@ async function finalizeAutoStory(
   try {
     result = await port.finalize({
       roomId: ctx.s.roomId, state: ctx.state, session: ctx.s, clientTurnId: ctx.input.clientTurnId,
-      seq: ctx.seq, playerId: ctx.playerId, utterance, plan, deliveries: stage.deliveries,
+      seq: ctx.seq, playerId: ctx.playerId, utterance, plan, deliveries: stage.visible,
     });
   } catch {
     dropTargetStage(ctx, stage, "auto_story_error");
@@ -539,11 +606,21 @@ async function finalizeAutoStory(
     dropTargetStage(ctx, stage, "auto_story_veto");
     return false;
   }
+  const disclosure = storyRequiresDisclosure(plan);
   if (result.kind === "none") {
+    if (disclosure) {
+      // 正式许可计划只允许「批准并带剧情 Proposal」；none 不能把授权台词先发出去。
+      dropTargetStage(ctx, stage, "auto_story_veto");
+      return false;
+    }
     publishTargetStage(ctx, stage);
     return true;
   }
   if (result.kind === "commit" && Array.isArray(result.proposals)) {
+    if (disclosure && result.proposals.length === 0) {
+      dropTargetStage(ctx, stage, "auto_story_veto");
+      return false;
+    }
     publishTargetStage(ctx, stage);
     ctx.proposals.push(...result.proposals);
     return true;
@@ -642,10 +719,17 @@ async function auditStep(
         ctx.outcomes.push({ ...outcomeOf(d, "silent"), reason: "empty" });
         continue;
       }
+      const visible = playerVisibleTargetCopies(ctx, d.npcId, u, spoken);
+      if (!visible) {
+        // 私信/换人/广播/action-only/旁听：整段丢弃，既不 finalize 也不发布。
+        ctx.outcomes.push({ ...outcomeOf(d, "silent"), reason: "auto_story_veto" });
+        continue;
+      }
       // 只暂存：不 recordSent、不进 out/fresh/memory/outcomes；finalize 批准后才按原位置发布。
       stage = {
         targetId: d.npcId,
         deliveries: spoken,
+        visible,
         proposals: memoryProposals(u, s.roomId, deps.modes, deps.scene.location(s.id)?.locName),
         outcome: outcomeOf(d, "speak"),
         outIndex: ctx.out.length,
@@ -741,7 +825,7 @@ async function commitStep(ctx: StepCtx, utterance?: Utterance): Promise<{ ok: bo
     if (applied.error?.code === "E_STORE_FAULT") {
       throw new StoreFlushError(s.roomId, applied, deps.policy.messages.storeFlushFailed, {
         ops: ctx.proposals, cause, expectedSeq: seq, expectAttrs: expectAttrsFor(ctx.state, ctx.proposals),
-      }, ctx.fresh, ctx.outcomes);
+      }, ctx.fresh, ctx.outcomes, ctx.autoStoryTarget);
     }
     out.push({
       type: "conversation.error", sessionId: s.id,
@@ -755,7 +839,7 @@ async function commitStep(ctx: StepCtx, utterance?: Utterance): Promise<{ ok: bo
     await store.flush(s.roomId);
   } catch (error) {
     if (isRoomSyncFault(error)) throw error;
-    throw new StoreFlushError(s.roomId, applied, deps.policy.messages.storeFlushFailed, undefined, ctx.fresh, ctx.outcomes);
+    throw new StoreFlushError(s.roomId, applied, deps.policy.messages.storeFlushFailed, undefined, ctx.fresh, ctx.outcomes, ctx.autoStoryTarget);
   }
   await finish(applied);
   return { ok: true, events: applied.events };

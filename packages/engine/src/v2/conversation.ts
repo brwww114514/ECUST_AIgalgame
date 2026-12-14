@@ -4,6 +4,7 @@
  * 世界状态的所有变更仍只有一条路（I1）；本文件不碰 store.append、不碰文件。
  */
 import type {
+  ActorId,
   ConversationEvent,
   ConversationSessionV2,
   ConversationSpecV2,
@@ -68,6 +69,8 @@ interface PendingFlush {
   outcomes: NpcOutcome[];
   /** 失败的是玩家沉默期的 auto 回合：重试成功后要补记 autoRounds */
   auto?: boolean;
+  /** 已获 finalize 批准的目标；pendingFlush 成功提交后补记一次冷却。 */
+  autoStoryTarget?: ActorId;
 }
 
 const MAX_SEEN = 256;
@@ -329,6 +332,9 @@ export class ConversationHostV2 implements ConversationTurnV2 {
       if (pending.auto) pending.s.autoRounds = (pending.s.autoRounds ?? 0) + 1;
       rememberRecent(pending.s, pending.s.turn, linkMemoryIds(pending.fresh, applied.events, pending.roomId));
       this.remember(key, all);
+      if (pending.autoStoryTarget) {
+        this.deps.budget?.recordSent(pending.roomId, pending.autoStoryTarget, "scene");
+      }
       this.pendingFlush.delete(key);
       return all;
     }
@@ -358,6 +364,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
           roomId: e.roomId, s, applied: e.applied, out: [...out], fresh: e.fresh,
           beforeLocId: s.lastLocId, retry: e.retry, outcomes: e.outcomes,
           auto: !!input.auto && !input.utterance,
+          autoStoryTarget: e.autoStoryTarget,
         });
         this.trim(this.pendingFlush, MAX_PENDING);
         // ③ 外部事件只在提交成功后发布：失败时只回可重试错误

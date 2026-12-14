@@ -129,6 +129,11 @@ export interface NpcPromptArgs {
   world?: { authorNote?: string; entries: readonly string[] };
   /** 当前 NPC 的结构化剧情视图；缺省不注入剧情段 */
   story?: NpcStoryView;
+  /**
+   * 本轮内部剧情覆盖（仅 AutoStory 的临时许可使用；不是外部协议）。
+   * 仍交给 npc-messages 的 permitGate 决定是否真正换用候选视图。
+   */
+  storyOverride?: NpcStoryView;
 }
 
 export const PLAYER_LABEL = "玩家";

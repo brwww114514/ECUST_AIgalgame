@@ -11,6 +11,7 @@ import type {
   Delivery, Envelope, Id, MemoryHit, NpcOutcome, Proposal, Utterance, WorldState,
 } from "../../../shared/src/index.ts";
 import { deliver, validateUtterance, type InternalDelivery } from "./delivery.ts";
+import type { AutoStoryFinalizeResult, AutoStoryPlan, AutoStoryPrepareResult } from "./auto-story.ts";
 import type { UtteranceModeDef } from "../../../shared/src/index.ts";
 import { shouldWake, type SceneManager } from "./scene.ts";
 import { fitMemoryContent, mentalFields, mentalProposal, memoryProposals, publicSceneText, utteranceFields } from "./conversation.helpers.ts";
@@ -74,6 +75,21 @@ type PlayerResult =
   | { aborted: true }
   | { aborted: false; utterance?: Utterance; deliveries: ConversationEvent[] };
 
+/**
+ * 目标 NPC 已通过审核、但尚未获 finalize 许可的候选。
+ * 暂存期间不能 recordSent / 进 out / fresh / memory / outcomes；通过后才按原位置发布。
+ */
+interface AutoTargetStage {
+  targetId: ActorId;
+  deliveries: InternalDelivery[];
+  proposals: Proposal[];
+  outcome: NpcOutcome;
+  outIndex: number;
+  freshIndex: number;
+  proposalIndex: number;
+  outcomeIndex: number;
+}
+
 interface StepCtx {
   deps: ConversationDeps;
   s: ConversationSessionV2;
@@ -92,6 +108,8 @@ interface StepCtx {
   /** 本轮通过审核的投递，提交成功后才写入 recentBySession */
   fresh: InternalDelivery[];
   outcomes: NpcOutcome[];
+  /** 本轮 AutoStory 临时计划；只活在 ctx，不写会话/快照/外部输出。 */
+  autoStory?: AutoStoryPlan;
   /** 本步内各角色当时的剧情视图（称呼表）；按角色缓存，投递与历史渲染共用 */
   views: Map<ActorId, ReturnType<ConversationDeps["npc"]["storyView"]>>;
 }
@@ -446,6 +464,94 @@ export function linkMemoryIds(
   });
 }
 
+function deliveriesOf(events: readonly ConversationEvent[]): InternalDelivery[] {
+  return events.flatMap((event) => (event.type === "conversation.utterance" ? [event.delivery] : []));
+}
+
+function validAutoStoryPlan(value: unknown): value is AutoStoryPlan {
+  if (typeof value !== "object" || value === null) return false;
+  const plan = value as { targetId?: unknown; story?: unknown };
+  return typeof plan.targetId === "string" && plan.targetId.length > 0
+    && typeof plan.story === "object" && plan.story !== null;
+}
+
+/** 玩家审核通过后、NPC 生成前调用一次；异常/未配置等同无计划，不阻断普通对话。 */
+async function prepareAutoStory(
+  ctx: StepCtx,
+  utterance: Utterance | undefined,
+  deliveries: readonly ConversationEvent[],
+): Promise<void> {
+  const port = ctx.deps.autoStory;
+  if (!port || !utterance || !ctx.playerId) return;
+  try {
+    const result: AutoStoryPrepareResult = await port.prepare({
+      roomId: ctx.s.roomId, state: ctx.state, session: ctx.s, clientTurnId: ctx.input.clientTurnId,
+      seq: ctx.seq, utterance, deliveries: deliveriesOf(deliveries),
+    });
+    if (result.kind === "plan" && validAutoStoryPlan(result.plan)
+      && ctx.actors.some((actor) => actor.id === result.plan.targetId)) {
+      ctx.autoStory = result.plan;
+    }
+  } catch {
+    // 自动剧情的准备失败只表示本轮不推进；普通聊天仍可继续。
+    ctx.autoStory = undefined;
+  }
+}
+
+function dropTargetStage(ctx: StepCtx, stage: AutoTargetStage, reason: string): void {
+  ctx.outcomes.splice(stage.outcomeIndex, 0, { ...stage.outcome, kind: "silent", reason });
+}
+
+function publishTargetStage(ctx: StepCtx, stage: AutoTargetStage): void {
+  const events: ConversationEvent[] = stage.deliveries.map((delivery) => ({ type: "conversation.utterance", delivery }));
+  ctx.out.splice(stage.outIndex, 0, ...events);
+  ctx.fresh.splice(stage.freshIndex, 0, ...stage.deliveries);
+  ctx.proposals.splice(stage.proposalIndex, 0, ...stage.proposals);
+  ctx.outcomes.splice(stage.outcomeIndex, 0, stage.outcome);
+}
+
+/**
+ * 目标候选已过审核；只有 finalize 明确批准才发布。
+ * finalize 抛错、返回 veto 或坏形状一律 fail closed：目标与剧情都不落。
+ */
+async function finalizeAutoStory(
+  ctx: StepCtx,
+  stage: AutoTargetStage,
+  utterance: Utterance | undefined,
+): Promise<boolean> {
+  const port = ctx.deps.autoStory;
+  const plan = ctx.autoStory;
+  if (!port || !plan || !utterance) {
+    dropTargetStage(ctx, stage, "auto_story_error");
+    return false;
+  }
+  let result: AutoStoryFinalizeResult | undefined;
+  try {
+    result = await port.finalize({
+      roomId: ctx.s.roomId, state: ctx.state, session: ctx.s, clientTurnId: ctx.input.clientTurnId,
+      seq: ctx.seq, playerId: ctx.playerId, utterance, plan, deliveries: stage.deliveries,
+    });
+  } catch {
+    dropTargetStage(ctx, stage, "auto_story_error");
+    return false;
+  }
+  if (!result || result.kind === "veto") {
+    dropTargetStage(ctx, stage, "auto_story_veto");
+    return false;
+  }
+  if (result.kind === "none") {
+    publishTargetStage(ctx, stage);
+    return true;
+  }
+  if (result.kind === "commit" && Array.isArray(result.proposals)) {
+    publishTargetStage(ctx, stage);
+    ctx.proposals.push(...result.proposals);
+    return true;
+  }
+  dropTargetStage(ctx, stage, "auto_story_error");
+  return false;
+}
+
 /** ⑤ 每个在场 NPC 各自一次 LLM；玩家不在场时受 autonomousWhenPlayerAbsent 控制 */
 async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResult[]> {
   const { deps, s, state, nameOf } = ctx;
@@ -473,6 +579,10 @@ async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResul
       .filter((entry) => !inHistory.has(entry.id!));
     const memoryEntries = mergeMemoryEntries(own, recalledEntries);
     const memoryText = memoryEntries.map((entry) => entry.line).join("\n");
+    // 临时许可只覆盖目标本人，且只有本轮确实能回复时才给；其他 NPC 不改变投影/投递。
+    const storyOverride = ctx.autoStory?.targetId === npcId
+      && allowSpeak && !hardCap && !listening && !!ctx.playerId
+      ? ctx.autoStory.story : undefined;
     const r = await deps.npc.decide({
       npcId,
       npcName: nameOf(npcId),
@@ -489,14 +599,24 @@ async function decideStep(ctx: StepCtx, utterance?: Utterance): Promise<NpcResul
       listening,
       present: ctx.actors,
       loc,
+      ...(storyOverride ? { storyOverride } : {}),
     });
     return { npcId, ...r };
   }));
 }
 
-/** ⑥ 扩面审核：不合规只丢这一位；心理活动含 plan */
-async function auditStep(ctx: StepCtx, decisions: NpcResult[], utterance?: Utterance): Promise<void> {
+/**
+ * ⑥ 扩面审核：不合规只丢这一位；心理活动含 plan。
+ * AutoStory 的目标候选先暂存，不能在这里 recordSent / 发布；finalize 才决定。
+ */
+async function auditStep(
+  ctx: StepCtx,
+  decisions: NpcResult[],
+  utterance?: Utterance,
+): Promise<AutoTargetStage | undefined> {
   const { deps, s, out, present, nameOf } = ctx;
+  const autoTarget = ctx.autoStory?.targetId;
+  let stage: AutoTargetStage | undefined;
   for (const d of decisions) {
     const fields = d.decision.kind === "speak" ? utteranceFields(d.decision.utterance)
       : d.decision.kind === "think" ? mentalFields(d.decision.mental) : [];
@@ -508,6 +628,31 @@ async function auditStep(ctx: StepCtx, decisions: NpcResult[], utterance?: Utter
     if (review.kind !== "ok") {
       // 审核拒绝/不可用要说清楚原因，不能和模型主动沉默混在一起（#132 可观测）
       ctx.outcomes.push({ ...outcomeOf(d, "silent"), reason: review.kind === "blocked" ? "audit_blocked" : "audit_unavailable" });
+      continue;
+    }
+    // 目标 is think：本轮不发布心理；也不给剧情推进。
+    if (d.npcId === autoTarget && d.decision.kind === "think") {
+      ctx.outcomes.push({ ...outcomeOf(d, "silent"), reason: "auto_story_no_reply" });
+      continue;
+    }
+    if (d.npcId === autoTarget && d.decision.kind === "speak") {
+      const u = d.decision.utterance;
+      const spoken = deliver(u, { recipients: present, modes: deps.modes, noticeFor: nameOf, nameOf, labelFor: labeler(ctx) });
+      if (spoken.length === 0) {
+        ctx.outcomes.push({ ...outcomeOf(d, "silent"), reason: "empty" });
+        continue;
+      }
+      // 只暂存：不 recordSent、不进 out/fresh/memory/outcomes；finalize 批准后才按原位置发布。
+      stage = {
+        targetId: d.npcId,
+        deliveries: spoken,
+        proposals: memoryProposals(u, s.roomId, deps.modes, deps.scene.location(s.id)?.locName),
+        outcome: outcomeOf(d, "speak"),
+        outIndex: ctx.out.length,
+        freshIndex: ctx.fresh.length,
+        proposalIndex: ctx.proposals.length,
+        outcomeIndex: ctx.outcomes.length,
+      };
       continue;
     }
     if (d.decision.kind === "speak") {
@@ -529,6 +674,7 @@ async function auditStep(ctx: StepCtx, decisions: NpcResult[], utterance?: Utter
       ctx.outcomes.push(outcomeOf(d, "think"));
     }
   }
+  return stage;
 }
 
 /** reason 只取受控枚举：模型自由文本可能含私密台词（审阅 P2） */
@@ -540,6 +686,8 @@ const OUTCOME_REASONS = new Set([
   "forged_speaker", "unknown_mode", "bad_target", "self_target", "unknown_target", "ambiguous_target", "missing_target",
   // G2 复审 A：非公开输入的回复封顶与对象离场
   "private_boundary", "ambiguous_private", "target_absent",
+  // G4-A 自动剧情：目标未回复/最终否决/钩子异常（不含剧本语义）
+  "auto_story_no_reply", "auto_story_veto", "auto_story_error",
 ]);
 export function sanitizeReason(reason?: string): string | undefined {
   if (!reason) return undefined;
@@ -658,13 +806,23 @@ export async function runStep(
     ? [...sceneEvents, ...player.deliveries] : [...player.deliveries, ...sceneEvents]));
   playerMemory(ctx, player.utterance);
   ctx.fresh.push(...player.deliveries.flatMap((e) => (e.type === "conversation.utterance" ? [e.delivery] : [])));
+  // 审核已在 playerStep 内完成；NPC 生成前按实际投递调用一次 prepare。
+  await prepareAutoStory(ctx, player.utterance, player.deliveries);
   const listening = s.phase === "listening";
   // #136：插话后玩家终于开口——必须先切回 speaking，否则 decideStep 把 hardCapReached
   // 置真，NPC 只能 think/silent，末句当轮没人回应（P1-b）
   restorePhase(ctx, player.utterance, listening);
   const decisions = await decideStep(ctx, player.utterance);
-  await auditStep(ctx, decisions, player.utterance);
+  const stage = await auditStep(ctx, decisions, player.utterance);
+  const targetPublished = stage ? await finalizeAutoStory(ctx, stage, player.utterance) : false;
   const done = await commitStep(ctx, player.utterance);
+  if (!done.ok) {
+    // 批次没落库就没有任何对外发言；只保留 commitStep 写入的 conversation.error。
+    for (let i = out.length - 1; i >= 0; i -= 1) {
+      if (out[i]!.type !== "conversation.error") out.splice(i, 1);
+    }
+  }
+  if (done.ok && targetPublished && stage) ctx.deps.budget?.recordSent(s.roomId, stage.targetId, CHANNEL);
   if (done.ok) rememberRecent(s, s.turn, linkMemoryIds(ctx.fresh, done.events, s.roomId));
 }
 

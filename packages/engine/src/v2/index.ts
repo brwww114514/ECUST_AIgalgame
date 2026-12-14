@@ -15,3 +15,4 @@ export type { AuditText as HelperAuditText } from "./conversation.helpers.ts";
 export * from "./message.ts";
 export * from "./talk-budget.ts";
 export * from "./gossip.ts";
+export * from "./auto-story.ts";

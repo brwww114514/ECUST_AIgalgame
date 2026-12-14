@@ -27,6 +27,7 @@ import type { NpcAgent } from "./npc-agent.ts";
 import type { ConversationAudit } from "./audit.ts";
 import type { InternalDelivery } from "./delivery.ts";
 import { StoreFlushError, linkMemoryIds, recentOf, rememberRecent, runStep, type StoreRetry } from "./conversation.step.ts";
+import type { AutoStoryPort } from "./auto-story.ts";
 
 export interface ConversationDeps {
   store: EventLog;
@@ -45,6 +46,8 @@ export interface ConversationDeps {
   actionPolicy?: { attrKey: string; costPerTurn: number } | ((state: WorldState) => { attrKey: string; costPerTurn: number } | undefined);
   /** dev/v2 可选：与 GossipHost 共用的发言/调用预算 */
   budget?: import("./talk-budget.ts").TalkBudget;
+  /** G4-A 可选：自动剧情两阶段钩子；未注入时旧行为不变。 */
+  autoStory?: AutoStoryPort;
   wakeOnMultiTarget?: boolean;
   wakeOnLocationChange?: boolean;
   now?: () => number;

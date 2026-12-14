@@ -66,7 +66,8 @@ export class NpcAgent {
   async decide(args: NpcPromptArgs): Promise<NpcDecisionResult> {
     const contextText = worldContextText(args);
     const world = this.deps.worldInfo?.(args.state, args.npcId, contextText);
-    const story = this.deps.story?.(args.state, args.npcId, contextText);
+    // AutoStory 的临时许可只覆盖本轮 prompt；旧调用方不传时行为完全不变。
+    const story = args.storyOverride ?? this.deps.story?.(args.state, args.npcId, contextText);
     const promptArgs = {
       ...args,
       ...(world && (world.authorNote || world.entries.length) ? { world } : {}),

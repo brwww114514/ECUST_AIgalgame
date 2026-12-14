@@ -35,12 +35,14 @@ export function validateCommitInterval(
   input: T3BridgeInput,
   player: { seq: number; memoryId: string; cause: string },
   target: { seq: number; memoryId: string } | null,
+  interjections: readonly { seq: number; memoryId: string; speaker: string; cause: string }[] = [],
 ): T3BridgeBarrier | null {
   const first = player.seq;
-  const last = target?.seq ?? player.seq;
+  const last = Math.max(target?.seq ?? player.seq, ...interjections.map((item) => item.seq));
   if (first < 1 || last < first) return barrier("stale", first, "invalid commit interval");
   const expected = new Map<string, string>([[player.memoryId, input.playerId]]);
   if (target) expected.set(target.memoryId, input.targetId);
+  for (const item of interjections) expected.set(item.memoryId, item.speaker);
   const bySeq = new Map<number, Envelope>();
   for (const event of input.events) {
     if (event.seq > input.currentSeq) continue;

@@ -1,5 +1,12 @@
 # 更新日志
 
+## 未发布 — 闭架 G3.2b-C6-R1（同轮第三人公开插话不丢整轮）
+
+- 修复 `story-t3-bridge`：最近一轮中，同回合已验证的其他在场 active NPC 公开 `broadcast` / 公开 `addressed` 插话不再以 `other_speaker` 清空整轮；其投递/Memory 只作为提交完整性证据，不进入 Jev 语境。
+- 新增按 `speaker + utteranceId` 分组逐副本校验：参与者、公开通道、受众、调用目标、正文一致、长度、memoryId、memory owner、同房同 cause、seq 晚于玩家、与 EventLog 一一对应；私聊、伪造/缺记忆、重复/冲突副本、陌生说话人、跨 cause/轮次、额外记忆均 fail-closed。`validateCommitInterval` 的 expected/last 扩到验证过的第三人 dialogue，原有回执/换场/非租约间隔屏障与 C2b 紧邻规则不变。
+- Jev 仍只收到玩家原话与陈默合法回答两行，`earlier=[]`；第三人正文、标签、动作、notice、私有元数据与进度不进入序列化 body。
+- 测试：真实 `createApp`/`registerRoutes`/`FileStore` + 受控 LLM 多人投递，红测在旧代码上 `other_speaker`/wire latest 缺失，修复后 latest 精确两行；覆盖广播/定向、正反序、私聊、重复/内容冲突/缺记忆/陌生说话人，以及真实 `OpenRouterDecisionsClient` + 虚拟 key/fetch 的序列化 body。另跑全闭架、全量、typecheck、contract、G0、diff --check。未改题面/阈值/Web/协议/引擎/其他任务，未用真实模型/网关，未进入 G4，未 push/PR/部署/amend。
+
 ## 未发布 — 闭架 G3.2b-C5（Web 显式核对结果消费、原稿保护与手动重试）
 
 - Web `story-api` 的 `StorySubmit` 增加可选 `result` 五态（complete/partial/unchanged/clarify/conflict），保留无 result 的 v1 包（含旧 t3 回执）与 inspect/ending；新增带 HTTP 状态的 `StoryApiError`，把 409 房间忙与 409 前置失败区分开。

@@ -10,6 +10,7 @@ import { buildCandidateRequest, type CandidateRequest } from "../../../content/s
 import type { V4HistoryLine } from "../../../content/story/closed-stacks/closed-stacks-t3-v4.ts";
 import { decodeVerifyReceipt, VERIFY_RECEIPT_ATTR } from "./story-verify-receipt.ts";
 import { validateCommitInterval } from "./story-t3-bridge.interval.ts";
+import { validateInterjections, type Interjection } from "./story-t3-bridge.interjections.ts";
 import { classifyPlayer, uniqueRecipients, type PlayerTurn } from "./story-t3-bridge.classify.ts";
 import { decodeVerifyReceiptV2 } from "./story-verify-receipt-v2.ts";
 import type {
@@ -119,6 +120,7 @@ interface RoundContext {
   memories: ReturnType<typeof memoryIndex>;
   latestMemorySeq: number;
   contents: T3BridgeDelivery[];
+  interjections: Interjection[];
 }
 interface TargetReply { visible: T3BridgeDelivery; memoryId: string; seq: number; cause: string }
 
@@ -158,6 +160,8 @@ function loadRoundContext(input: T3BridgeInput, premise: Premise): RoundContext 
   }
   const contents = contentDeliveries(premise.round);
   if (contents.length === 0) return empty("no_content", latestMemorySeq);
+  const others = validateInterjections(input, premise.round, memories.byId);
+  if (!Array.isArray(others)) return others;
   const sceneSeq = latestScene(input.events, input.roomId, input.currentSeq, premise.t3StartSeq);
   const receipt = latestReceipt(input.events, input.roomId, input.playerId, input.currentSeq, premise.t3StartSeq);
   if (receipt && receipt.seq >= latestMemorySeq) return empty("latest_verify", receipt.seq, receipt.result);
@@ -165,7 +169,7 @@ function loadRoundContext(input: T3BridgeInput, premise: Premise): RoundContext 
   for (const delivery of contents) {
     if (delivery.content!.length > T3_BRIDGE_MAX_LINE_CHARS) return empty("too_long");
     if (!delivery.speaker || !delivery.to || !delivery.utteranceId) return empty("invalid_round");
-    if (delivery.speaker !== input.playerId && delivery.speaker !== input.targetId) return empty("other_speaker");
+    if (delivery.speaker !== input.playerId && delivery.speaker !== input.targetId) continue;
     const memoryId = delivery.memoryId;
     if (typeof memoryId !== "string") return empty("missing_memory");
     const memory = byId.get(memoryId);
@@ -175,12 +179,12 @@ function loadRoundContext(input: T3BridgeInput, premise: Premise): RoundContext 
     if (memory.seq > input.currentSeq || memory.seq <= premise.t3StartSeq) return empty("stale");
   }
   // 最近一条对话记忆必须属于最近 recent round；否则可能跨轮/跨会话。
-  const ids = new Set(contents.map((delivery) => delivery.memoryId));
+  const ids = new Set([...contents.map((delivery) => delivery.memoryId), ...others.map((item) => item.memoryId)]);
   const latestId = [...byId.entries()].find(([, entry]) => entry.seq === latestMemorySeq)?.[0];
   if (!latestId || !ids.has(latestId)) {
     return empty("stale", latestMemorySeq, "newest dialogue is outside latest recent round");
   }
-  return { round: premise.round, memories, latestMemorySeq, contents };
+  return { round: premise.round, memories, latestMemorySeq, contents, interjections: others };
 }
 
 function classifyTarget(input: T3BridgeInput, context: RoundContext, player: PlayerTurn): TargetReply | null | T3BridgeResult {
@@ -236,9 +240,17 @@ export function readT3BridgeHistory(input: T3BridgeInput): T3BridgeResult {
   if ("history" in context) return context;
   const player = classifyPlayer(input, context);
   if ("history" in player) return player;
+  for (const item of context.interjections) {
+    if (item.seq <= player.seq || item.cause !== player.cause) return empty("stale", item.seq, "interjection outside player commit");
+  }
   const target = classifyTarget(input, context, player);
   if (target && "history" in target) return target;
-  const interval = validateCommitInterval(input, player, target);
+  const usedMemories = new Set([player.memoryId, ...(target ? [target.memoryId] : [])]);
+  for (const item of context.interjections) {
+    if (usedMemories.has(item.memoryId)) return empty("invalid_round", undefined, "duplicate interjection memory");
+    usedMemories.add(item.memoryId);
+  }
+  const interval = validateCommitInterval(input, player, target, context.interjections);
   if (interval) return { history: [], source: "none", barrier: interval };
 
   const lines: V4HistoryLine[] = [{

@@ -36,6 +36,23 @@ function installModel(f: Fx): void {
   };
 }
 
+/** 同批 mental：老赵（jin）think，陈默按参数 silent/speak；其余沉默。 */
+function installMental(f: Fx, ma: "silent" | "speak" = "silent"): void {
+  const sw = (f.deps.settings as unknown as { sw: { chat: (req: unknown) => Promise<unknown> } }).sw;
+  sw.chat = async (req: unknown): Promise<unknown> => {
+    const actor = String((req as { actorId?: unknown }).actorId ?? "");
+    let raw: string;
+    if (actor === "npc_closed_jin") {
+      raw = JSON.stringify({ kind: "think", mental: { thought: "先听陈默怎么说。", plan: "不插话。", salience: 0.4, about: [T3_TARGET_ID] } });
+    } else if (actor === T3_TARGET_ID && ma === "speak") {
+      raw = JSON.stringify({ kind: "speak", utterance: { mode: "broadcast", content: "我下午只是去还书。" } });
+    } else {
+      raw = JSON.stringify({ kind: "silent" });
+    }
+    return { raw, json: JSON.parse(raw), usage: { promptTokens: 1, completionTokens: 1, calls: 1 }, model: "mock", latencyMs: 0 };
+  };
+}
+
 async function chat(f: Fx, content: string, id: string, mode = "addressed"): Promise<void> {
   const res = await post(f, `${f.path}/conversation`, {
     actorId: f.actorId, clientTurnId: id,
@@ -262,6 +279,77 @@ describe("G3.2b-C2b 上层读取入口", () => {
     } finally {
       // f 已关闭；dataDir 由 restarted 清理。这里只兜底关闭一次。
       try { await f.close(); } catch { /* already closed */ }
+    }
+  }, 90_000);
+
+  it("B 允许：老赵同批 think 的 secret mental 不阻断相邻真实轮", async () => {
+    for (const ma of ["silent", "speak"] as const) {
+      const dataDir = await mkdtemp(join(tmpdir(), `galgame-c2b-mental-${ma}-`));
+      const f = await boot(dataDir);
+      try {
+        await setupT3(f);
+        installMental(f, ma);
+        await chat(f, QUESTION, `c2b-mental-${ma}-chat`);
+        const prepared = await prepare(f, "", transitionCandidate("", answers(hit, miss, none, supportHit)), `c2b-mental-${ma}`, { text: QUESTION });
+        expect(prepared.batch.result).toBe("partial");
+        expect((await apply(f, prepared)).ok).toBe(true);
+        const input = await inputOf(f);
+        const mental = input.events.find((event) => event.type === "memory.written" &&
+          Array.isArray((event.payload as Record<string, unknown>).tags) &&
+          ((event.payload as Record<string, unknown>).tags as unknown[]).includes("mental"));
+        expect(mental, "真实房应写出同批 mental").toBeTruthy();
+        expect(mental!.causedBy).toBe(`evt_conv_c2b-mental-${ma}-chat`);
+        const result = readT3BridgeHistoryForC3(input);
+        expect(result.barrier, JSON.stringify(result)).toBeNull();
+        expect(result.history.map((line) => line.text)).toEqual(
+          ma === "speak" ? [QUESTION, "我下午只是去还书。"] : [QUESTION],
+        );
+      } finally {
+        await closeAndRemove(f, dataDir);
+      }
+    }
+  }, 90_000);
+
+  it("B 拒绝：同批 mental 的 cause/房/发起者/owner/visibility/tags/正文/重复任一不成立", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "galgame-c2b-mental-bad-"));
+    const f = await boot(dataDir);
+    try {
+      await setupT3(f);
+      installMental(f, "silent");
+      await chat(f, QUESTION, "c2b-mental-bad-chat");
+      const prepared = await prepare(f, "", transitionCandidate("", answers(hit, miss, none, supportHit)), "c2b-mental-bad", { text: QUESTION });
+      expect((await apply(f, prepared)).ok).toBe(true);
+      const base = await inputOf(f);
+      const mental = base.events.find((event) => event.type === "memory.written" &&
+        ((event.payload as Record<string, unknown>).tags as unknown[] | undefined)?.includes("mental"))!;
+      expect(mental).toBeTruthy();
+      const p = mental.payload as Record<string, unknown>;
+      const patch = (payload: Record<string, unknown>, extra: Partial<typeof mental> = {}) => ({
+        ...base,
+        events: base.events.map((event) => event === mental ? { ...event, ...extra, payload } : event),
+      });
+      expect(readT3BridgeHistoryForC3(patch(p, { causedBy: "evt_conv_other" })).history).toEqual([]);
+      expect(readT3BridgeHistoryForC3(patch(p, { roomId: "room_other" })).history).toEqual([]);
+      expect(readT3BridgeHistoryForC3(patch(p, { actorId: T3_TARGET_ID })).history).toEqual([]);
+      expect(readT3BridgeHistoryForC3(patch({ ...p, ownerId: "npc_closed_other" })).history).toEqual([]);
+      expect(readT3BridgeHistoryForC3(patch({ ...p, ownerId: f.actorId })).history).toEqual([]);
+      expect(readT3BridgeHistoryForC3(patch({ ...p, visibility: "public" })).history).toEqual([]);
+      expect(readT3BridgeHistoryForC3(patch({ ...p, tags: ["mental", "dialogue"] })).history).toEqual([]);
+      expect(readT3BridgeHistoryForC3(patch({ ...p, content: " " })).history).toEqual([]);
+      expect(readT3BridgeHistoryForC3(patch({ ...p, tags: ["dialogue"] })).history).toEqual([]);
+      expect(readT3BridgeHistoryForC3(patch({ ...p, tags: ["mental"], visibility: "private" })).history).toEqual([]);
+
+      // 同一 owner 在区间内出现两次：用第二份 mental 顶替最后一条 sim_lease（保持 seq 不变）。
+      const lease = base.events.filter((event) => event.type === "attr.changed" &&
+        (event.payload as Record<string, unknown>).key === "sim_lease").at(-1);
+      expect(lease).toBeTruthy();
+      const duplicate = {
+        ...base,
+        events: base.events.map((event) => event === lease ? { ...mental, seq: lease!.seq } : event),
+      };
+      expect(readT3BridgeHistoryForC3(duplicate).history).toEqual([]);
+    } finally {
+      await closeAndRemove(f, dataDir);
     }
   }, 90_000);
 

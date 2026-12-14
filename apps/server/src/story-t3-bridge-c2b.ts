@@ -36,14 +36,36 @@ function isSimLease(event: Envelope): boolean {
   return record(event.payload)?.key === "sim_lease";
 }
 
-function latestDialogueSeq(input: T3BridgeInput, beforeSeq: number): number {
-  let latest = -1;
+function latestDialogueEvent(input: T3BridgeInput, beforeSeq: number): Envelope | undefined {
+  let latest: Envelope | undefined;
   for (const event of input.events) {
     if (event.seq > beforeSeq || event.roomId !== input.roomId || event.type !== "memory.written") continue;
     if (!strings(record(event.payload)?.tags).includes("dialogue")) continue;
-    if (event.seq > latest) latest = event.seq;
+    if (!latest || event.seq > latest.seq) latest = event;
   }
   return latest;
+}
+
+/**
+ * 同一次对话提交里，NPC 的 think 会写成 ownerId=NPC 的 secret mental 记忆。
+ * 只认与末条 dialogue 同 cause（evt_conv_*）、同发起者、owner 是当前场景有效
+ * NPC、非 dialogue 标签、secret、正文非空的记忆；任何一项不成立都不放行。
+ * 返回 owner，供调用方拒绝同一 owner 在区间内出现多次。
+ */
+function sameBatchMentalOwner(event: Envelope, input: T3BridgeInput, dialogue: Envelope): string | undefined {
+  if (event.type !== "memory.written" || event.roomId !== input.roomId) return undefined;
+  if (event.actorId !== dialogue.actorId) return undefined;
+  if (!dialogue.causedBy || !/^evt_conv_/.test(dialogue.causedBy)) return undefined;
+  if (event.causedBy !== dialogue.causedBy) return undefined;
+  const payload = record(event.payload);
+  if (!payload) return undefined;
+  const tags = strings(payload.tags);
+  if (!tags.includes("mental") || tags.includes("dialogue")) return undefined;
+  if (payload.visibility !== "secret") return undefined;
+  if (typeof payload.ownerId !== "string" || payload.ownerId === input.playerId) return undefined;
+  if (!(input.validNpcIds ?? []).includes(payload.ownerId)) return undefined;
+  if (typeof payload.content !== "string" || payload.content.trim().length === 0) return undefined;
+  return payload.ownerId;
 }
 
 /** 同键回执只能作为查重线索，不能证明旧请求身份；C2b 只用它拒绝重复。 */
@@ -86,12 +108,18 @@ export function readT3BridgeHistoryForC3(input: T3BridgeInput): T3BridgeResult {
 
   const priorSeq = verifyCausePriorSeq(latest.causedBy, input.roomId);
   if (priorSeq === undefined) return baseline;
-  const lastDialogue = latestDialogueSeq(input, priorSeq);
-  if (lastDialogue < 1) return baseline;
-  // 对话末条到回执前序号之间只允许系统租约；出现换场/另一轮/另一核对都不可证明“紧邻”。
+  const dialogue = latestDialogueEvent(input, priorSeq);
+  if (!dialogue || dialogue.seq < 1) return baseline;
+  // 对话末条到回执前序号之间只允许系统租约，以及同一次对话提交里真实 NPC 的
+  // secret mental；出现换场/另一轮/另一核对/重复 mental 都不可证明“紧邻”。
+  const mentalOwners = new Set<string>();
   for (const event of input.events) {
-    if (event.seq <= lastDialogue || event.seq > priorSeq) continue;
-    if (event.roomId !== input.roomId || !isSimLease(event)) return baseline;
+    if (event.seq <= dialogue.seq || event.seq > priorSeq) continue;
+    if (event.roomId !== input.roomId) return baseline;
+    if (isSimLease(event)) continue;
+    const owner = sameBatchMentalOwner(event, input, dialogue);
+    if (!owner || mentalOwners.has(owner)) return baseline;
+    mentalOwners.add(owner);
   }
 
   const prefix: T3BridgeInput = { ...input, currentSeq: priorSeq };

@@ -11,11 +11,17 @@ import {
   autoAttemptPlaceholderCauseId, autoAttemptRecord, decodeAutoAttemptRecord,
   encodeAutoAttemptRecord, type AutoAttemptExpectation,
 } from "./story-t3-auto-attempt.identity.ts";
+import { decodeAutoProgressRecord, validateAutoProgressBatch } from "./story-t3-auto-progress.ts";
+import type { T3Point } from "./story-t3-points.ts";
 
 export type AutoAttemptLookup =
   | { kind: "none" }
   | { kind: "pending"; seq: number }
-  | { kind: "committed"; seq: number }
+  | {
+    kind: "committed"; seq: number;
+    /** 只有 v2 成功记录才带自动推进结果；v1 仅证明 B2 消费。 */
+    auto?: { result: "partial" | "complete"; added: T3Point[] };
+  }
   | { kind: "conflict"; message: string };
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -85,6 +91,19 @@ function committedBatchError(
   if (autoEvents.length !== 1 || autoEvents[0] !== committed) {
     return "最终批次必须恰有一条自动回执";
   }
+  const others = batch.filter((event) => event !== committed);
+  if (others.some((event) => event.type === "attr.changed"
+    && asRecord(event.payload)?.key !== AUTO_ATTEMPT_ATTR)) {
+    return "旧消费回执批次夹带业务属性写入，不能充当自动得分";
+  }
+  if (others.some((event) => {
+    if (event.type !== "memory.written") return false;
+    const tags = asRecord(event.payload)?.tags;
+    return Array.isArray(tags) && tags.some((tag) =>
+      tag === "story" || tag === "closed_stacks" || tag === "核对");
+  })) {
+    return "旧消费回执批次夹带剧情记忆，不能充当自动得分";
+  }
   if (playerMemoryFor(batch, expectation, finalCause) === undefined) {
     return "最终批次缺少玩家本人对应的 dialogue 记忆";
   }
@@ -108,6 +127,7 @@ export function inspectAutoAttemptHistory(
   const finalCause = autoAttemptFinalCauseId(expectation);
   let pending: Envelope | undefined;
   let committed: Envelope | undefined;
+  let committedProgress = false;
 
   for (const event of events) {
     if (event.roomId !== expectation.roomId) continue;
@@ -134,26 +154,32 @@ export function inspectAutoAttemptHistory(
 
     if (cause === finalCause && autoEvent) {
       const decoded = decodeAutoAttemptRecord(payload?.to);
+      const progress = decodeAutoProgressRecord(payload?.to);
+      const record = decoded.ok ? decoded.record : progress.ok ? progress.record : undefined;
       const related = event.actorId === expectation.playerId ||
         payload?.entityId === expectation.playerId ||
-        (decoded.ok && decoded.record.k === key.digest);
+        (record !== undefined && record.k === key.digest);
       // 同房同 cause 的普通聊天不是伪造；只有与本次自动回执相关的错误才阻断。
       if (!related) continue;
       if (event.actorId !== expectation.playerId || payload?.entityId !== expectation.playerId ||
-          !decoded.ok || decoded.record.k !== key.digest ||
-          decoded.record.sc !== key.scope || decoded.record.fp !== key.fingerprint ||
-          decoded.record.st !== "c") {
+          record === undefined || record.k !== key.digest ||
+          record.sc !== key.scope || record.fp !== key.fingerprint ||
+          record.st !== "c") {
         return { kind: "conflict", message: "最终回执的 owner/key/cause/记录不可信" };
       }
       if (committed) return { kind: "conflict", message: "同一请求存在重复回执" };
       committed = event;
+      committedProgress = progress.ok;
       continue;
     }
 
     if (autoEvent) {
       // 别的请求的 pending 不应锁住本请求；但本键的摘要/记录出现在错误 cause 下必须阻断。
       const decoded = decodeAutoAttemptRecord(payload?.to);
-      if ((decoded.ok && decoded.record.k === key.digest) || isRelatedToKey(event, key.digest)) {
+      const progress = decodeAutoProgressRecord(payload?.to);
+      if ((decoded.ok && decoded.record.k === key.digest) ||
+          (progress.ok && progress.record.k === key.digest) ||
+          isRelatedToKey(event, key.digest)) {
         return { kind: "conflict", message: "本请求记录出现在错误 cause/位置" };
       }
       // 无关的坏 pending 只忽略，不降级成伪造证据。
@@ -162,6 +188,14 @@ export function inspectAutoAttemptHistory(
 
   if (committed) {
     if (!pending) return { kind: "conflict", message: "最终回执缺少对应的已证明占位" };
+    if (committedProgress) {
+      const checked = validateAutoProgressBatch(events, expectation, pending, committed);
+      if (!checked.ok) return { kind: "conflict", message: checked.message };
+      return {
+        kind: "committed", seq: committed.seq,
+        auto: { result: checked.result, added: checked.added },
+      };
+    }
     const error = committedBatchError(events, expectation, pending, committed);
     if (error) return { kind: "conflict", message: error };
     return { kind: "committed", seq: committed.seq };

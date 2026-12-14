@@ -5,7 +5,7 @@
  * packages/engine/src/projection.ts 的 entity.created/updated/attr.changed 一致。
  * 事件缺口、重复 seq、跨房、from 与当前权威值不一致都 fail-closed。
  */
-import type { Envelope } from "../../../packages/shared/src/contract/types.ts";
+import type { Envelope, WorldState } from "../../../packages/shared/src/contract/types.ts";
 import { T3_STEP, T3_TARGET_ID } from "./story-verify-receipt-v2.ts";
 import { readT3Points, T3_POINTS_ATTR, type T3Points } from "./story-t3-points.ts";
 
@@ -21,6 +21,48 @@ export interface T3PriorState {
 export type T3PriorResult =
   | { ok: true; state: T3PriorState }
   | { ok: false; message: string };
+
+function sameRaw(left: unknown, right: unknown): boolean {
+  return (left === undefined || left === null ? null : left) ===
+    (right === undefined || right === null ? null : right);
+}
+
+/**
+ * 校验权威 EventLog 还原出的 t3 前序与当前快照一致；不一致说明状态/日志
+ * 已漂移，不能继续判词或签发自动写入。只比较 t3 相关的玩家/目标属性。
+ */
+export function t3PriorMatchesState(
+  prior: T3PriorState,
+  state: Readonly<WorldState>,
+  playerId: string,
+  targetId = T3_TARGET_ID,
+): { ok: true } | { ok: false; message: string } {
+  const player = state.entities[playerId];
+  const target = state.entities[targetId];
+  if (!player || player.kind !== "plr" || player.status !== "active") {
+    return { ok: false, message: "t3 玩家不在当前快照或不是 active" };
+  }
+  if (!target || target.kind !== "npc" || target.status !== "active") {
+    return { ok: false, message: "t3 目标不在当前快照或不是 active" };
+  }
+  if (state.room.id && prior.step !== String(player.attrs.story_step ?? "")) {
+    return { ok: false, message: "t3 前序步骤与当前状态不一致" };
+  }
+  const point = readT3Points(player.attrs[T3_POINTS_ATTR]);
+  if (!point.ok || point.points !== prior.points) {
+    return { ok: false, message: "t3 前序单点与当前状态不一致" };
+  }
+  if (!sameRaw(player.attrs.story_evidence, prior.playerEvidence)) {
+    return { ok: false, message: "t3 前序证据与当前状态不一致" };
+  }
+  if (!sameRaw(target.attrs.story_known_evidence, prior.targetKnownEvidence)) {
+    return { ok: false, message: "t3 前序已见证据与当前状态不一致" };
+  }
+  if (!sameRaw(target.attrs.story_testimony, prior.targetTestimony)) {
+    return { ok: false, message: "t3 前序证词与当前状态不一致" };
+  }
+  return { ok: true };
+}
 
 const RELEVANT_KEYS = new Set([
   "story_step",

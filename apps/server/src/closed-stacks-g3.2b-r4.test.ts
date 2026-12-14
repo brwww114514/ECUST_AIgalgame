@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import {
   boot, setupT3, post, events, answers, hit, miss, none, supportHit, type Fx,
 } from "./closed-stacks-g3.2b-c1-fixture.ts";
+import { readSnapshotFile } from "./closed-stacks-g1b.fixture.ts";
 import { T3_TARGET_ID } from "./story-verify-receipt-v2.ts";
 
 const MA = T3_TARGET_ID;
@@ -177,6 +178,13 @@ describe("G3.2b-R4 坏 mental 不拖垮合法 speak", () => {
       expect(JSON.stringify(nextCalls)).not.toContain(BAD);
       expect(JSON.stringify(await f.deps.store.snapshot(f.roomId))).not.toContain(BAD);
       expect(JSON.stringify(f.deps.memory.all(f.roomId))).not.toContain(BAD);
+
+      const snap = await readSnapshotFile(dataDir, f.roomId);
+      expect(snap.version).toBe(2);
+      const session = snap.sessions.find((item) => (item.recent ?? [])
+        .some((round) => round.deliveries.some((d) => d.speaker === MA && d.content === CHEN_LINE)));
+      expect(session, "真实持久化会话 recent 含陈默本次投递").toBeTruthy();
+      expect(JSON.stringify(session)).not.toContain(BAD);
     } finally {
       await f.close().catch(() => {});
       await rm(dataDir, { recursive: true, force: true });

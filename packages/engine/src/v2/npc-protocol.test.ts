@@ -261,6 +261,24 @@ describe("G2 简化输出协议", () => {
     expect(parseDecisionForNpc("prefix ```json\n" + JSON.stringify(d) + "\n```")).toBeNull();
   });
 
+  it("NPC 编排：legacy 优先，前缀/半围栏/数组对正常包与 parseDecision 一致", () => {
+    const good = { kind: "speak", utterance: { content: "probe" } };
+    const d = { kind: "speak", utterance: { content: "probe" }, mental: { about: "x" } };
+    const wrappers: Array<[string, (x: unknown) => string]> = [
+      ["prefix", (x) => "说明 " + JSON.stringify(x)],
+      ["half-fence", (x) => "```json\n" + JSON.stringify(x)],
+      ["array", (x) => JSON.stringify([x])],
+    ];
+    for (const [name, wrap] of wrappers) {
+      const legacy = parseDecision(wrap(good));
+      expect(legacy, name).not.toBeNull();
+      expect(parseDecisionForNpc(wrap(good)), name).toEqual(legacy);
+      expect(parseDecisionForNpc(wrap(d)), name).toBeNull();
+    }
+    expect(parseDecisionForNpc(JSON.stringify(d))).toMatchObject({ kind: "speak" });
+    expect(parseDecisionForNpc("```json\n" + JSON.stringify(d) + "\n```")).toMatchObject({ kind: "speak" });
+  });
+
   it("NPC 编排：丢弃 mental 后仍走 coerce 的限制与身份边界", async () => {
     const bad = (utterance: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
       speak(utterance, { ...extra, mental: { thought: "坏 mental", about: "npc_ma" } });

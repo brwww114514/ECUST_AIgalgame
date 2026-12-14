@@ -72,14 +72,17 @@ function strictJsonObjectOf(raw: string): Record<string, unknown> | null {
 }
 
 /**
- * NPC 编排专用：整个 trim 后必须是单个 JSON object，或完整配对的 json 围栏；
- * 不接受首尾截取、数组、夹杂文字、半截围栏。严格校验优先；只有“显式
- * kind=speak、utterance 是对象、严格校验的**全部** issue 都落在未消费的
- * mental 上”时，整段丢弃 mental 后再用同一 schema 重验。不修 about、不补
- * 思考、不碰其他字段；think/silent/缺 kind、坏 utterance、坏 speaker 等一律
- * 仍返回 null。
+ * NPC 编排专用：先走 `parseDecision` 的旧兼容路径（说明文字、半围栏等旧合法包）；
+ * 只有旧解析失败后，才要求整个 trim 是单个 JSON object 或完整配对 json 围栏。
+ * 严格校验优先；只有“显式 kind=speak、utterance 是对象、严格校验的**全部**
+ * issue 都落在未消费的 mental 上”时，整段丢弃 mental 后再用同一 schema 重验。
+ * 不修 about、不补思考、不碰其他字段；think/silent/缺 kind、坏 utterance、坏
+ * speaker 等一律仍返回 null。
  */
 export function parseDecisionForNpc(raw: string): RawDecision | null {
+  const legacy = parseDecision(raw);
+  if (legacy) return legacy;
+
   const value = strictJsonObjectOf(raw);
   if (!value) return null;
 

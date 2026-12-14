@@ -48,9 +48,22 @@ export interface ClosedVerifyPreflight {
   index: number;
   target: Entity | undefined;
   evidence: { id: string; name: string; text: string }[];
-  knownEvidence: { id: string; name: string; text: string }[];
   taskNumber: number;
-  background: string[];
+}
+
+/** 旧题专用资料；t3 候选分支不构造，避免每次先拼旧题上下文。 */
+export function oldVerifyMaterials(
+  player: Entity,
+  task: (typeof closedTasks)[number],
+): { knownEvidence: { id: string; name: string; text: string }[]; background: string[] } {
+  const knownEvidence = [...heldEvidence(player)]
+    .map((evidenceId) => closedEvidence.get(evidenceId))
+    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+    .map((entry) => ({ id: entry.id, name: entry.name, text: entry.text }));
+  const background = [task.clue, task.detail].filter(
+    (entry): entry is string => typeof entry === "string" && entry.length > 0,
+  );
+  return { knownEvidence, background };
 }
 
 export type ClosedVerifyPreflightResult =
@@ -115,14 +128,7 @@ export function verifyClosedStacksPreflight(
     const entry = closedEvidence.get(evidenceId)!;
     return { id: entry.id, name: entry.name, text: entry.text };
   });
-  const knownEvidence = [...held]
-    .map((evidenceId) => closedEvidence.get(evidenceId))
-    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
-    .map((entry) => ({ id: entry.id, name: entry.name, text: entry.text }));
-  const background = [task.clue, task.detail].filter(
-    (entry): entry is string => typeof entry === "string" && entry.length > 0,
-  );
-  return { ok: true, preflight: { task, index, target, evidence, knownEvidence, taskNumber: index + 1, background } };
+  return { ok: true, preflight: { task, index, target, evidence, taskNumber: index + 1 } };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -285,7 +291,8 @@ export async function verifyClosedStacks(
   if (!pre.ok) return fail(pre.code, pre.message, false);
   if (!deps.judge) return fail("E_JEV_UNAVAILABLE", "核对服务未配置，暂时无法判定；可以继续聊天。", true);
 
-  const { task, target, evidence, knownEvidence, taskNumber, background } = pre.preflight;
+  const { task, target, evidence, taskNumber } = pre.preflight;
+  const { knownEvidence, background } = oldVerifyMaterials(player, task);
   let answers: Record<string, unknown>;
   try {
     const decision = await deps.judge.decide(

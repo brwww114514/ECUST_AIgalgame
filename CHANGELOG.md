@@ -1,12 +1,20 @@
 # 更新日志
 
+## 未发布 — 闭架 G3.2b-C3-R1（定向复审：反馈与 v2 重放语义）
+
+- `story-t3-feedback.ts` 改为只从持久化 `result/feedback` 派生历史语义：partial_a 只记“用卡关系”方向、partial_b 只记“进去做什么”方向，均明确“该次没有产生正式证词”并指向另一方向；不再把“借卡/侧门/刷卡”打包成已问，也不替陈默发言。conflict 改为“这次的说法和现有线索有冲突，请核对借卡双方和刷卡记录”，不含 NPC 否认。
+- v2 回执重放不再一律返回 generic 提示：complete 只给已提交提示；partial/unchanged/clarify/conflict 用 `replay.result + replay.feedback` 与首次共用同一固定映射，按“该次核对”的历史语义返回原方向/安全反馈；investigation 仍按当前权威状态重算。partial 码缺失/错配不默认 A，只给中性提示。
+- 共享 preflight 不再拼 `knownEvidence/background`；旧题资料移到 `oldVerifyMaterials`，只由旧 t1/t2/t4 分支构造，t3 候选分支不读旧题上下文。路由候选标签改用桥接常量。
+- 补测试：真实 HTTP 的 A/B 先取后重复、X=reverse/deny prior=B、clarify、B hit/support miss；B→A 跨重启合齐；每种非 complete 结果同 ID 立即/覆盖后重放（含 t4）；complete 丢响应重启；真实旧 v1 accepted 批次；真实 /conversation 问卡→同原话 partial→紧接追问 wire、吃饭对照与纯 verify 无前文对照。旧全剧/回执/故障测试保留。
+- 资料更正：41 条旧样本固定在 `t3-cases.json`，SHA256 `a8259db07f9a0dd9869d13b6e1165b735e6358aa50a2f4f3547cb1cb93328a6a`；T28 因 t2 yield 不适用。二者留待下段，非本次；未调真实 Jev、未改 Web/Jev 题面/剧情真相/引擎/t45。
+
 ## 未发布 — 闭架 G3.2b-C3（t3 单入口上线、v2 结果与桥接接线）
 
 - `/story/verify` 统一改用 `inspectVerifyReceiptDetailed`：v1 accepted/rejected 保持原语义；v2 同 ID 重放返回原 `result` 与 `accepted`（只有 complete 为 true），不再走 C1 的“遇 v2 一律 409”窄接口。同 ID 改原文/目标/步骤仍 409，零 Jev、零写入；v1 重放响应不含 `result`，旧客户端忽略新字段即可。
 - 从 `verifyClosedStacks` 抽出唯一共享 preflight（剧本、当前任务/非结局、玩家在场与地点、指定在场 active NPC、必需 heldEvidence 与 `showTo`、原话），先跑前置再按权威当前任务分支；只有 t3 且请求匹配才进入候选判定，其他任务保持旧问法与返回。
 - t3 候选接线复用同一房间锁、`expectedSeq`、状态快照、EventLog 与真实 host 会话副本；`readT3BridgeSourceFrom` 不再二次 tryAcquire。C2b 桥接最多最近 1 轮（earlier 空），当前原话只在 state.utterance 出现一次；冻结 `decideCandidate` 一次 → `transitionCandidate` → `buildT3Batch`，无旧 context/fallback/自动重试/多 NPC 判定。模型只看到六键 state 与 A/B/X/support 四题。
 - 仅一次 `Arbiter.apply(expectedSeq)`：partial 写点+末条 v2 回执；unchanged/clarify/conflict 只写回执保留点；complete 写 step t4、证据/证词、本人与陈默各一条记忆、非空点清空、末条回执；不额外拼 v1 回执。cause 为 `story.verify`，id 与构造时一致。失败保持原错误码/HTTP 语义，不落成拒绝回执。
-- 响应 v2 增加可选 `result` 五枚举；partial/unchanged/clarify/conflict 的 facts 只由固定安全映射生成，不显示点编号/分数/谜底并明确未承认；complete 首次保留 gateReply 与正式证词，重放只给已提交提示。`CONTRACT_VERSION` 保持 4.0.0（无新 op/Envelope/错误码，旧客户端可忽略可选字段；v2 回执与桥接是内部行为）。
+- 响应 v2 增加可选 `result` 五枚举；partial/unchanged/clarify/conflict 的 facts 只由固定安全映射生成，不显示点编号/分数/谜底并明确“该次没有产生正式证词”；complete 首次保留 gateReply 与正式证词，重放只给已提交提示；非 complete 的 v2 重放用原 result/feedback 返回历史方向。`CONTRACT_VERSION` 保持 4.0.0（无新 op/Envelope/错误码，旧客户端可忽略可选字段；v2 回执与桥接是内部行为）。
 - 验证：真实 `createApp`/`registerRoutes`/`FileStore`/`Arbiter` 的 t3 HTTP 测试覆盖 partial/complete、A→B、A/B 上下文、unchanged/clarify/conflict、v2 同 ID typed 重放、重启重放、改原文/目标/步骤、v1 旧 t3 回放、坏 points、无 judge/错误目标/房间锁/并发、timeout/unavailable/invalid、apply 失败重试、出站脱敏；另用真实 `OpenRouterDecisionsClient`+虚拟 key/fetch 拦截核对 wire 六键四题、单次调用与落库。受影响旧测试的 t3 替身按真实四题分派。定向、全量单 worker、typecheck、contract、G0 strict、diff --check。
 - 尚未覆盖：T20/T24 之外 41 样本与 T28 不适用，整表与真实 Jev 留待后续分段；C4/C5/C6/G4 未进入。
 

@@ -55,6 +55,7 @@ import { buildT3Batch } from "./story-t3-batch.ts";
 import { readT3Points, T3_POINTS_ATTR } from "./story-t3-points.ts";
 import { readT3BridgeSourceFrom } from "./story-t3-bridge-source.ts";
 import { readT3BridgeHistoryForC3 } from "./story-t3-bridge-c2b.ts";
+import { T3_BRIDGE_SPEAKER_LABEL, T3_BRIDGE_TARGET_LABEL } from "./story-t3-bridge.ts";
 import { T3_REPLAY_FACT, t3ResultFacts } from "./story-t3-feedback.ts";
 import { closedEndings, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import type { RoomCapabilities } from "./room-capabilities.ts";
@@ -1180,7 +1181,9 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             result: replay.result,
             replay: true,
             investigation: closedInvestigation(player, state),
-            facts: [T3_REPLAY_FACT],
+            facts: replay.result === "complete"
+              ? [T3_REPLAY_FACT]
+              : t3ResultFacts(replay.result, replay.feedback),
           }, unknownPlaceholders(state, deps.appearance));
         }
         const pre = verifyClosedStacksPreflight(state, player, parsed.data);
@@ -1213,8 +1216,8 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
           }
           const bridge = readT3BridgeHistoryForC3({ ...source.input, utterance: parsed.data.text });
           const decided = await decideCandidate(deps.storyJudge, {
-            speakerLabel: "林晓",
-            targetLabel: "陈默",
+            speakerLabel: T3_BRIDGE_SPEAKER_LABEL,
+            targetLabel: T3_BRIDGE_TARGET_LABEL,
             utterance: parsed.data.text,
             targetId: T3_TARGET_ID,
             locationId: task.doneAtLoc,

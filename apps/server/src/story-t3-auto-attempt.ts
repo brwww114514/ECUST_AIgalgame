@@ -82,12 +82,20 @@ function admissionError(
   if (admission.directTargetId !== request.target) return "单一直问目标与请求不一致";
   const delivery = admission.delivery;
   if (delivery.speaker !== expectation.actorId) return "投递发起者不是当前玩家";
-  if (delivery.to !== expectation.playerId) return "目标回复没有投递给玩家本人";
-  if (delivery.mode !== undefined && delivery.mode !== "addressed") return "目标回复不是 addressed";
+  if (delivery.to !== request.target) return "投递没有发给直问目标";
+  if (delivery.mode !== "addressed") return "玩家投递不是 addressed";
   if (delivery.target !== request.target) return "投递目标与请求不一致";
+  if (!delivery.channels || !delivery.channels.includes("content")) return "投递缺少正文通道";
+  if (delivery.channels.includes("notice")) return "投递包含 notice";
+  if (delivery.notice !== undefined) return "投递携带 notice 文本";
   if ((delivery.content ?? "").trim() !== request.content) return "投递正文与请求不一致";
-  if (request.action !== undefined && (delivery.action ?? "").trim() !== request.action) {
-    return "投递动作与请求不一致";
+  const action = (delivery.action ?? "").trim();
+  if (request.action !== undefined) {
+    if (!delivery.channels.includes("action") || action !== request.action) {
+      return "投递动作与请求不一致";
+    }
+  } else {
+    if (action !== "" || delivery.channels.includes("action")) return "投递夹带了未请求的动作";
   }
   return undefined;
 }
@@ -164,13 +172,20 @@ export class AutoAttemptRecorder {
         message: result.error?.message ?? "占位提交失败",
       };
     }
-    const event = result.events.find((entry) =>
-      entry.type === "attr.changed" &&
-      entry.causedBy === cause.id &&
-      asRecord(entry.payload)?.key === AUTO_ATTEMPT_ATTR &&
-      asRecord(entry.payload)?.entityId === expectation.playerId);
-    if (!event || !Number.isSafeInteger(event.seq) || event.seq !== input.expectedSeq + 1) {
-      return { kind: "failed", code: "E_STORE_FAULT", message: "占位事件缺失或序号不可信" };
+    if (result.events.length !== 1) {
+      return { kind: "failed", code: "E_STORE_FAULT", message: "占位批次必须恰好一条私有事件" };
+    }
+    const event = result.events[0]!;
+    const payload = asRecord(event.payload);
+    if (event.type !== "attr.changed" ||
+        event.roomId !== expectation.roomId ||
+        event.actorId !== expectation.playerId ||
+        event.causedBy !== cause.id ||
+        event.seq !== input.expectedSeq + 1 ||
+        payload?.entityId !== expectation.playerId ||
+        payload.key !== AUTO_ATTEMPT_ATTR ||
+        payload.to !== built.value) {
+      return { kind: "failed", code: "E_STORE_FAULT", message: "占位事件身份/前序/内容与预期不一致" };
     }
     return {
       kind: "permit",

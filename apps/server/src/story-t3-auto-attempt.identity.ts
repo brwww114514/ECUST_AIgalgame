@@ -27,11 +27,8 @@ const RequestSchema = z.object({
 
 const UtteranceShape = z.object({
   mode: z.string().trim().min(1).max(40),
-  target: z.union([
-    z.string().trim().min(1).max(120),
-    z.array(z.string().trim().min(1).max(120)).length(1),
-    z.literal("all"),
-  ]).optional(),
+  // 与 A-R1 的单一 string target 一致：数组（即使只有一项）不能被归一误绕。
+  target: z.union([z.string().trim().min(1).max(120), z.literal("all")]).optional(),
   content: z.string().trim().min(1).max(2000).optional(),
   action: z.string().trim().min(1).max(2000).optional(),
 }).passthrough();
@@ -75,14 +72,16 @@ export interface AutoAttemptAdmission {
   hardPreconditionPassed: boolean;
   /** 引擎/路由在真实投递后核对的单一目标；必须等于 request.target。 */
   directTargetId: string;
-  /** 真实 addressed 副本的结构证明；不是玩家原始输入。 */
+  /** 玩家本人真实投递给目标 NPC 的 addressed 输入副本；不是目标回复。 */
   delivery: {
     speaker: string;
     to: string;
     mode?: string;
     target?: string;
+    channels?: readonly string[];
     content?: string;
     action?: string;
+    notice?: string;
   };
 }
 
@@ -124,7 +123,7 @@ export function normalizeCanonicalAutoAttempt(
   if (!parsed.success) return { ok: false, message: "utterance 形状无效" };
   const value = parsed.data;
   if (value.target === "all") return { ok: false, message: "自动判定只接受单一目标" };
-  const target = Array.isArray(value.target) ? value.target[0] : value.target;
+  const target = value.target;
   const request = RequestSchema.safeParse({
     mode: value.mode,
     ...(target ? { target } : {}),

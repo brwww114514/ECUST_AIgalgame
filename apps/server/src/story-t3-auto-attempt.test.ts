@@ -46,6 +46,7 @@ describe("自动判定请求归一", () => {
 
   it("拒绝 @all、多目标和空输入", () => {
     expect(normalizeCanonicalAutoAttempt({ mode: "addressed", target: "all", content }).ok).toBe(false);
+    expect(normalizeCanonicalAutoAttempt({ mode: "addressed", target: [TARGET], content }).ok).toBe(false);
     expect(normalizeCanonicalAutoAttempt({ mode: "addressed", target: [TARGET, "npc_b"], content }).ok).toBe(false);
     expect(normalizeAliasAutoAttempt({ input: "" }).ok).toBe(false);
   });

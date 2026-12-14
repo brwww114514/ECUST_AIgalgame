@@ -41,8 +41,8 @@ function admission(req = request(), delivery: Partial<AutoAttemptAdmission["deli
     hardPreconditionPassed: true,
     directTargetId: req.target!,
     delivery: {
-      speaker: f.actorId, to: f.actorId, mode: "addressed",
-      target: req.target, content: req.content, ...delivery,
+      speaker: f.actorId, to: req.target!, mode: "addressed",
+      target: req.target, channels: ["content"], content: req.content, ...delivery,
     },
   };
 }
@@ -83,10 +83,14 @@ describe("G4-B1 自动判定尝试记录（真实 FileStore/Arbiter）", () => {
       { ...admission(req), audited: false },
       { ...admission(req), hardPreconditionPassed: false },
       { ...admission(req), directTargetId: "npc_other" },
+      admission(req, { to: f.actorId }),
       admission(req, { to: "npc_other" }),
       admission(req, { target: "npc_other" }),
       admission(req, { content: "不同的正文" }),
       admission(req, { mode: "broadcast" }),
+      admission(req, { channels: ["content", "notice"], notice: "旁白" }),
+      admission(req, { channels: ["action"], action: "夹带动作" }),
+      admission(req, { action: "未请求的动作" }),
     ];
     for (const value of cases) {
       expect(await prepare("ineligible", req, { admission: value }))
@@ -136,18 +140,17 @@ describe("G4-B1 自动判定尝试记录（真实 FileStore/Arbiter）", () => {
   it("最终回执与对话同批落库；只证明消费、可跨重启识别且不重建结果", async () => {
     await bootRoom();
     const permit = await prepare("turn-final");
-    expect(permit).toMatchObject({ kind: "permit" });
-    if (permit.kind !== "permit") return;
+    if (permit.kind !== "permit") throw new Error("expected permit");
     const e = permit.expectation;
     const memory: Proposal = {
       op: "memory.write",
-      args: { ownerId: f.actorId, content: "我记得他问过还书。", tags: ["dialogue"], visibility: "private", salience: 3 },
+      args: { ownerId: f.actorId, content: CONTENT, tags: ["dialogue"], visibility: "private", salience: 3 },
       by: "dialogue.speak",
       reason: "test",
     };
     const final = committedAutoAttemptProposal(e).proposal;
     const result = await f.deps.arbiter.apply(
-      f.roomId, [final, memory], autoAttemptFinalCause(e, permit.seq),
+      f.roomId, [memory, final], autoAttemptFinalCause(e, permit.seq),
       { expectedSeq: permit.seq },
     );
     expect(result.ok).toBe(true);
@@ -159,21 +162,20 @@ describe("G4-B1 自动判定尝试记录（真实 FileStore/Arbiter）", () => {
       ok: true, record: { st: "c" },
     });
     expect(result.events.some((entry) => entry.type === "memory.written")).toBe(true);
-    expect(await recorder().inspect(e)).toEqual({ kind: "committed", seq: permit.seq + 1 });
+    expect(await recorder().inspect(e)).toEqual({ kind: "committed", seq: permit.seq + 2 });
 
     const count = (await events(f)).length;
-    expect(await prepare("turn-final", request(), { expectedSeq: permit.seq + 1 }))
+    expect(await prepare("turn-final", request(), { expectedSeq: permit.seq + 2 }))
       .toMatchObject({ kind: "committed" });
     expect((await events(f)).length).toBe(count);
     const committed = await recorder().inspect(e);
     expect(JSON.stringify(committed)).not.toContain(CONTENT);
-    expect(JSON.stringify(committed)).not.toContain("我记得");
     expect(await prepare("turn-final", request({ content: "改文" }))).toMatchObject({ kind: "conflict" });
 
     // 另一个请求覆盖本人最后一条记录后，原 committed 仍从历史识别。
     const other = await prepare("turn-after", request({ content: "覆盖原键" }));
     expect(other).toMatchObject({ kind: "permit" });
-    expect(await recorder().inspect(e)).toEqual({ kind: "committed", seq: permit.seq + 1 });
+    expect(await recorder().inspect(e)).toEqual({ kind: "committed", seq: permit.seq + 2 });
   });
 
   it("同 seq 并发最多一次许可，另一个失败不写第二条占位", async () => {
@@ -219,6 +221,25 @@ describe("G4-B1 自动判定尝试记录（真实 FileStore/Arbiter）", () => {
     expect(portCalls).toBe(0);
     expect((await events(f)).length).toBe(before + 1);
     expect(await recorder().inspect(expectation("fail-unknown"))).toMatchObject({ kind: "pending" });
+
+    const exactExpectation = expectation("wrong-placeholder");
+    const exactCause = autoAttemptPlaceholderCause(exactExpectation, before + 1);
+    const exactValue = pendingAutoAttemptProposal(exactExpectation).value;
+    const wrongEvents = [
+      [{ type: "attr.changed", roomId: f.roomId, actorId: f.actorId, seq: before + 2, causedBy: exactCause.id, payload: { entityId: TARGET, key: AUTO_ATTEMPT_ATTR, to: exactValue } }],
+      [{ type: "attr.changed", roomId: f.roomId, actorId: f.actorId, seq: before + 2, causedBy: "evt_auto_attempt_wrong", payload: { entityId: f.actorId, key: AUTO_ATTEMPT_ATTR, to: exactValue } }],
+      [{ type: "attr.changed", roomId: f.roomId, actorId: f.actorId, seq: before + 2, causedBy: exactCause.id, payload: { entityId: f.actorId, key: AUTO_ATTEMPT_ATTR, to: "{}" } }],
+      [
+        { type: "attr.changed", roomId: f.roomId, actorId: f.actorId, seq: before + 2, causedBy: exactCause.id, payload: { entityId: f.actorId, key: AUTO_ATTEMPT_ATTR, to: exactValue } },
+        { type: "attr.changed", roomId: f.roomId, actorId: f.actorId, seq: before + 3, causedBy: exactCause.id, payload: { entityId: f.actorId, key: AUTO_ATTEMPT_ATTR, to: exactValue } },
+      ],
+    ];
+    for (const events of wrongEvents) {
+      const fake = { apply: async () => ({ ok: true, seq: before + 1, events }) };
+      expect(await recorder(fake as never).prepare(input("wrong-placeholder", request(), { expectedSeq: before + 1 })))
+        .toMatchObject({ kind: "failed" });
+    }
+    expect((await events(f)).length).toBe(before + 1);
   });
 
   it("旧键被新键覆盖后仍按历史识别原请求", async () => {

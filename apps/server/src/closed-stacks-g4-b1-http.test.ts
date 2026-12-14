@@ -6,6 +6,7 @@ import {
   boot, closeAndRemove, get, post, setupT3, verify, type Fx,
 } from "./closed-stacks-g3.2b-c1-fixture.ts";
 import { T3_TARGET_ID } from "./story-verify-receipt-v2.ts";
+import type { AutoStoryPort, AutoStoryPrepareInput } from "../../../packages/engine/src/v2/auto-story.ts";
 import {
   AUTO_ATTEMPT_ATTR, AutoAttemptRecorder, autoAttemptKeyOf, autoAttemptPlaceholderCause,
   pendingAutoAttemptProposal, type AutoAttemptAdmission, type AutoAttemptExpectation,
@@ -37,7 +38,10 @@ function expectation(id: string): AutoAttemptExpectation {
 function admission(req = request()): AutoAttemptAdmission {
   return {
     audited: true, hardPreconditionPassed: true, directTargetId: req.target,
-    delivery: { speaker: f.actorId, to: f.actorId, mode: "addressed", target: req.target, content: req.content },
+    delivery: {
+      speaker: f.actorId, to: req.target, mode: "addressed", target: req.target,
+      channels: ["content"], content: req.content,
+    },
   };
 }
 
@@ -51,6 +55,44 @@ async function prepare(id: string) {
 }
 
 describe("G4-B1 自动判定私有出口隔离（真实 createApp/FileStore）", () => {
+  it("真实 app 两种 HTTP 入口捕获玩家→陈默的 A-R1 投递，不提前写占位", async () => {
+    dataDir = await mkdtemp(join(tmpdir(), "g4-b1-capture-"));
+    f = await boot(dataDir);
+    await setupT3(f);
+    const host = f.deps.conversation!.host as unknown as {
+      deps: { autoStory?: AutoStoryPort };
+    };
+    const captured: AutoStoryPrepareInput[] = [];
+    host.deps.autoStory = {
+      prepare: async (input) => { captured.push(input); return { kind: "skip" }; },
+      finalize: async () => ({ kind: "none" }),
+    };
+    const canonical = await post(f, `${f.path}/conversation`, {
+      actorId: f.actorId, clientTurnId: "capture-canonical",
+      utterance: { id: "utt_capture", mode: "addressed", target: TARGET, content: CONTENT },
+    });
+    expect(canonical.statusCode, canonical.body).toBe(200);
+    const alias = await post(f, `${f.path}/conversation/turns`, {
+      actorId: f.actorId, clientTurnId: "capture-alias", targetNpcId: TARGET, input: CONTENT,
+    });
+    expect(alias.statusCode, alias.body).toBe(200);
+    expect(captured).toHaveLength(2);
+    for (const input of captured) {
+      expect(input.utterance).toMatchObject({
+        speaker: f.actorId, mode: "addressed", target: TARGET, content: CONTENT,
+      });
+      const direct = input.deliveries.find((delivery) =>
+        delivery.speaker === f.actorId
+        && delivery.to === TARGET
+        && delivery.target === TARGET
+        && delivery.channels.includes("content"));
+      expect(direct).toBeTruthy();
+      expect(direct!.content).toBe(CONTENT);
+      expect(direct!.channels.includes("notice")).toBe(false);
+      expect(direct!.action).toBeUndefined();
+    }
+  });
+
   it("公共出口/模型输入不泄漏私有键值，显式 verify 与聊天仍正常", async () => {
     dataDir = await mkdtemp(join(tmpdir(), "g4-b1-http-"));
     f = await boot(dataDir);

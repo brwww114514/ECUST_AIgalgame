@@ -11,6 +11,7 @@ import { FileStore } from "@galgame/engine";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { SaveIndex } from "../apps/server/src/saves.ts";
 import { importArchive, inspectArchive, planImport } from "../apps/server/src/save-archive.ts";
+import { DeductionStateStore } from "../apps/server/src/deduction.state.ts";
 import { boolFlag, parseCliArgs, requireArg } from "./cli-args.ts";
 
 const USAGE = "用法: npx tsx scripts/import-save.ts --file <archive.json> [--data-dir data] [--dry-run[=true|false]] [--json]";
@@ -80,6 +81,13 @@ try {
   if (!result.ok) {
     console.error(`[import-save] 导入失败（${result.code}）：${result.message}`);
     process.exit(2);
+  }
+  // 推理投影随归档恢复（#164 B3）：不在 EventLog 里，只能靠归档字段
+  if (checked.archive.deduction) {
+    const stateStore = new DeductionStateStore(dataDir);
+    for (const [actorId, projection] of Object.entries(checked.archive.deduction)) {
+      await stateStore.save(checked.archive.roomId, actorId, projection);
+    }
   }
   if (jsonOut) console.log(JSON.stringify(result, null, 2));
   else {

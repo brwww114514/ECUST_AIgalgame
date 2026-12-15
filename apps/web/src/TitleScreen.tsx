@@ -116,7 +116,7 @@ export default function TitleScreen({
     {
       id: "choose",
       label: "进入游戏",
-      hint: "新的学期 · 新房间",
+      hint: "新调查 · 新房间",
       primary: true,
       onClick: () => setPanel("choose"),
     },
@@ -149,7 +149,7 @@ export default function TitleScreen({
       </div>
 
       <div className="title-card">
-        <p className="title-mark">ECUST · 奉贤校区 · 九月</p>
+        <p className="title-mark">ECUST · 奉贤校区 · 十月</p>
         <h1 className="title-name">
           AI <span>校园</span>
         </h1>
@@ -177,7 +177,7 @@ export default function TitleScreen({
             {panel === "choose" && (
               <>
                 <p className="title-mark">选择你的身份</p>
-                <p className="muted scenario-note">世界是同一所学校；不同的是你站在哪一边。</p>
+                <p className="muted scenario-note">选择开局，开始调查。</p>
                 {scenarios.length === 0 ? (
                   // 内容数据缺失/服务不可用时也允许开局：不编造文案，只提示并直接进
                   <div className="panel-note">

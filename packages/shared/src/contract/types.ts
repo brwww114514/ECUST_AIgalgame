@@ -4,6 +4,8 @@
  * 规则：只增不改；改已有字段语义 = bump CONTRACT_VERSION major。
  */
 
+import type { ErrorCode } from "./errors.ts";
+
 // ---------------------------------------------------------------- 基础
 export type Id = string;
 export type EntityKind = "plr" | "npc" | "loc" | "item" | "fact" | "lore" | "plot";
@@ -145,6 +147,8 @@ export interface AttrDef {
   /** public 进 prompt 与 UI；self 只进被问者；secret 可写但不进 prompt */
   visibility: "public" | "self" | "secret";
   display: { label: string; unit?: string; hidden?: boolean };
+  /** 可选写入来源白名单：有值时只有该 cause.type 能通过 attr.set / attr.delta / entity.create 写入。 */
+  writableBy?: string;
 }
 
 export interface EventDef {
@@ -385,7 +389,8 @@ export interface ApplyResult {
    *  `E_STORE_FAULT` —— 落盘失败；**状态未变更**，可直接重试
    * 此时 `rejected` 为空、`events` 为空（不要用占位 proposal 冒充被拒条目）。
    */
-  error?: { code: string; message: string };
+  /** 模块自造的错误码也必须是契约登记的（防止再次出现"引擎抛了未登记码"的漂移） */
+  error?: { code: ErrorCode; message: string };
 }
 
 export interface ValidationResult {
@@ -501,7 +506,14 @@ export interface ModuleOutcome {
   facts?: string[];
   /** 给前端的结构化提示（如商店列表） */
   ui?: ViewPatch;
-  error?: { code: string; message: string };
+  /**
+   * 模块私有结构化回传（引擎不解释，原样透传）。
+   * 用于把「不该进 WorldState.attrs 的运行时状态」交给调用方持久化，
+   * 例：推理引擎的已结案/已推出结论放到 <dataDir>/deduction/<roomId>/<actorId>.json。
+   */
+  data?: unknown;
+  /** 模块自造的错误码也必须是契约登记的（防止再次出现"引擎抛了未登记码"的漂移） */
+  error?: { code: ErrorCode; message: string };
 }
 
 export interface Module {
@@ -529,6 +541,9 @@ export interface LlmMessage {
   content: string;
 }
 
+/** LLM 调用用途：网关按用途套用 `content/llm/routes.json` 的模型/预算（部署细节，引擎只声明"这是什么调用"） */
+export type LlmPurpose = "turn" | "conversation" | "decision" | "canonize" | "ambient";
+
 export interface LlmRequest {
   messages: LlmMessage[];
   /** 强 JSON 输出（DeepSeek 要求 prompt 含 "json" 且给样例） */
@@ -538,6 +553,8 @@ export interface LlmRequest {
   /** 用于成本归因与限流 */
   roomId?: RoomId;
   actorId?: ActorId;
+  /** 调用用途；缺省 = 客户端默认模型/预算 */
+  purpose?: LlmPurpose;
 }
 
 export interface LlmResult {
@@ -733,7 +750,7 @@ export interface ViewPosition {
 
 export interface ViewPatch {
   /** 面板数据：读 registry 渲染，不是硬编码字段 */
-  panels?: Record<string, { label: string; value: AttrValue; unit?: string }[]>;
+  panels?: Record<string, { key?: string; label: string; value: AttrValue; unit?: string }[]>;
   position?: ViewPosition;
   /** 结构化列表（商店、任务、对话记录…） */
   lists?: { id: string; title: string; items: { key: string; text: string; meta?: unknown }[] }[];

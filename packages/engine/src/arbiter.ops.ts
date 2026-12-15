@@ -30,6 +30,8 @@ export interface OpCtx {
   nextMemorySeq?: () => number;
   /** dev/v2：本批消息序号，用于生成可回放的 msg id */
   nextMessageSeq?: () => number;
+  /** 本次 apply 的精确受限写授权；只允许 attr.set 的 writableBy 检查使用。 */
+  restrictedWrite?: boolean;
 }
 
 /** 记忆的最小只读视图（避免 engine 的 ops 层依赖整个 Memory 服务） */
@@ -117,6 +119,9 @@ export function validateOp(
       const def = reg.attr(a.key);
       if (!def && !isXKey(a.key)) return { fail: fail("E_ATTR_UNKNOWN", `属性 ${a.key} 未在 attrs.json 声明`) };
       if (def && def.type !== "number") return { fail: fail("E_ATTR_UNKNOWN", `${a.key} 不是 number，不能用 delta`) };
+      if (def?.writableBy && ctx.cause.type !== def.writableBy) {
+        return { fail: fail("E_FORBIDDEN", `${a.key} 只允许 ${def.writableBy} 写入`) };
+      }
       const budget = keyBudget(e, a.key, limits);
       if (budget) return { fail: budget };
       const from = isNum(e.attrs[a.key]) ? (e.attrs[a.key] as number) : isNum(def?.default) ? (def?.default as number) : 0;
@@ -142,6 +147,9 @@ export function validateOp(
       if (!e) return { fail: fail("E_ENTITY_MISSING", `实体 ${a.entityId} 不存在或已删除`) };
       const def = reg.attr(a.key);
       if (!def && !isXKey(a.key)) return { fail: fail("E_ATTR_UNKNOWN", `属性 ${a.key} 未在 attrs.json 声明`) };
+      if (def?.writableBy && ctx.cause.type !== def.writableBy && ctx.restrictedWrite !== true) {
+        return { fail: fail("E_FORBIDDEN", `${a.key} 只允许 ${def.writableBy} 写入`) };
+      }
       const budget = keyBudget(e, a.key, limits);
       if (budget) return { fail: budget };
       const v = asValue(def, a.value);
@@ -169,6 +177,9 @@ export function validateOp(
         for (const [k, v] of Object.entries(a.attrs)) {
           const def = reg.attr(k);
           if (!def && !isXKey(k)) return { fail: fail("E_ATTR_UNKNOWN", `属性 ${k} 未声明（必须走 registry）`) };
+          if (def?.writableBy && ctx.cause.type !== def.writableBy) {
+            return { fail: fail("E_FORBIDDEN", `${k} 只允许 ${def.writableBy} 写入`) };
+          }
           const parsed = asValue(def, v);
           if ("code" in parsed) return { fail: parsed };
           attrs[k] = parsed.value;
@@ -259,8 +270,11 @@ export function validateOp(
         clock.phase = a.phase as Phase;
         clock.tick = 0;
       }
+      // 显式 ticks 与 zod（1..8）一致；只有「跳到指定 phase」这条路径内部会用 0
+      if (a.ticks !== undefined && (!isNum(a.ticks) || !Number.isInteger(a.ticks) || a.ticks < 1 || a.ticks > 8)) {
+        return { fail: fail("E_SCHEMA_INVALID", "ticks 必须是 1~8 的整数") };
+      }
       const ticks = a.ticks === undefined ? (a.phase === undefined ? 1 : 0) : a.ticks;
-      if (!isNum(ticks) || !Number.isInteger(ticks) || ticks < 0 || ticks > 24) return { fail: fail("E_SCHEMA_INVALID", "ticks 必须是 0~24 的整数") };
       clock.tick += ticks;
       return { event: { type: "clock.advanced", payload: { clock } } };
     }
@@ -324,6 +338,8 @@ export function validateOp(
         }
         if (!contentHash) return { fail: fail("E_SCHEMA_INVALID", "permanent 必须带 contentHash（幂等键）") };
         if (sourceRefs.length === 0) return { fail: fail("E_MEMORY_TAINT", "世界记忆必须带 sourceRefs（来源可追溯）") };
+        // permanent 只认已提交事件/内容 id；私忆还允许 msg_（gossip 的 source.id 是消息 id），
+        // 两条通道的来源集合不同，不能共用一个白名单。
         const badRef = sourceRefs.find((r) => !/^(evt_|canon_|fact_|lore_|mem_)/.test(r));
         if (badRef) return { fail: fail("E_MEMORY_TAINT", `来源 ${badRef} 不是已提交的事件/内容 id`) };
         const memoryId = `mem_${contentHash.slice(0, 12)}`;
@@ -352,7 +368,14 @@ export function validateOp(
       // （"谁记得这一刻"由引擎按场景决定，但引擎之外的东西不能借回合格子给任意实体写记忆）
       const proxy = trustedOrigin(ctx, ["engine", "tick", "dialogue", "plot", "gossip"]);
       const turnProxy = trustedOrigin(ctx, ["turn"]) && ctx.state.room.scene.presentIds.includes(owner.id);
-      if (!proxy && !turnProxy && owner.id !== ctx.cause.actorId) {
+      const causePayload = isObj(ctx.cause.payload) ? ctx.cause.payload : {};
+      const storyTarget = ctx.cause.type === "story.verify" &&
+        owner.kind === "npc" &&
+        owner.status === "active" &&
+        causePayload.target === owner.id &&
+        visibility === "private" &&
+        ctx.state.room.scene.presentIds.includes(owner.id);
+      if (!proxy && !turnProxy && owner.id !== ctx.cause.actorId && !storyTarget) {
         return { fail: fail("E_FORBIDDEN", "只能写自己的记忆（视角化写入由引擎/导演骨架代写）") };
       }
       // secret 走强制注入通道，只能是引擎/导演产出（叙事层写的 secret 等于把秘密交给会被诱导的模型）
@@ -372,6 +395,10 @@ export function validateOp(
         if (old.status === "tombstoned") return { fail: fail("E_MEMORY_IMMUTABLE", `记忆 ${target} 已撤回`) };
         return { event: { type: "memory.tombstoned", payload: { memoryId: target, supersedes: target, userId, reason: content, at } } };
       }
+      // 私忆可带来源引用（gossip 的 msg_*、事件/内容 id），但同样必须可追溯：
+      // 不合法就整批拒绝，不能把一条"看起来有来源"的记忆静默落库。
+      const badPrivateRef = sourceRefs.find((r) => !/^(evt_|canon_|fact_|lore_|mem_|msg_)/.test(r));
+      if (badPrivateRef) return { fail: fail("E_MEMORY_TAINT", `来源 ${badPrivateRef} 不是已提交的事件/内容/消息 id`) };
       return {
         event: {
           type: "memory.written",
@@ -381,6 +408,7 @@ export function validateOp(
             ...(userId ? { userId } : {}),
             ...(isStr(a.worldId) ? { worldId: a.worldId } : {}),
             ...(aboutUserIds.length > 0 ? { aboutUserIds } : {}),
+            ...(sourceRefs.length > 0 ? { sourceRefs } : {}),
           },
         },
       };

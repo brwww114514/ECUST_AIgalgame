@@ -15,6 +15,7 @@ import { SceneManager, type SceneAgentPort } from "./scene.ts";
 import { NpcAgent, parseDecision } from "./npc-agent.ts";
 import { ConversationAudit } from "./audit.ts";
 import { ConversationHostV2 } from "./conversation.ts";
+import { recentOf } from "./conversation.step.ts";
 
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const MODES = `${ROOT}content/v2/utterance-modes.json`;
@@ -116,12 +117,13 @@ async function collect(it: AsyncIterable<ConversationEvent>): Promise<Conversati
 }
 
 describe("PR#51 P1 回归", () => {
-  it("①审核扩面：玩家发言与 NPC 的 content/action/coverAction/notice/thought/plan 都进审核文本", async () => {
+  it("①审核扩面：content/action/掩护动作/thought/plan 都进审核文本；模型写的掩护动作与 notice 不再进入发言", async () => {
     const audit = new FakeAudit();
     const { host, session, llm } = await setup({
       audit,
       responses: [
-        speak("utt_l", "broadcast", { content: "我看见了", action: "皱眉", coverAction: "摊手", notice: "注意听" }),
+        // G2：coverAction/notice/id 由程序生成，模型写了也会被剥掉；悄悄话的掩护动作来自模式词表
+        speak("utt_l", "whisper", { target: MA, content: "我看见了", action: "凑近压低声音", coverAction: "摊手", notice: "注意听" }),
         think("马骁沉默太久", "下回合试探他"),
       ],
     });
@@ -133,9 +135,12 @@ describe("PR#51 P1 回归", () => {
     );
     expect(audit.inputs).toHaveLength(3); // 玩家 + 2 个 NPC
     const all = audit.inputs.map((i) => i.text).join("\n");
-    for (const label of ["content", "action", "coverAction", "notice", "thought", "plan"]) {
+    for (const label of ["target", "mode", "content", "action", "coverAction", "thought", "plan"]) {
       expect(all).toContain(`[${label}]`);
     }
+    expect(all).not.toContain("摊手");
+    expect(all).not.toContain("注意听");
+    expect(all).not.toContain("[notice]"); // NPC 发言不再带模型写的系统提示
     expect((llm as MockLlm).calls).toBe(2);
   });
 
@@ -152,6 +157,7 @@ describe("PR#51 P1 回归", () => {
     expect(events.some((e) => e.type === "conversation.utterance")).toBe(false);
     expect(events.some((e) => e.type === "conversation.committed")).toBe(false);
     expect((llm as MockLlm).calls).toBe(0);
+    expect(recentOf(session)).toHaveLength(0);
   });
 
   it("①审核器故障 → fail-closed 且不惩罚玩家", async () => {
@@ -162,6 +168,7 @@ describe("PR#51 P1 回归", () => {
     );
     expect(events.some((e) => e.type === "conversation.error" && e.code === "E_CONTENT_BLOCKED")).toBe(true);
     expect(events.some((e) => e.type === "conversation.notice")).toBe(false);
+    expect(recentOf(session)).toHaveLength(0);
   });
 
   it("③flush 失败 → retryable 且不写幂等；重试不重复调用 LLM / 不发重复提案", async () => {
@@ -179,6 +186,7 @@ describe("PR#51 P1 回归", () => {
     const first = await collect(host.run(session.id, input));
     expect(first.some((e) => e.type === "conversation.error" && e.code === "E_STORE_FAULT" && e.retryable)).toBe(true);
     expect((llm as MockLlm).calls).toBe(2);
+    expect(recentOf(session)).toHaveLength(0); // 未提交回合不得进入近期历史
     const second = await collect(host.run(session.id, input));
     const committed = second.find((e) => e.type === "conversation.committed");
     expect(committed).toBeDefined();
@@ -186,10 +194,12 @@ describe("PR#51 P1 回归", () => {
     if (committed?.type === "conversation.committed") expect((committed.outcomes ?? []).length).toBeGreaterThan(0);
     expect((llm as MockLlm).calls).toBe(2); // 重试没有再问模型
     expect((await store.events(ROOM, 0)).filter((e) => e.type === "memory.written")).toHaveLength(3); // 玩家 + NPC 发言 + 心理活动，没有重复落库
+    expect(recentOf(session)).toHaveLength(1); // 只有重试成功的那一轮进入历史
   });
 
-  it("④parseDecision 用 zod 拒绝非法字段（coverAction 数字 / target 数组含空串）", () => {
-    expect(parseDecision('{"kind":"speak","utterance":{"id":"x","mode":"broadcast","content":"hi","coverAction":123}}')).toBeNull();
+  it("④parseDecision：程序拥有的字段被剥掉；target 数组含空串仍被 zod 拒绝", () => {
+    const owned = parseDecision('{"kind":"speak","utterance":{"id":"x","mode":"broadcast","content":"hi","coverAction":123,"notice":"注意"}}');
+    expect(owned?.utterance).toEqual({ mode: "broadcast", content: "hi" });
     expect(parseDecision('{"kind":"speak","utterance":{"id":"x","mode":"whisper","target":["npc_lin",""],"content":"hi","action":"凑耳"}}')).toBeNull();
     expect(parseDecision('{"kind":"speak","utterance":{"id":"x","mode":"broadcast","content":"hi"}}')).not.toBeNull();
   });

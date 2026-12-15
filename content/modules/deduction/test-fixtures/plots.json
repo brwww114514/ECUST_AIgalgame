@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "caseId": "fixture_equipment",
+  "plots": [
+    {
+      "id": "case_handover",
+      "goal": "核对第 1 份设备交接",
+      "actors": [
+        "npc_lin",
+        "npc_bai"
+      ],
+      "leakPoints": [
+        "交接记录 1.0",
+        "交接记录 1.1"
+      ],
+      "forbidReveal": "签收单未核验"
+    },
+    {
+      "id": "case_signature",
+      "goal": "核对第 2 份设备交接",
+      "actors": [
+        "npc_yan",
+        "npc_zhou"
+      ],
+      "leakPoints": [
+        "交接记录 2.0"
+      ],
+      "forbidReveal": "签收单未核验"
+    },
+    {
+      "id": "case_review",
+      "goal": "核对第 3 份设备交接",
+      "actors": [
+        "npc_zhou",
+        "npc_bai"
+      ],
+      "leakPoints": [
+        "交接记录 3.0"
+      ],
+      "forbidReveal": "签收单未核验"
+    },
+    {
+      "id": "case_register",
+      "goal": "核对第 4 份设备交接",
+      "actors": [
+        "npc_bai",
+        "npc_lin"
+      ],
+      "leakPoints": [
+        "交接记录 4.0"
+      ],
+      "forbidReveal": "签收单未核验"
+    }
+  ]
+}

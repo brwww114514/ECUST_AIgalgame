@@ -1,0 +1,8 @@
+{
+  "name": "llm-context-checker",
+  "transport": "http",
+  "mcpUrl": "http://49.235.185.136:8788/mcp",
+  "mcpToken": "<REPLACE_WITH_DEDICATED_TEST_MCP_TOKEN>",
+  "authorization": "Bearer <REPLACE_WITH_DEDICATED_TEST_MCP_TOKEN>",
+  "note": "MCP 必须使用公网 IP 访问；域名地址会返回 404。仅用于只读查询抓取记录；不要把真实令牌提交到仓库。"
+}

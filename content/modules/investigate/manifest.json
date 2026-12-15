@@ -16,6 +16,6 @@
   "priority": 35,
   "costWeight": 0,
   "budget": { "maxLlmCallsPerRoomHour": 0, "maxTokensPerTurn": 0 },
-  "limits": { "proposalsPerTurn": 16, "maxArrayItems": 24 },
+  "limits": { "proposalsPerTurn": 40, "maxArrayItems": 40 },
   "entryLocations": []
 }

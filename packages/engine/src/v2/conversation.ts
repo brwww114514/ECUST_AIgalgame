@@ -4,6 +4,7 @@
  * 世界状态的所有变更仍只有一条路（I1）；本文件不碰 store.append、不碰文件。
  */
 import type {
+  ActorId,
   ConversationEvent,
   ConversationSessionV2,
   ConversationSpecV2,
@@ -14,18 +15,20 @@ import type {
   UtteranceModeDef,
   ConversationPolicy,
   Registry,
-  Delivery,
   NpcOutcome,
+  WorldState,
 } from "../../../shared/src/index.ts";
 import type { EventLog } from "../store.ts";
 import { isRoomSyncFault } from "../store-write.ts";
 import type { ArbiterApplyResult, DefaultArbiter } from "../arbiter.ts";
 import type { EventSourcedMemory } from "../memory.ts";
-import { conversationSnapshotSchema, type ConversationSnapshot, type RestoreResult } from "./conversation-snapshot.ts";
+import { parseConversationSnapshot, type ConversationSnapshot, type RestoreResult } from "./conversation-snapshot.ts";
 import type { SceneManager } from "./scene.ts";
 import type { NpcAgent } from "./npc-agent.ts";
 import type { ConversationAudit } from "./audit.ts";
-import { StoreFlushError, rememberRecent, runStep, type StoreRetry } from "./conversation.step.ts";
+import type { InternalDelivery } from "./delivery.ts";
+import { StoreFlushError, linkMemoryIds, recentOf, rememberRecent, runStep, type StoreRetry } from "./conversation.step.ts";
+import type { AutoStoryPort } from "./auto-story.ts";
 
 export interface ConversationDeps {
   store: EventLog;
@@ -37,8 +40,15 @@ export interface ConversationDeps {
   scene: SceneManager;
   npc: NpcAgent;
   audit: ConversationAudit;
+  /**
+   * 可选：玩家每回合消耗的行动点（与 v1 `TurnActionPolicy` 同源；缺省不扣点）。
+   * 传函数时按当前房间状态解析，供剧本/房间能力关闭行动点。
+   */
+  actionPolicy?: { attrKey: string; costPerTurn: number } | ((state: WorldState) => { attrKey: string; costPerTurn: number } | undefined);
   /** dev/v2 可选：与 GossipHost 共用的发言/调用预算 */
   budget?: import("./talk-budget.ts").TalkBudget;
+  /** G4-A 可选：自动剧情两阶段钩子；未注入时旧行为不变。 */
+  autoStory?: AutoStoryPort;
   wakeOnMultiTarget?: boolean;
   wakeOnLocationChange?: boolean;
   now?: () => number;
@@ -50,7 +60,7 @@ interface PendingFlush {
   applied: ArbiterApplyResult;
   out: ConversationEvent[];
   /** 本轮已审核的投递；只有重放提交成功才进入下一轮上下文 */
-  fresh: Delivery[];
+  fresh: InternalDelivery[];
   /** 仅 arbiter 写盘失败时存在：提案从未落库，要用同一 cause/expectedSeq 重新裁决 */
   retry?: StoreRetry;
   /** flush 失败前的 lastLocId；仅当期间未被别的回合推进时才用当前快照前移 */
@@ -59,6 +69,8 @@ interface PendingFlush {
   outcomes: NpcOutcome[];
   /** 失败的是玩家沉默期的 auto 回合：重试成功后要补记 autoRounds */
   auto?: boolean;
+  /** 已获 finalize 批准的目标；pendingFlush 成功提交后补记一次冷却。 */
+  autoStoryTarget?: ActorId;
 }
 
 const MAX_SEEN = 256;
@@ -154,7 +166,11 @@ export class ConversationHostV2 implements ConversationTurnV2 {
   exportSessions(roomId?: RoomId): ConversationSnapshot {
     const sessions = [...this.sessions.values()]
       .filter((s) => !roomId || s.roomId === roomId)
-      .map((s) => structuredClone(s));
+      .map((s) => ({
+        ...structuredClone(s),
+        // 空数组也显式落盘：旧快照没有该字段，读写往返必须稳定，不靠 schema 默认值补。
+        recent: [...recentOf(s)],
+      }));
     // #123 P1-1：幂等缓存与会话一起持久化，否则重启后同 clientTurnId 会生成新回合且不计费。
     // 按房间导出时只带该房间会话的 key，避免跨房串缓存。
     const exportedIds = new Set(sessions.map((s) => s.id));
@@ -164,7 +180,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
         return sid !== undefined && exportedIds.has(sid);
       })
       .map(([key, events]) => ({ key, events: events.map((e) => structuredClone(e)) }));
-    return { version: 1, savedAt: this.deps.now?.() ?? Date.now(), sessions, seen };
+    return { version: 2, savedAt: this.deps.now?.() ?? Date.now(), sessions, seen };
   }
 
   /**
@@ -176,8 +192,8 @@ export class ConversationHostV2 implements ConversationTurnV2 {
    * #123 P1-1：快照里的幂等缓存随会话一并恢复，保证重启后同 clientTurnId 真重放。
    */
   restoreSessions(raw: unknown, roomId?: RoomId): RestoreResult {
-    const parsed = conversationSnapshotSchema.safeParse(raw);
-    if (!parsed.success) {
+    const snapshot = parseConversationSnapshot(raw);
+    if (!snapshot) {
       for (const s of this.sessions.values()) {
         if (!roomId || s.roomId === roomId) s.status = "closed";
       }
@@ -185,7 +201,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
     }
     const restored: string[] = [];
     let mismatched = false;
-    for (const s of parsed.data.sessions) {
+    for (const s of snapshot.sessions) {
       // 显式校验：传入 roomId 时，会话的 roomId 必须与之完全一致，否则视为错档（#106）
       if (roomId && s.roomId !== roomId) { mismatched = true; continue; }
       if (this.sessions.has(s.id)) continue;
@@ -197,7 +213,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
     }
     // #123 P1-1：只恢复属于本次实际导入会话的 key；重复导入不覆盖内存中更新的缓存
     const restoredIds = new Set(restored);
-    for (const entry of parsed.data.seen ?? []) {
+    for (const entry of snapshot.seen ?? []) {
       const sid = this.seenSessionId(entry.key);
       if (sid === undefined || !restoredIds.has(sid) || this.seen.has(entry.key)) continue;
       this.seen.set(entry.key, entry.events as ConversationEvent[]);
@@ -224,6 +240,18 @@ export class ConversationHostV2 implements ConversationTurnV2 {
   hasCommittedByRoom(roomId: RoomId, actorId: string, clientTurnId: string): boolean {
     const s = this.getByRoom(roomId);
     return s ? this.hasCommitted(s.id, actorId, clientTurnId) : false;
+  }
+
+  /** 重启后同 ID 仍有在内存里的落盘重试批（可完成原批，不重新判定/生成）。 */
+  hasPendingFlushByRoom(roomId: RoomId, actorId: string, clientTurnId: string): boolean {
+    const s = this.getByRoom(roomId);
+    if (!s) return false;
+    return this.pendingFlush.has(JSON.stringify([s.id, actorId, clientTurnId]));
+  }
+
+  /** 服务端可选注入（G4-B2）；默认未注入时旧行为不变。 */
+  setAutoStory(port: AutoStoryPort | undefined): void {
+    this.deps.autoStory = port;
   }
 
   /** 插话超时恢复；返回被恢复的会话 id（保留旧签名供 server tick 使用） */
@@ -282,6 +310,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
       if (pending.retry) {
         applied = await this.deps.arbiter.apply(pending.roomId, pending.retry.ops, pending.retry.cause, {
           expectedSeq: pending.retry.expectedSeq, captureState: true, expectAttrs: pending.retry.expectAttrs,
+          ...(pending.retry.restrictedWrites ? { restrictedWrites: pending.retry.restrictedWrites } : {}),
         });
         if (!applied.ok) {
           const retryable = applied.error?.code === "E_STORE_FAULT";
@@ -314,8 +343,11 @@ export class ConversationHostV2 implements ConversationTurnV2 {
       const all = [...pending.out, done];
       // 落盘重试成功后也要记账，否则同一轮 auto 会被重复放行
       if (pending.auto) pending.s.autoRounds = (pending.s.autoRounds ?? 0) + 1;
-      rememberRecent(pending.s, pending.s.turn, pending.fresh);
+      rememberRecent(pending.s, pending.s.turn, linkMemoryIds(pending.fresh, applied.events, pending.roomId));
       this.remember(key, all);
+      if (pending.autoStoryTarget) {
+        this.deps.budget?.recordSent(pending.roomId, pending.autoStoryTarget, "scene");
+      }
       this.pendingFlush.delete(key);
       return all;
     }
@@ -345,6 +377,7 @@ export class ConversationHostV2 implements ConversationTurnV2 {
           roomId: e.roomId, s, applied: e.applied, out: [...out], fresh: e.fresh,
           beforeLocId: s.lastLocId, retry: e.retry, outcomes: e.outcomes,
           auto: !!input.auto && !input.utterance,
+          autoStoryTarget: e.autoStoryTarget,
         });
         this.trim(this.pendingFlush, MAX_PENDING);
         // ③ 外部事件只在提交成功后发布：失败时只回可重试错误

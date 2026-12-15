@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "talkLeaseTicks": 12,
+  "actionPoints": {
+    "enabled": true,
+    "attr": "action_points",
+    "perTurn": 1,
+    "max": 6,
+    "refillOnPhaseAdvance": true
+  },
+  "clock": {
+    "enabled": true,
+    "intervalMs": 45000,
+    "ticksPerBeat": 1,
+    "maxTick": 24,
+    "autoAdvancePhase": true
+  },
+  "decision": {
+    "enabled": true,
+    "maxPerBeat": 3,
+    "intervalTicks": 1,
+    "hourlyCalls": 60,
+    "maxOptions": 4
+  },
+  "chat": {
+    "enabled": true,
+    "autoTurns": 2,
+    "minPresentNpcs": 1,
+    "ambient": {
+      "enabled": true,
+      "intervalMs": 30000,
+      "ttlMs": 45000,
+      "maxBubbles": 3,
+      "activeWithinMs": 3600000,
+      "maxRoomsPerBeat": 3
+    }
+  }
+}

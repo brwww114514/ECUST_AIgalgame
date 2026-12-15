@@ -85,7 +85,8 @@ it("同进程并发首次提交可创建新目录，同房间仍按序串行", a
 });
 
 describe("BLOCKER-1：落盘失败 → 状态不变、可安全重试", () => {
-  it("目录只读时 apply 返回 E_STORE_FAULT，内存与 seq 都不变；恢复后重试只生效一次", async () => {
+  // Windows 的 chmod 0o555 不阻止写入，只有 POSIX 能真实复现"目录只读 → 落盘失败"
+  it.skipIf(process.platform === "win32")("目录只读时 apply 返回 E_STORE_FAULT，内存与 seq 都不变；恢复后重试只生效一次", async () => {
     const dir = await tempDir();
     const seed = new FileStore(dir);
     await seed.append(ROOM, [seedEnv(1), seedEnv(2)]);

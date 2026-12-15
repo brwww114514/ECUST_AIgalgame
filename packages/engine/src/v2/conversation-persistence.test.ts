@@ -22,6 +22,7 @@ import { ConversationAudit } from "./audit.ts";
 import { ConversationHostV2 } from "./conversation.ts";
 import { MessageIndex } from "./message.ts";
 import { loadSnapshot, saveSnapshot, sessionSnapshotPath } from "./conversation-snapshot.ts";
+import { recentOf } from "./conversation.step.ts";
 
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const MODES = `${ROOT}content/v2/utterance-modes.json`;
@@ -196,13 +197,86 @@ describe("issue #90：会话快照跨重启恢复", () => {
     expect(fresh.id).not.toBe(old.id);
 
     await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, JSON.stringify({ version: 2, sessions: [] }), "utf8");
+    await writeFile(file, JSON.stringify({ version: 3, sessions: [] }), "utf8");
     expect(await loadSnapshot(file)).toEqual({ ok: false, reason: "bad-version" });
-    expect(host.restoreSessions({ version: 2, sessions: [] })).toMatchObject({ degraded: true });
+    expect(host.restoreSessions({ version: 3, sessions: [] })).toMatchObject({ degraded: true });
 
     await writeFile(file, "{not json", "utf8");
     expect(await loadSnapshot(file)).toEqual({ ok: false, reason: "invalid" });
     expect(host.restoreSessions({ version: 1, sessions: "bad" })).toMatchObject({ degraded: true });
+  });
+
+  it("G1b 近期历史随快照往返；v1 无 recent 兼容；跨房不串", async () => {
+    const store = new EventSourcedStore({ worldId: "w1", locId: GATE });
+    seed(store);
+    const { host } = await makeHost(store, [speak("utt_l", "第一句"), speak("utt_m", "第二句")], { t: 1000 });
+    const s = await host.open({ roomId: ROOM, participants: [PLR, LIN, MA] });
+    await collect(host.run(s.id, {
+      clientTurnId: "g1b-first",
+      utterance: { id: "utt_p1", speaker: PLR, mode: "broadcast", content: "历史第一句" },
+    }));
+    expect(recentOf(s)).toHaveLength(1);
+    const snap = host.exportSessions(ROOM);
+    expect(snap.version).toBe(2);
+    expect(snap.sessions[0]?.recent).toHaveLength(1);
+    const dir = await mkdtemp(path.join(os.tmpdir(), "dsh-g1b-"));
+    const file = sessionSnapshotPath(dir, ROOM);
+    await saveSnapshot(file, snap);
+    const loaded = await loadSnapshot(file);
+    expect(loaded.ok).toBe(true);
+    if (!loaded.ok) return;
+    const { host: h2 } = await makeHost(new EventSourcedStore({ worldId: "w1", locId: GATE }), [], { t: 1000 });
+    expect(h2.restoreSessions(loaded.snapshot, ROOM)).toMatchObject({ restored: 1, degraded: false });
+    expect(recentOf(h2.getByRoom(ROOM)!)).toHaveLength(1);
+    expect(recentOf(h2.getByRoom(ROOM)!)[0]!.deliveries.some((d) => d.content === "历史第一句")).toBe(true);
+
+    // v1 快照没有 recent：复用同一 session，但历史为空，不能伪造/猜测原文。
+    const v1 = {
+      version: 1 as const,
+      sessions: snap.sessions.map(({ recent: _recent, ...rest }) => rest),
+      ...(snap.seen ? { seen: snap.seen } : {}),
+    };
+    const { host: h3 } = await makeHost(new EventSourcedStore({ worldId: "w1", locId: GATE }), [], { t: 1000 });
+    expect(h3.restoreSessions(v1, ROOM)).toMatchObject({ restored: 1, degraded: false });
+    expect(h3.getByRoom(ROOM)?.id).toBe(s.id);
+    expect(recentOf(h3.getByRoom(ROOM)!)).toHaveLength(0);
+
+    // 生产启动走 loadSnapshot：v1 文件必须被升级成 v2 快照，而不是整房降级。
+    await writeFile(file, JSON.stringify(v1), "utf8");
+    const loadedV1 = await loadSnapshot(file);
+    expect(loadedV1.ok).toBe(true);
+    if (loadedV1.ok) {
+      expect(loadedV1.snapshot.version).toBe(2);
+      expect(loadedV1.snapshot.sessions[0]?.recent).toEqual([]);
+    }
+    await writeFile(file, JSON.stringify(snap), "utf8");
+
+    expect(host.exportSessions("room_other").sessions).toHaveLength(0);
+
+    // recent 结构损坏：整份快照按房降级，不把坏历史恢复成当前会话。
+    const badRecent = {
+      version: 2 as const,
+      sessions: [{ ...snap.sessions[0]!, recent: [{ turn: "bad", deliveries: [] }] }],
+    };
+    expect(await loadSnapshot(file)).toEqual({ ok: true, snapshot: snap });
+    const { host: h4 } = await makeHost(new EventSourcedStore({ worldId: "w1", locId: GATE }), [], { t: 1000 });
+    expect(h4.restoreSessions(badRecent, ROOM)).toMatchObject({ restored: 0, degraded: true, reason: "invalid" });
+  });
+
+  it("G1b 并发同会话：两回合各自进入近期历史，重放不重复追加", async () => {
+    const store = new EventSourcedStore({ worldId: "w1", locId: GATE });
+    seed(store);
+    const { host, llm } = await makeHost(store, [speak("utt_a", "并发A"), speak("utt_b", "并发B"), speak("utt_c", "并发C"), speak("utt_d", "并发D")], { t: 1000 });
+    const s = await host.open({ roomId: ROOM, participants: [PLR, LIN, MA] });
+    await Promise.all([
+      collect(host.run(s.id, { clientTurnId: "g1b-concurrent-a", utterance: { id: "utt_ca", speaker: PLR, mode: "broadcast", content: "并发甲" } })),
+      collect(host.run(s.id, { clientTurnId: "g1b-concurrent-b", utterance: { id: "utt_cb", speaker: PLR, mode: "broadcast", content: "并发乙" } })),
+    ]);
+    expect(recentOf(s)).toHaveLength(2);
+    const calls = llm.calls;
+    await collect(host.run(s.id, { clientTurnId: "g1b-concurrent-a", utterance: { id: "utt_ca", speaker: PLR, mode: "broadcast", content: "并发甲" } }));
+    expect(llm.calls).toBe(calls);
+    expect(recentOf(s)).toHaveLength(2);
   });
 
   it("#123 P1-1：幂等缓存随快照跨重启恢复，同 clientTurnId 原样重放不生成新回合", async () => {

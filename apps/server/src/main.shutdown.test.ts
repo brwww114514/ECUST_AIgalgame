@@ -58,7 +58,9 @@ async function waitForHealth(
 }
 
 describe("main.ts 关停 smoke", () => {
-  it(
+  // Windows 没有真正的 POSIX 信号：kill("SIGTERM") 走 TerminateProcess，进程以信号/非 0 结束，
+  // 测不到优雅关停分支。装配级优雅关停在 bootstrap.shutdown.test.ts（两平台都跑）
+  it.skipIf(process.platform === "win32")(
     "SIGTERM → 退出码 0、输出含 [shutdown]，不留孤儿进程",
     async () => {
       const dataDir = await mkdtemp(path.join(tmpdir(), "galgame-shutdown-"));

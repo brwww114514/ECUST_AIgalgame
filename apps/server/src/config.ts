@@ -53,6 +53,13 @@ export interface ServerConfig {
   debugPassphrase?: string;
   /** 后台任务看门狗（毫秒），默认 120s；超时即 abort 在途后台任务 */
   backgroundStallMs?: number;
+  /** G4-B2 自动判定消费接线；默认关闭，只有测试/显式配置才启用。 */
+  g4B2?: boolean;
+  /**
+   * G4-C2b 自动推进内部 opt-in；默认关闭，不提供环境变量或客户端开关。
+   * 仅服务端内部显式测试装配使用；g4B2=true 单独仍保持消费语义。
+   */
+  g4C2b?: boolean;
 }
 
 function env(k: string, d: string): string {

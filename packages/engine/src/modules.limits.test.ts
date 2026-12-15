@@ -83,11 +83,11 @@ describe("manifest.limits 兜底（docs/01 §3）", () => {
       id: "demo" as ModuleInfo["id"], name: "demo", version: "0.0.0", apiVersion: 3, priority: 100,
       capabilities: { tools: ["demo.pick"] }, limits: { proposalsPerTurn: 1 },
     };
-    const failed: ModuleOutcome = { ok: false, proposals: [], error: { code: "E_DENY", message: "no" } };
+    const failed: ModuleOutcome = { ok: false, proposals: [], error: { code: "E_FORBIDDEN", message: "no" } };
     const { host } = hostWith(manifest, failed);
     const toolOut = await host.callTool("demo.pick", {}, ctx(""));
     expect(toolOut.ok).toBe(false);
-    expect(toolOut.error?.code).toBe("E_DENY");
+    expect(toolOut.error?.code).toBe("E_FORBIDDEN");
 
     const over: ModuleOutcome = { ok: true, proposals: [prop(1), prop(2)] };
     const { host: overHost } = hostWith(manifest, over);

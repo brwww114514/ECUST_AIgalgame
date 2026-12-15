@@ -33,6 +33,8 @@ export const AttrDefSchema = z
     default: AttrValueSchema.optional().describe("实体创建时的默认值"),
     visibility: VisibilitySchema,
     display: AttrDisplaySchema,
+    writableBy: z.string().min(1).max(64).optional()
+      .describe("可选写入来源白名单：只有该 cause.type 能写入（服务端保留属性用）"),
   })
   .describe("属性定义：一条 = registry 里声明的一个键");
 export type AttrDefParsed = z.infer<typeof AttrDefSchema>;

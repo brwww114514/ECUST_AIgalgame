@@ -1,6 +1,6 @@
 /**
  * 开局剧本端点 + 内容加载回归（issue #3：标题页文案不再硬编码在 web）。
- * - 内容文件真实可解析：3 个开局 / 3 个 NPC 公开档案，id 唯一且与 canon 的 NPC 对齐；
+ * - 内容文件真实可解析：《闭架》开局 / NPC 公开档案，id 唯一且与 canon 的 NPC 对齐；
  * - 文件缺失 → 降级为空表（前端显示「无预设开局」），不抛错；
  * - GET /api/v1/scenarios 原样下发，空目录时返回空数组。
  */
@@ -29,12 +29,11 @@ describe("loadScenarios", () => {
     vi.restoreAllMocks();
   });
 
-  it("读取 content/scenarios/*.json：4 个开局 + 7 个 NPC 档案", async () => {
+  it("读取 content/scenarios/*.json：《闭架》开局 + 7 个 NPC 档案", async () => {
     const catalog = await loadScenarios(CONTENT_DIR);
-    expect(catalog.openings).toHaveLength(4);
     expect(catalog.npcs).toHaveLength(7);
 
-    expect(new Set(catalog.openings.map((s) => s.id)).size).toBe(4);
+    expect(catalog.openings.map((s) => s.id)).toEqual(["closed_stacks"]);
     for (const s of catalog.openings) {
       expect(s.name.length).toBeGreaterThan(0);
       expect(s.role.length).toBeGreaterThan(0);
@@ -53,8 +52,7 @@ describe("loadScenarios", () => {
     const kindsByText = new Map(
       catalog.openings.flatMap((s) => s.suggestions ?? []).map((sug) => [sug.text, sug.kind]),
     );
-    expect(kindsByText.get("问室友监控的事")).toBe("talk");
-    expect(kindsByText.get("去找校刊编辑部打听")).toBe("talk");
+    expect(kindsByText.get("看担架上的工作证")).toBe("action");
 
     // 档案 id 必须与房间里的 npc 实体 id 对齐（canon/world.json 的 npc ids）
     expect(catalog.npcs.map((n) => n.id).sort()).toEqual([

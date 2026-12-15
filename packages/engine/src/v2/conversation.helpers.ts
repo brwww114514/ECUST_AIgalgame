@@ -9,8 +9,7 @@ const MEMORY_CONTENT_MAX = 500;
 
 /**
  * 组合文本统一收口到 memory.write 的内容上限，避免字段各自合法、拼接后整批被拒。
- * 导出给 ownSpeechLines 复用（#146）：注入行与落库行必须按同一规则截断，否则 >500 字符时
- * 「自己的话」是完整句、召回行是前缀，mergeMemoryText 的前缀去重会失效、同一句占两行。
+ * 「自己的话」注入行与落库行共用同一截断（#146），保证两边正文一致；去重本身只看身份，不看正文。
  */
 export function fitMemoryContent(text: string): string {
   return text.slice(0, MEMORY_CONTENT_MAX);
@@ -21,9 +20,20 @@ export function publicSceneText(
   deliveries: readonly Delivery[],
   modes: Map<string, UtteranceModeDef>,
 ): string[] {
-  return deliveries
-    .filter((d) => modes.get(d.mode)?.visibility === "public")
-    .map((d) => [d.speaker, d.content ?? "", d.action ?? ""].filter(Boolean).join(" / "));
+  // 同一句公开话会按接收者投递多份；按 utteranceId 去掉副本。
+  // 没有 utteranceId 的旧/测试数据不去重，避免把不同轮同文发言误合并。
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const d of deliveries) {
+    if (modes.get(d.mode)?.visibility !== "public") continue;
+    if (d.utteranceId) {
+      const identity = `${d.speaker}\u0000${d.utteranceId}`;
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+    }
+    out.push([d.speaker, d.content ?? "", d.action ?? ""].filter(Boolean).join(" / "));
+  }
+  return out;
 }
 
 export interface AuditText {

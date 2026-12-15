@@ -32,6 +32,8 @@ import { validateOp } from "./arbiter.ops.ts";
 import type { EventLog } from "./store.ts";
 import { type TurnCommitEvidence, commitMarker } from "./turn.evidence.ts";
 import { isRoomSyncFault } from "./store-write.ts";
+import type { RestrictedWriteGrant } from "./restricted-writes.ts";
+import { verifyRestrictedWrites } from "./v2/conversation.step.ts";
 
 /** 全部来自 docs/02 §3、03 §8 与 03 §10.4 的默认值；改这里等于改玩法手感，要同步文档 */
 export type ArbiterLimits = OpLimits & {
@@ -95,6 +97,8 @@ export type ArbiterApplyOptions = ApplyOptions & {
   turnBudget?: TurnBudget;
   commitEvidence?: TurnCommitEvidence;
   captureState?: boolean;
+  /** 引擎内部：仅本批精确业务段的受限写能力；不来自公开契约/客户端字段。 */
+  restrictedWrites?: RestrictedWriteGrant;
 };
 export type ArbiterApplyResult = ApplyResult & { stateAfter?: WorldState };
 
@@ -224,7 +228,20 @@ export class DefaultArbiter {
       const xBackup = budget.xWrites;
       const memBackup = budget.memSeq;
 
-      const sim = this.simulate(seqBefore, state, ops, cause, mode, budget);
+      let restricted: { match(proposal: Proposal, index: number): boolean } | undefined;
+      if (opts.restrictedWrites) {
+        const opened = verifyRestrictedWrites(opts.restrictedWrites, {
+          roomId, cause, expectedSeq: opts.expectedSeq, mode, batch: ops,
+        });
+        if (!opened.ok) {
+          return {
+            ok: false, mode, seq: seqBefore, applied: [], rejected: [], events: [],
+            error: opened.error,
+          };
+        }
+        restricted = opened;
+      }
+      const sim = this.simulate(seqBefore, state, ops, cause, mode, budget, restricted);
       const abort = sim.fatal || (mode === "atomic" && sim.rejected.length > 0);
       if (abort) {
         budget.delta = deltaBackup;
@@ -300,6 +317,7 @@ export class DefaultArbiter {
     cause: Envelope,
     _mode: ApplyMode,
     budget: TurnBudget,
+    restricted?: { match(proposal: Proposal, index: number): boolean },
   ): { state: WorldState; events: Envelope[]; applied: Proposal[]; rejected: Rejected[]; fatal: boolean } {
     const roomId = cause.roomId;
     let state = base;
@@ -308,7 +326,8 @@ export class DefaultArbiter {
     const rejected: Rejected[] = [];
     let msgSeq = 0;
 
-    for (const proposal of ops) {
+    for (let index = 0; index < ops.length; index += 1) {
+      const proposal = ops[index]!;
       const op = proposal && typeof proposal.op === "string" ? proposal.op : undefined;
       if (op === undefined || !(OP_NAMES as readonly string[]).includes(op)) {
         // 未知 op 不是"这条数据脏"，而是调用方版本不一致，继续跑只会写坏世界
@@ -318,10 +337,12 @@ export class DefaultArbiter {
       const args = proposal.args ?? {};
       const key = typeof args.key === "string" ? args.key : "";
       const isXWrite = (op === "attr.delta" || op === "attr.set") && key.startsWith("x.");
+      const restrictedWrite = restricted?.match(proposal, index) === true;
       const ctx = {
         state,
         registry: this.registry,
         cause,
+        ...(restrictedWrite ? { restrictedWrite: true } : {}),
         deltaBudget: budget.delta,
         ...(this.memories ? { memories: this.memories } : {}),
         nextMemorySeq: () => {

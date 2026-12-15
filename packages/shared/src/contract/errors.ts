@@ -2,6 +2,7 @@
 // 改错代码：先改文档，再改这里；两边必须一致（scripts/check-contract.ts 会校验）
 
 export const ERROR_CODES = [
+  "E_ABORTED",
   "E_ATTR_UNKNOWN",
   "E_BUDGET",
   "E_CANON_LOCKED",
@@ -12,12 +13,17 @@ export const ERROR_CODES = [
   "E_IDEMPOTENT",
   "E_ID_TAKEN",
   "E_ILLEGAL_OP",
+  "E_JEV_FORMAT",
+  "E_JEV_TIMEOUT",
+  "E_JEV_UNAVAILABLE",
   "E_LLM_FORMAT",
   "E_LLM_TIMEOUT",
   "E_LLM_TRUNCATED",
+  "E_JEV_TIMEOUT",
   "E_MEMORY_IMMUTABLE",
   "E_MEMORY_TAINT",
   "E_MEMORY_WORLD_MISMATCH",
+  "E_MODULE_LOAD",
   "E_MODULE_FAULT",
   "E_NOT_ADJACENT",
   "E_NOT_IN_ROOM",
@@ -35,6 +41,7 @@ export const ERROR_CODES = [
   "E_SEQ_GAP",
   "E_AUDIT_UNAVAILABLE",
   "E_STORE_FAULT",
+  "E_TOOL_NOT_FOUND",
   "E_TOOL_UNKNOWN",
   "E_TURN_BUSY",
   "E_UNAUTHORIZED",

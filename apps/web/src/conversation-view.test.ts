@@ -182,11 +182,11 @@ describe("reduceConversationView", () => {
 });
 
 describe("linesFromView：通道摊平为 UI 行", () => {
-  it("content→npc/player、action→narrative、notice→system，自己说的话归 player", () => {
+  it("content→npc/player、action→action、notice→system，自己说的话归 player", () => {
     let s = initialConversationView();
     s = reduceConversationView(s, { type: "conversation.utterance", delivery: delivery({ channels: ["content", "action", "notice"] }) }, ctx());
     const lines = linesFromView(s, { selfActorId: ME, nameOf: (id) => (id === ME ? "我" : "林雨") });
-    expect(lines.map((l) => l.kind)).toEqual(["npc", "narrative", "system"]);
+    expect(lines.map((l) => l.kind)).toEqual(["npc", "action", "system"]);
     // 台词用「名字：台词」分句；动作句名字即主语，不再重复
     expect(lines[0]!.text).toBe("林雨：大家好");
     // 同一句已有台词，动作是台词的延续，不重复主语
@@ -235,7 +235,7 @@ describe("linesFromView：通道摊平为 UI 行", () => {
 });
 
 describe("linesFromView：自己行动行的 kind 与乐观行一致", () => {
-  it("self action（contentless/signal）→ narrative，不会 pending(叙述)→真行(player) 跳样式", () => {
+  it("self action（contentless/signal）→ action，不会 pending(动作)→真行(player) 跳样式", () => {
     const view = reduceConversationView(
       initialConversationView(),
       {
@@ -245,7 +245,7 @@ describe("linesFromView：自己行动行的 kind 与乐观行一致", () => {
       ctx(),
     );
     const lines = linesFromView(view, { selfActorId: ME, nameOf: () => "你" });
-    expect(lines.map((l) => l.kind)).toEqual(["narrative"]);
+    expect(lines.map((l) => l.kind)).toEqual(["action"]);
     expect(lines[0]!.text).toBe("把纸条推过去");
   });
 });
@@ -256,13 +256,13 @@ describe("pendingLinesFor（乐观玩家行）", () => {
   it("正文 + 动作 → player + narrative 两行", () => {
     expect(pendingLinesFor(initialConversationView(), me, "你好啊", "抬手打了个招呼")).toEqual([
       { kind: "player", text: "你好啊" },
-      { kind: "narrative", text: "抬手打了个招呼" },
+      { kind: "action", text: "抬手打了个招呼" },
     ]);
   });
 
-  it("只有动作（contentless）→ 只有 narrative 行（与真行 kind 一致）", () => {
+  it("只有动作（contentless）→ 只有 action 行（与真行 kind 一致）", () => {
     expect(pendingLinesFor(initialConversationView(), me, "", "不动声色地递过去一张纸条")).toEqual([
-      { kind: "narrative", text: "不动声色地递过去一张纸条" },
+      { kind: "action", text: "不动声色地递过去一张纸条" },
     ]);
   });
 

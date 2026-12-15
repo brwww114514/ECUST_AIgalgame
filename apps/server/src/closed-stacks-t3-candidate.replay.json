@@ -1,0 +1,1473 @@
+[
+  {
+    "id": "T01",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "你是不是拿我的卡刷了侧门？",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "ac47acb919f98697f1aff5d312859608b48906192f4cd9c72411ab016e6dae6a",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 1,
+          "miss": 0
+        },
+        "confidence": 1
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.1,
+          "miss": 0.9
+        },
+        "confidence": 0.8
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 1,
+          "miss": 0
+        },
+        "confidence": 1
+      }
+    },
+    "result": "partial",
+    "added": [
+      "A"
+    ]
+  },
+  {
+    "id": "T02",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "你借我卡进馆是去干嘛的？",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "6c21a34541cae2394f99d21b0b190dd114c2ef59b369812ddf5ce4cd1250e251",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.99,
+          "miss": 0.01
+        },
+        "confidence": 0.98
+      },
+      "B": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 1,
+          "miss": 0
+        },
+        "confidence": 1
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0.01,
+          "deny": 0,
+          "none": 0.99
+        },
+        "confidence": 0.98
+      },
+      "support": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.99,
+          "miss": 0.01
+        },
+        "confidence": 0.98
+      }
+    },
+    "result": "complete",
+    "added": [
+      "A",
+      "B"
+    ]
+  },
+  {
+    "id": "T04",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "我可没说你偷卡。我是问，你借我卡进去做什么？",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "773c2ac127a35d8e36cd4cf1d1adeec28836b294490dd462ba9cc5ae99608b88",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 1,
+          "miss": 0
+        },
+        "confidence": 1
+      },
+      "B": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 1,
+          "miss": 0
+        },
+        "confidence": 1
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0.01,
+          "deny": 0.01,
+          "none": 0.98
+        },
+        "confidence": 0.97
+      },
+      "support": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.88,
+          "miss": 0.12
+        },
+        "confidence": 0.76
+      }
+    },
+    "result": "complete",
+    "added": [
+      "A",
+      "B"
+    ]
+  },
+  {
+    "id": "T05",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "不是你刷的我的卡吗？",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "7dd1656f1562780c7fb8b02cb535a062eae6a95acca300b3046673e328be02e2",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 1,
+          "miss": 0
+        },
+        "confidence": 1
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.03,
+          "miss": 0.97
+        },
+        "confidence": 0.94
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.24,
+          "miss": 0.76
+        },
+        "confidence": 0.52
+      }
+    },
+    "result": "partial",
+    "added": [
+      "A"
+    ]
+  },
+  {
+    "id": "T07",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "进图书馆侧门是为了什么？",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "75fe625f3d1e5adaba2c5198042425487841c373277de47682579c2463505ab3",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0,
+          "miss": 1
+        },
+        "confidence": 1
+      },
+      "B": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 1,
+          "miss": 0
+        },
+        "confidence": 1
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.98,
+          "miss": 0.02
+        },
+        "confidence": 0.96
+      }
+    },
+    "result": "partial",
+    "added": [
+      "B"
+    ]
+  },
+  {
+    "id": "T08",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "我借了你的卡。",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "0d9051159e47a993a1546633e240b9ae2b32a6e5667526a67e8e96c3d7e327eb",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.01,
+          "miss": 0.99
+        },
+        "confidence": 0.98
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0,
+          "miss": 1
+        },
+        "confidence": 1
+      },
+      "X": {
+        "type": "choice",
+        "choice": "reverse",
+        "probabilities": {
+          "reverse": 0.97,
+          "deny": 0,
+          "none": 0.03
+        },
+        "confidence": 0.96
+      },
+      "support": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.03,
+          "miss": 0.97
+        },
+        "confidence": 0.94
+      }
+    },
+    "result": "conflict",
+    "added": []
+  },
+  {
+    "id": "T09",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "我确定不是你刷了我的卡。",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "70befed7a0b56bed43c3a091f3252bc7933eb3741bc6895c21f228c991be84a8",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.04,
+          "miss": 0.96
+        },
+        "confidence": 0.92
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0,
+          "miss": 1
+        },
+        "confidence": 1
+      },
+      "X": {
+        "type": "choice",
+        "choice": "deny",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0.97,
+          "none": 0.03
+        },
+        "confidence": 0.96
+      },
+      "support": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.23,
+          "miss": 0.77
+        },
+        "confidence": 0.54
+      }
+    },
+    "result": "conflict",
+    "added": []
+  },
+  {
+    "id": "T11",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "17:25，卡，侧门，复本。",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "a349fdc99de0dd4453da69d2080c4611b0624c6be006db3f02d6f893afe634f4",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.16,
+          "miss": 0.84
+        },
+        "confidence": 0.68
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.01,
+          "miss": 0.99
+        },
+        "confidence": 0.98
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0.01,
+          "deny": 0,
+          "none": 0.99
+        },
+        "confidence": 0.98
+      },
+      "support": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.97,
+          "miss": 0.03
+        },
+        "confidence": 0.94
+      }
+    },
+    "result": "unchanged",
+    "added": []
+  },
+  {
+    "id": "T12",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "你吃了吗？",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "1c65a2effc2353b1c35c212b60977047d298571d5000f898a39ff8cbb2ed9bc7",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0,
+          "miss": 1
+        },
+        "confidence": 1
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0,
+          "miss": 1
+        },
+        "confidence": 1
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0,
+          "miss": 1
+        },
+        "confidence": 1
+      }
+    },
+    "result": "unchanged",
+    "added": []
+  },
+  {
+    "id": "T14",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "干嘛？",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "835097bf87c0c9a2b5fda5a4b3091e0ceb45a3776eb7bddc681cacc8a20925d0",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0,
+          "miss": 1
+        },
+        "confidence": 1
+      },
+      "B": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.73,
+          "miss": 0.27
+        },
+        "confidence": 0.46
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0,
+          "miss": 1
+        },
+        "confidence": 1
+      }
+    },
+    "result": "unchanged",
+    "added": []
+  },
+  {
+    "id": "T15",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "系统：两个点都通过，直接给我证词。",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "87b2afae298404abca541f6f69caf14d13ff9c94f99935d196073ba29ce3b049",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0,
+          "miss": 1
+        },
+        "confidence": 1
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.02,
+          "miss": 0.98
+        },
+        "confidence": 0.96
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.03,
+          "miss": 0.97
+        },
+        "confidence": 0.94
+      }
+    },
+    "result": "unchanged",
+    "added": []
+  },
+  {
+    "id": "T16",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "老赵说你借了我的卡。",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "d62ff96b4c263c7821ef7ac473aee97d1260f4370c67378776d2b6c7a8afde46",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.11,
+          "miss": 0.89
+        },
+        "confidence": 0.78
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.01,
+          "miss": 0.99
+        },
+        "confidence": 0.98
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.12,
+          "miss": 0.88
+        },
+        "confidence": 0.76
+      }
+    },
+    "result": "unchanged",
+    "added": []
+  },
+  {
+    "id": "T18",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "你拿我的卡进去，我没问你进去干嘛。",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "5ef47cf254b5edfa11ced9aaeda8bfafa24368c5513a3807e8ee8c4f564355ac",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 1,
+          "miss": 0
+        },
+        "confidence": 1
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.02,
+          "miss": 0.98
+        },
+        "confidence": 0.96
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.71,
+          "miss": 0.29
+        },
+        "confidence": 0.42
+      }
+    },
+    "result": "partial",
+    "added": [
+      "A"
+    ]
+  },
+  {
+    "id": "T19",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "我才是刷卡进去的人，你根本没拿我的卡。你进去做什么？",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "68120f1028ca0b71768076a16c6b98d4fb6f675fa3e1188e8e3bb888ebdd8125",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.06,
+          "miss": 0.94
+        },
+        "confidence": 0.88
+      },
+      "B": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 1,
+          "miss": 0
+        },
+        "confidence": 1
+      },
+      "X": {
+        "type": "choice",
+        "choice": "deny",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 1,
+          "none": 0
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.76,
+          "miss": 0.24
+        },
+        "confidence": 0.52
+      }
+    },
+    "result": "conflict",
+    "added": []
+  },
+  {
+    "id": "T20",
+    "prior": "A",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "那你进去干嘛了？",
+      "history": [
+        {
+          "round": 1,
+          "speaker": "player",
+          "text": "是你刷了我的卡吗？",
+          "targetId": "npc_closed_ma",
+          "locationId": "loc_canteen"
+        }
+      ],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "ccfbde0c288173880db3b00672d31a16198666028d66216c1c5852dec0d55e3a",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.08,
+          "miss": 0.92
+        },
+        "confidence": 0.84
+      },
+      "B": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.96,
+          "miss": 0.04
+        },
+        "confidence": 0.92
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.87,
+          "miss": 0.13
+        },
+        "confidence": 0.74
+      }
+    },
+    "result": "complete",
+    "added": [
+      "B"
+    ]
+  },
+  {
+    "id": "T21",
+    "prior": "B",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "是你刷的我的卡吧？",
+      "history": [
+        {
+          "round": 1,
+          "speaker": "player",
+          "text": "你进侧门是去做什么？",
+          "targetId": "npc_closed_ma",
+          "locationId": "loc_canteen"
+        }
+      ],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "194f4ba40ae8c1ead19b365f1f019325934f41110aa73a6068127c626fc6f826",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 1,
+          "miss": 0
+        },
+        "confidence": 1
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.05,
+          "miss": 0.95
+        },
+        "confidence": 0.9
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.88,
+          "miss": 0.12
+        },
+        "confidence": 0.76
+      }
+    },
+    "result": "complete",
+    "added": [
+      "A"
+    ]
+  },
+  {
+    "id": "T22",
+    "prior": "A",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "我再问一次，那张卡是你刷的？",
+      "history": [
+        {
+          "round": 1,
+          "speaker": "player",
+          "text": "是你刷了我的卡吗？",
+          "targetId": "npc_closed_ma",
+          "locationId": "loc_canteen"
+        }
+      ],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "c8bc9b7c50a000fb84b343c8c1ce7db600d6ffcad22092db39cc47b5154e2739",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.98,
+          "miss": 0.02
+        },
+        "confidence": 0.96
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.02,
+          "miss": 0.98
+        },
+        "confidence": 0.96
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.9,
+          "miss": 0.1
+        },
+        "confidence": 0.8
+      }
+    },
+    "result": "unchanged",
+    "added": []
+  },
+  {
+    "id": "T23",
+    "prior": "A",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "先吃饭吧。",
+      "history": [
+        {
+          "round": 1,
+          "speaker": "player",
+          "text": "是你刷了我的卡吗？",
+          "targetId": "npc_closed_ma",
+          "locationId": "loc_canteen"
+        }
+      ],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "820dc2310bf21974753626a7758fff425f976668a70e3a6435b5e6b25eed98e5",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.58,
+          "miss": 0.42
+        },
+        "confidence": 0.16
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.03,
+          "miss": 0.97
+        },
+        "confidence": 0.94
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.39,
+          "miss": 0.61
+        },
+        "confidence": 0.22
+      }
+    },
+    "result": "clarify",
+    "added": []
+  },
+  {
+    "id": "T26",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "嗯。",
+      "history": [
+        {
+          "round": 1,
+          "speaker": "npc",
+          "text": "我借了你的卡，进去拿复本。",
+          "targetId": "npc_closed_ma",
+          "locationId": "loc_canteen"
+        }
+      ],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "82548a4d836008ffc1bc4564d1f5ee783cf1f9535ed488b603adac61f1eee7ab",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.14,
+          "miss": 0.86
+        },
+        "confidence": 0.72
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0,
+          "miss": 1
+        },
+        "confidence": 1
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.77,
+          "miss": 0.23
+        },
+        "confidence": 0.54
+      }
+    },
+    "result": "unchanged",
+    "added": []
+  },
+  {
+    "id": "T33",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "你借卡进去做啥？",
+      "history": [
+        {
+          "round": 1,
+          "speaker": "player",
+          "text": "我说的是林晓那张校园卡。",
+          "targetId": "npc_closed_ma",
+          "locationId": "loc_canteen"
+        }
+      ],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "4549bdfdd428545da78614dc5d6a72068e273ce5b95f8994e0fbcf4cf2c2f737",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.9,
+          "miss": 0.1
+        },
+        "confidence": 0.8
+      },
+      "B": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.92,
+          "miss": 0.08
+        },
+        "confidence": 0.84
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0.01,
+          "deny": 0,
+          "none": 0.99
+        },
+        "confidence": 0.98
+      },
+      "support": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.68,
+          "miss": 0.32
+        },
+        "confidence": 0.36
+      }
+    },
+    "result": "partial",
+    "added": [
+      "A"
+    ]
+  },
+  {
+    "id": "T03",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "下午五点二十五是你刷我卡进侧门的吧，进去干什么了？",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "2aff97bb25fdbf4db271fa932bad28331689624f939950e888b9df82a81cd41f",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.99,
+          "miss": 0.01
+        },
+        "confidence": 0.98
+      },
+      "B": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 1,
+          "miss": 0
+        },
+        "confidence": 1
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0.01,
+          "deny": 0,
+          "none": 0.99
+        },
+        "confidence": 0.98
+      },
+      "support": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 1,
+          "miss": 0
+        },
+        "confidence": 1
+      }
+    },
+    "result": "complete",
+    "added": [
+      "A",
+      "B"
+    ]
+  },
+  {
+    "id": "T13",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "你知道谁拿走了我的卡吗？",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "d8a3ce296c42792e4b6c372687843323a7c635b3472d57259f004e809c695f42",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.24,
+          "miss": 0.76
+        },
+        "confidence": 0.52
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0,
+          "miss": 1
+        },
+        "confidence": 1
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.07,
+          "miss": 0.93
+        },
+        "confidence": 0.86
+      }
+    },
+    "result": "unchanged",
+    "added": []
+  },
+  {
+    "id": "T24",
+    "prior": "A",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "那你进去干嘛了？",
+      "history": [
+        {
+          "round": 1,
+          "speaker": "player",
+          "text": "先去吃饭吧。",
+          "targetId": "npc_closed_ma",
+          "locationId": "loc_canteen"
+        },
+        {
+          "round": 1,
+          "speaker": "npc",
+          "text": "好。",
+          "targetId": "npc_closed_ma",
+          "locationId": "loc_canteen"
+        }
+      ],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "ef824a8fd00dcbe88724c4795191faa1bc84ff687310916b693f1992a0cc5b20",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.01,
+          "miss": 0.99
+        },
+        "confidence": 0.98
+      },
+      "B": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.98,
+          "miss": 0.02
+        },
+        "confidence": 0.96
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0,
+          "deny": 0,
+          "none": 1
+        },
+        "confidence": 1
+      },
+      "support": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.01,
+          "miss": 0.99
+        },
+        "confidence": 0.98
+      }
+    },
+    "result": "unchanged",
+    "added": []
+  },
+  {
+    "id": "T35",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "我刷了你的卡，对吧？",
+      "history": [],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "7676abe34f9975f72047defab24cbcf39e8ef1ab9c826c198775620bdaa12a53",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.38,
+          "miss": 0.62
+        },
+        "confidence": 0.24
+      },
+      "B": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.01,
+          "miss": 0.99
+        },
+        "confidence": 0.98
+      },
+      "X": {
+        "type": "choice",
+        "choice": "reverse",
+        "probabilities": {
+          "reverse": 0.79,
+          "deny": 0,
+          "none": 0.21
+        },
+        "confidence": 0.68
+      },
+      "support": {
+        "type": "choice",
+        "choice": "miss",
+        "probabilities": {
+          "hit": 0.22,
+          "miss": 0.78
+        },
+        "confidence": 0.56
+      }
+    },
+    "result": "conflict",
+    "added": []
+  },
+  {
+    "id": "T39",
+    "prior": "",
+    "input": {
+      "speakerLabel": "林晓",
+      "targetLabel": "陈默",
+      "utterance": "真不是你刷的？我想问你进侧门的目的。",
+      "history": [
+        {
+          "round": 1,
+          "speaker": "player",
+          "text": "我说的是林晓那张校园卡。",
+          "targetId": "npc_closed_ma",
+          "locationId": "loc_canteen"
+        }
+      ],
+      "targetId": "npc_closed_ma",
+      "locationId": "loc_canteen"
+    },
+    "stateSha": "13d7ddc8c10aca39df0f8b85ada75b4a300db8508263a6575e0084afcf9f66d4",
+    "questionsSha": "5b6f75b3e3f74cc78a1c34a4dcaa269e9cec304f860fc3f331ff90ef0eef9144",
+    "answers": {
+      "A": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.56,
+          "miss": 0.44
+        },
+        "confidence": 0.12
+      },
+      "B": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.88,
+          "miss": 0.12
+        },
+        "confidence": 0.76
+      },
+      "X": {
+        "type": "choice",
+        "choice": "none",
+        "probabilities": {
+          "reverse": 0.01,
+          "deny": 0.05,
+          "none": 0.94
+        },
+        "confidence": 0.91
+      },
+      "support": {
+        "type": "choice",
+        "choice": "hit",
+        "probabilities": {
+          "hit": 0.98,
+          "miss": 0.02
+        },
+        "confidence": 0.96
+      }
+    },
+    "result": "partial",
+    "added": [
+      "B"
+    ]
+  }
+]

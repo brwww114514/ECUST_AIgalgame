@@ -4,15 +4,16 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import type { ActorId, Memory, MemoryRecord, Registry, RoomId, Store, Turn, TurnEvent, WorldState } from "../../../packages/shared/src/contract/types.ts";
+import type { ActorId, Envelope, Memory, MemoryRecord, Registry, RoomId, Store, Turn, TurnEvent, WorldState } from "../../../packages/shared/src/contract/types.ts";
 import type { ConversationEvent, GossipEvent, MessageDigest, UtteranceModeDef } from "../../../packages/shared/src/contract/v2.ts";
-import { projectEventsForPlayer, playerOf, projectStateForPlayer, projectTurnEventForPlayer } from "./outbound-secrets.ts";
+import { isDeductionAction, type DeductionService } from "./deduction.service.ts";
+import { projectEventsForPlayer, projectProposalsForPlayer, playerOf, projectStateForPlayer, projectTurnEventForPlayer } from "./outbound-secrets.ts";
 import { projectConversationEvents, saveSnapshot, sessionSnapshotPath, type ConversationHostV2 } from "../../../packages/engine/src/v2/index.ts";
 import { DialogueBodySchema, TickBodySchema, TravelBodySchema, zodMessage } from "./map.data.ts";
 import type { MapService } from "./map.ts";
 import type { LlmSettings } from "./settings.ts";
 import { maskNamesDeep, unmaskTargetPlaceholder, unknownPlaceholders } from "./view-names.ts";
-import { askedNameTargetId, introducedPresentIds, viewerSpeech } from "./name-unlock.ts";
+import { askedNameTargetId, introducedPresentIds, isAskOtherNameInput, mentionedNpcIds, viewerSpeech } from "./name-unlock.ts";
 import type { SaveIndex } from "./saves.ts";
 import type { TurnHistory } from "./turn-history.ts";
 import { registerResumeRoutes } from "./resume.routes.ts";
@@ -22,6 +23,7 @@ import { registerAdminRoutes } from "./admin.routes.ts";
 import { dailyLimitFor } from "./auth-store.ts";
 import type { TurnLedger } from "./quota.ts";
 import type { AdminLog } from "./admin-log.ts";
+import { RoomBusyError, type RoomActivity } from "./room-activity.ts";
 import { makeRoomExists } from "./room-exists.ts";
 import { isSafeRoomId } from "../../../packages/engine/src/store.ts";
 import { clampLimit } from "./limit.ts";
@@ -36,6 +38,35 @@ import { parseCommitEvidence } from "@galgame/engine";
 import type { TurnCommitEvidence } from "@galgame/engine";
 import { registerDebugRoutes } from "./debug.routes.ts";
 import type { DebugGate } from "./debug.ts";
+import {
+  EndingBody, InspectBody, VerifyBody, closedInvestigation, endingClosedStacks,
+  hasClosedStacks, inspectClosedStacks,
+} from "../../../content/story/closed-stacks/closed-stacks.ts";
+import {
+  proposeAccepted, verifyClosedStacks, verifyClosedStacksPreflight, verifyFeedbackFacts,
+  type ClosedVerifyPreflight, type StoryJudge, type VerifyResult,
+} from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
+import { decideT6Once } from "../../../content/story/closed-stacks/closed-stacks-t6-reasoning.ts";
+import {
+  decideStep, stepJudgeProfile,
+} from "../../../content/story/closed-stacks/closed-stacks-step-judge.ts";
+import {
+  VERIFY_RECEIPT_ATTR, inspectVerifyReceiptDetailed, verifyCauseId, verifyReceiptProposal,
+} from "./story-verify-receipt.ts";
+import { T3_STEP } from "./story-verify-receipt-v2.ts";
+import { buildT3Batch } from "./story-t3-batch.ts";
+import { readStepPoints, stepPointsAttrFor } from "./story-t3-points.ts";
+import { stepPriorBefore, stepPriorMatchesState } from "./story-t3-prior.ts";
+import { autoProgressHistoryError } from "./story-t3-auto-progress.ts";
+import { readT3BridgeSourceFrom } from "./story-t3-bridge-source.ts";
+import { readT3BridgeHistoryForC3 } from "./story-t3-bridge-c2b.ts";
+import { T3_REPLAY_FACT, t3ResultFacts } from "./story-t3-feedback.ts";
+import { createStoryT3AutoAttemptPort, createStoryT3AutoAttemptRecorder } from "./story-t3-auto-attempt.adapter.ts";
+import { normalizeAutoAttemptBody, type AutoAttemptExpectation } from "./story-t3-auto-attempt.identity.ts";
+import { stepJudgeInput } from "./story-step-input.ts";
+import { closedEndings, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
+import type { RoomCapabilities } from "./room-capabilities.ts";
+import type { Arbiter } from "../../../packages/shared/src/contract/types.ts";
 
 export interface AppDeps {
   store: Store;
@@ -50,8 +81,13 @@ export interface AppDeps {
   /** 解锁"玩家知道了这些 NPC 的名字"（回合文本里对方自报姓名后调用，见 name-unlock.ts） */
   learnNpcNames?(roomId: string, npcIds: string[]): Promise<void>;
   /** 读取账号维度的私忆档案（GET /api/v1/me）；记忆是日志投影，这里只读 */
-  memory: Memory & { all(roomId: string): MemoryRecord[]; get?(memoryId: string): MemoryRecord | undefined };
-  createRoom(mode: "solo" | "coop", userId?: string): Promise<{ roomId: string; actorId: string }>;
+  memory: Memory & {
+    all(roomId: string): MemoryRecord[];
+    get?(memoryId: string): MemoryRecord | undefined;
+    /** 事件索引可以可选 ingest；只允许已 applied 的事件进入，调用方负责顺序。 */
+    ingest?(env: Envelope): void;
+  };
+  createRoom(mode: "solo" | "coop", userId?: string, scenarioId?: string): Promise<{ roomId: string; actorId: string }>;
   /** 开发期账号：没有登录态时用 GALGAME_DEV_USER 兜底（上线接登录中间件后删掉） */
   devUser?: string;
   /** 审核器种类：llm = 真模型审核；deny_all = 未配置（fail-closed，永不发布世界层） */
@@ -67,6 +103,14 @@ export interface AppDeps {
     stats(): { worldId: string; version: number; writtenToday: number; writtenTotal: number; circuitOpen: boolean; consecutiveJudgeFailures: number };
     sample(limit: number): MemoryRecord[];
   };
+  /** NPC 环境闲聊气泡（只读内存缓冲，不写存档） */
+  ambient?: { recent(roomId: string, locId?: string): unknown[]; stop?: () => void };
+  /** NPC 自由对话：玩家回合写完后，同一条流里让在场 NPC 自己再聊 autoTurns 轮 */
+  autoChat?: { turns: number; minPresentNpcs: number };
+  /** 房间能力（由剧本声明）：关闭行动点/自动续聊/自动时钟 */
+  roomCapabilities?: (state: Readonly<WorldState>) => RoomCapabilities;
+  /** 《闭架》显式核对判定；未注入时接口返回可重试的 E_JEV_UNAVAILABLE */
+  storyJudge?: StoryJudge;
   /** 管理员令牌；canonize 端点用它鉴权（地图端点由 MapService 自己校验） */
   adminToken?: string;
   /** 令牌校验 + 失败限流（registerRoutes 未提供时按 adminToken 新建；测试可注入独立实例） */
@@ -92,7 +136,17 @@ export interface AppDeps {
     subscribe(roomId: RoomId, viewer: ActorId, cb: (ev: GossipEvent) => void): () => void;
   };
   /** dev/v2：群聊会话宿主（未接线时不注册端点；#90 起会话从独立快照文件恢复，见 bootstrap.ts） */
-  conversation?: { host: ConversationHostV2; modes?: Map<string, UtteranceModeDef>; dataDir?: string };
+  conversation?: {
+    host: ConversationHostV2; modes?: Map<string, UtteranceModeDef>; dataDir?: string;
+    /** G4-B2：显式启用自动判定消费；默认关闭。 */
+    g4B2?: boolean;
+    /** G4-C2b：内部 opt-in 自动推进；默认关闭，不提供客户端/环境开关。 */
+    g4C2b?: boolean;
+  };
+  /** 推理板动作（3.9.0）：board / link / accuse，不进回合 */
+  deduction?: DeductionService;
+  /** 剧情进度经现有裁决器提交。 */
+  arbiter?: Pick<Arbiter, "apply">;
   /** 管理操作日志 */
   adminLog?: AdminLog;
   /** Cookie 写请求 CSRF 允许的 Origin（authRequired=1 时用） */
@@ -101,6 +155,8 @@ export interface AppDeps {
   debugGate?: DebugGate | null;
   /** 单次历史/事件响应行数上限（默认 200，GALGAME_HISTORY_LIMIT_MAX） */
   historyLimitMax?: number;
+  /** 房间活动计数：玩家回合执行期间为忙，自动时钟/地图 tick 据此让路。 */
+  roomActivity?: RoomActivity;
   version: string;
 }
 
@@ -115,6 +171,14 @@ function sseWrite(raw: NodeJS.WritableStream, event: string, data: unknown): voi
 }
 
 /** dev/v2 群聊回合请求：speaker 由 guardRoom 绑定后的 actorId 决定，客户端不能代别人发言 */
+/** 推理板请求体（3.9.0）：只有 accuse 需要 question/answer */
+const DeductionBodySchema = z
+  .object({
+    question: z.string().min(1).max(64).optional(),
+    answer: z.string().min(1).max(96).optional(),
+  })
+  .strict();
+
 const ConversationBodySchema = z
   .object({
     actorId: z.string().min(1).optional(),
@@ -437,7 +501,8 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     if (deps.auth?.required && !userId) {
       return reply.code(401).send({ ok: false, code: "E_UNAUTHORIZED", message: "请先登录" });
     }
-    const room = await deps.createRoom(body.mode === "coop" ? "coop" : "solo", userId);
+    const scenarioId = typeof body.scenarioId === "string" && body.scenarioId.trim() ? body.scenarioId.trim().slice(0, 64) : "default";
+    const room = await deps.createRoom(body.mode === "coop" ? "coop" : "solo", userId, scenarioId);
     // 新房间已经落盘，丢掉存在性缓存（issue #78）：紧接着的 /state /turns 必须能看到它，
     // 否则缓存会把刚建的房间当不存在而回 404。
     roomExists.invalidate();
@@ -445,7 +510,6 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     // 登记失败不回滚房间——房间本体是权威的，索引只是"我玩过哪些"的投影。
     if (userId && deps.saves) {
       const ts = Date.now();
-      const scenarioId = typeof body.scenarioId === "string" && body.scenarioId.trim() ? body.scenarioId.trim().slice(0, 64) : "default";
       // Store 契约没有 seq()（FileStore 的快捷方式是内部实现）：用事件尾序号登记游标
       const seeded = await deps.store.events(room.roomId, 0, 500).catch(() => []);
       try {
@@ -559,6 +623,13 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
   // ---------------------------------------------------------------- dev/v2 群聊回合（issue #89）
   if (deps.conversation) {
     const host = deps.conversation.host;
+    const b2Enabled = deps.conversation.g4B2 === true;
+    const c2bEnabled = deps.conversation.g4C2b === true;
+    const autoAttemptEnabled = b2Enabled || c2bEnabled;
+    const b2Recorder = autoAttemptEnabled ? createStoryT3AutoAttemptRecorder(deps) : undefined;
+    if (autoAttemptEnabled) {
+      host.setAutoStory(createStoryT3AutoAttemptPort(deps, { autoProgress: c2bEnabled }));
+    }
     /** roomId → sessionId：进程内映射；会话本体/幂等缓存也在 host 内存里，重启即新会话 */
     const sessions = new Map<string, string>();
     // 淘汰阈值默认 256；env 仅供单测压低到个位数触发淘汰路径（与 GALGAME_GOSSIP_SCAN_MS 同风格）
@@ -571,9 +642,18 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
      * 这里另起一条 Promise 链把 open+run 整体包住，两层锁不同、不嵌套，不会自锁。
      */
     const turnChains = new Map<string, Promise<void>>();
-    const serializeTurn = <T>(roomId: string, fn: () => Promise<T>): Promise<T> => {
+    const serializeTurn = <T>(roomId: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
       const prev = turnChains.get(roomId) ?? Promise.resolve();
-      const next = prev.then(fn, fn);
+      // 只在回合真正执行时标记忙（排队等待不算），让自动时钟在排队阶段仍可推进。
+      const run = async (): Promise<T> => {
+        const leave = deps.roomActivity ? await deps.roomActivity.acquire(roomId, 30_000, signal) : undefined;
+        try {
+          return await fn();
+        } finally {
+          leave?.();
+        }
+      };
+      const next = prev.then(run, run);
       const tail = next.then(() => undefined, () => undefined);
       turnChains.set(roomId, tail);
       void tail.finally(() => {
@@ -626,6 +706,12 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
       const access = await guardRoom(req, reply, deps, roomId, userIdOf, { actorId, body: { userId: body.userId } });
       if (!access) return reply;
       if (actionsPaused(reply)) return reply;
+      // 房间能力独立关闭自动续聊时，显式 auto 回合也不能绕过；玩家主动发言不受影响。
+      if (body.auto && deps.roomCapabilities?.(access.state).autoChat === false) {
+        return reply.code(409).send({
+          ok: false, code: "E_PRECONDITION", message: "这个房间由玩家主动推进，NPC 不会自动续聊。",
+        });
+      }
 
       // #104：与 v1 /turns 共用同一 TurnLedger 计量。按逻辑请求预留，拒绝必须在 SSE 头之前，
       // 未登录（本地无 auth/无 userId）不结算额度；成功后 committed，失败/提前 EOF 按状态机回收。
@@ -691,6 +777,30 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         const placeholder = unknownPlaceholders(access.state, deps.appearance).get(utteranceTarget.name);
         utterance.content = unmaskTargetPlaceholder(utterance.content, placeholder, utteranceTarget.name);
       }
+      // D22：玩家对话/插话的 NPC 若正在执行动作，本轮对话期间冻结其租约；
+      // 回合结束（含异常）恢复，剩余占用继续由 map tick 走完。target 与 interject
+      // 可能同时在场，两者都要冻结，否则被插话的 NPC 会在说话时继续走日程。
+      const talkNpcIds: string[] = [];
+      // 契约允许 target 是 string 或 string[]（多目标），两种形态都要冻结。
+      const targetIds = utterance?.target === undefined
+        ? []
+        : Array.isArray(utterance.target) ? utterance.target : [utterance.target];
+      for (const id of targetIds) {
+        if (typeof id !== "string") continue;
+        const targetEntity = access.state.entities[id];
+        if (targetEntity?.kind === "npc" && access.state.room.scene.presentIds.includes(id) && !talkNpcIds.includes(id)) {
+          talkNpcIds.push(id);
+        }
+      }
+      if (
+        body.interject
+        && access.state.entities[body.interject]?.kind === "npc"
+        && access.state.room.scene.presentIds.includes(body.interject)
+        && !talkNpcIds.includes(body.interject)
+      ) {
+        talkNpcIds.push(body.interject);
+      }
+      const suspendedNpcIds: string[] = [];
       let sessionId = "";
       let opened: ConversationEvent | undefined;
       const out: ConversationEvent[] = [];
@@ -698,51 +808,148 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
       // 房间锁内：额度预留 → openOrReuse → host.run → 结算，全在同一把锁上。
       // 拒绝（额度不足/账本写失败）必须在 SSE 头之前返回，故先把锁内阶段的结果带出来。
       let denied = false;
-      await serializeTurn(roomId, async () => {
-        if (!(await reserveTurn())) { denied = true; return; }
-        try {
-          const r = await openOrReuse(roomId, actorId, access.state);
-          sessionId = r.sessionId;
-          opened = r.opened;
-          for await (const ev of host.run(r.sessionId, {
-            clientTurnId: body.clientTurnId,
-            ...(utterance ? { utterance } : {}),
-            ...(body.interject ? { interject: body.interject } : {}),
-            ...(body.auto ? { auto: true } : {}),
-            ...(access.userId ? { userId: access.userId } : {}),
-          })) out.push(ev);
-          // #104：结算与事件流同源——只有真的 committed 才记 committed；
-          // conversation.error（含插话/拒绝）按 failed；无 committed 也无 error 的提前结束按 unconfirmed。
-          if (charged && turnScope && ledger) {
-            const commitEv = out.find((e) => e.type === "conversation.committed");
-            const errored = out.some((e) => e.type === "conversation.error");
-            if (commitEv && commitEv.type === "conversation.committed") {
-              // conversation.* 不写 EventLog（无 Envelope seq），用回合号作为 committedSeq 供重放识别；
-              // 重放时 reserve 见到 committedSeq 即放行到 host 幂等缓存，不重复计费。
-              ledger.transition(turnScope, "committed", { committedSeq: commitEv.turn });
-              // #90：回合已提交后把会话快照原子落盘（独立文件，不进 EventLog）。
-              // 快照只是恢复投影，写失败只记日志，不影响已提交的世界真源。
-              const dataDir = deps.conversation?.dataDir;
-              if (dataDir) {
-                try {
-                  await saveSnapshot(sessionSnapshotPath(dataDir, roomId), host.exportSessions(roomId));
-                } catch (e) {
-                  console.warn(`[conversation] 保存房间 ${roomId} 会话快照失败（不影响已提交回合）：`, e instanceof Error ? e.message : e);
+      const acquireAbort = new AbortController();
+      const onClientClose = () => acquireAbort.abort();
+      req.raw.once("close", onClientClose);
+      try {
+        await serializeTurn(roomId, async () => {
+          // G4-B2：历史查重必须在额度预留和 host.seen 之前完成；两个入口共用归一化请求。
+          // committed 只允许复用 host 里可证明的原聊天；pending 只允许完成已有落盘重试批。
+          let b2Replay: "committed" | "pending" | undefined;
+          if (b2Recorder && utterance) {
+            // 与 adapter 使用同一份实名化后的 utterance；否则带展示名占位的同一请求
+            // 会在查重指纹与写入指纹之间产生假冲突。
+            const normalized = normalizeAutoAttemptBody({ utterance });
+            const request = normalized.ok
+              ? normalized.request
+              // 不合法的改文/目标仍要先查同 clientTurnId，防止借“新消息不合资格”绕开旧记录。
+              : { mode: "addressed" as const, target: "__invalid__", content: "__invalid__" };
+            const expectation: AutoAttemptExpectation = {
+              roomId, actorId, playerId: actorId, clientTurnId: body.clientTurnId, request,
+            };
+            let lookup;
+            try {
+              lookup = await b2Recorder.inspect(expectation);
+            } catch {
+              reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "判定历史读取失败，请稍后重试。" });
+              denied = true;
+              return;
+            }
+            if (lookup.kind === "conflict") {
+              reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "同一 clientTurnId 的判定请求与已登记记录不一致，请刷新或使用新的 clientTurnId。" });
+              denied = true;
+              return;
+            }
+            if (lookup.kind === "committed" && host.hasPendingFlushByRoom(roomId, actorId, body.clientTurnId)) {
+              // 最终批次已 append 但 flush 失败：仍优先完成同一落盘批次，绝不重判。
+              b2Replay = "pending";
+            } else if (lookup.kind === "committed") {
+              if (!host.hasCommittedByRoom(roomId, actorId, body.clientTurnId)) {
+                reply.code(409).send({
+                  ok: false, code: "E_PRECONDITION",
+                  message: "该 clientTurnId 的判定已提交，但会话快照不可用；请刷新或使用新的 clientTurnId，不能重判。",
+                });
+                denied = true;
+                return;
+              }
+              b2Replay = "committed";
+            } else if (lookup.kind === "pending") {
+              if (!host.hasPendingFlushByRoom(roomId, actorId, body.clientTurnId)) {
+                reply.code(409).send({
+                  ok: false, code: "E_PRECONDITION",
+                  message: "该 clientTurnId 的上一轮判定尚未完成，请使用新的 clientTurnId 重试；不会重复判定。",
+                });
+                denied = true;
+                return;
+              }
+              b2Replay = "pending";
+            }
+          }
+          if (!b2Replay && !(await reserveTurn())) { denied = true; return; }
+          try {
+            const r = await openOrReuse(roomId, actorId, access.state);
+            sessionId = r.sessionId;
+            opened = r.opened;
+            // B2 已提交重放直接命中 host 幂等缓存；不重新冻结/恢复 NPC 动作，保证重放零写入。
+            // pending 重放需要沿用上一轮遗留的 talk 租约，以便恢复成功后统一解冻。
+            if (b2Replay !== "committed") {
+              for (const npcId of talkNpcIds) {
+                const frozen = await deps.map.suspendNpcAction(roomId, npcId);
+                if (frozen) suspendedNpcIds.push(npcId);
+              }
+            }
+            for await (const ev of host.run(r.sessionId, {
+              clientTurnId: body.clientTurnId,
+              ...(utterance ? { utterance } : {}),
+              ...(body.interject ? { interject: body.interject } : {}),
+              ...(body.auto ? { auto: true } : {}),
+              ...(access.userId ? { userId: access.userId } : {}),
+            })) out.push(ev);
+            // #104：结算与事件流同源——只有真的 committed 才记 committed；
+            // conversation.error（含插话/拒绝）按 failed；无 committed 也无 error 的提前结束按 unconfirmed。
+            if (charged && turnScope && ledger) {
+              const commitEv = out.find((e) => e.type === "conversation.committed");
+              const errored = out.some((e) => e.type === "conversation.error");
+              if (commitEv && commitEv.type === "conversation.committed") {
+                // conversation.* 不写 EventLog（无 Envelope seq），用回合号作为 committedSeq 供重放识别；
+                // 重放时 reserve 见到 committedSeq 即放行到 host 幂等缓存，不重复计费。
+                ledger.transition(turnScope, "committed", { committedSeq: commitEv.turn });
+                // #90：回合已提交后把会话快照原子落盘（独立文件，不进 EventLog）。
+                // 快照只是恢复投影，写失败只记日志，不影响已提交的世界真源。
+                const dataDir = deps.conversation?.dataDir;
+                if (dataDir) {
+                  try {
+                    await saveSnapshot(sessionSnapshotPath(dataDir, roomId), host.exportSessions(roomId));
+                  } catch (e) {
+                    console.warn(`[conversation] 保存房间 ${roomId} 会话快照失败（不影响已提交回合）：`, e instanceof Error ? e.message : e);
+                  }
+                }
+              } else if (errored) ledger.transition(turnScope, "failed");
+              else if (body.auto && out.some((e) => e.type === "conversation.notice")) {
+                // 只限 auto 超上限：既没调模型也没写世界，不能按 unconfirmed 占额度。
+                // 审核拦截（blocked）也只回 notice，但那是真实发生过的一次审核调用，维持 unconfirmed 原语义。
+                ledger.transition(turnScope, "failed");
+              } else ledger.transition(turnScope, "unconfirmed");
+            }
+          } catch (e) {
+            // #104：异常路径按失败回收额度（未 committed），与 v1 /turns 的 catch 同口径；重放命中不结算
+            if (charged && turnScope && ledger) ledger.transition(turnScope, "failed");
+            caught = e;
+          } finally {
+            // 最终 append/落盘失败时 host 已留下待重试批次；此时不能先恢复 talk 租约，
+            // 否则恢复事件会推进 seq，导致同 ID 重试的 pending 批次 E_SEQ_GAP。
+            const keepFrozenForRetry = autoAttemptEnabled
+              && out.some((event) => event.type === "conversation.error" && event.retryable === true)
+              && host.hasPendingFlushByRoom(roomId, actorId, body.clientTurnId);
+            if (!keepFrozenForRetry && suspendedNpcIds.length > 0) {
+              let restoredAll = true;
+              for (const npcId of suspendedNpcIds) {
+                if (!(await deps.map.resumeNpcAction(roomId, npcId))) {
+                  restoredAll = false;
+                  console.warn(`[conversation] NPC ${npcId} 动作租约恢复失败`);
                 }
               }
-            } else if (errored) ledger.transition(turnScope, "failed");
-            else if (body.auto && out.some((e) => e.type === "conversation.notice")) {
-              // 只限 auto 超上限：既没调模型也没写世界，不能按 unconfirmed 占额度。
-              // 审核拦截（blocked）也只回 notice，但那是真实发生过的一次审核调用，维持 unconfirmed 原语义。
-              ledger.transition(turnScope, "failed");
-            } else ledger.transition(turnScope, "unconfirmed");
+              // committed 事件里的 state 是回合中途快照，含 talk 租约；全部恢复成功后才替换，
+              // 避免把仍有冻结 NPC 的状态当成“已恢复”下发。用新事件对象替换，不能改 host 缓存里的同一对象。
+              if (restoredAll) {
+                const snapshot = structuredClone(await deps.store.snapshot(roomId));
+                const idx = out.findIndex((e) => e.type === "conversation.committed");
+                const commitEv = idx >= 0 ? out[idx] : undefined;
+                if (commitEv && commitEv.type === "conversation.committed") {
+                  out[idx] = { ...commitEv, state: snapshot };
+                }
+              }
+            }
           }
-        } catch (e) {
-          // #104：异常路径按失败回收额度（未 committed），与 v1 /turns 的 catch 同口径；重放命中不结算
-          if (charged && turnScope && ledger) ledger.transition(turnScope, "failed");
-          caught = e;
+        }, acquireAbort.signal);
+      } catch (e) {
+        if (e instanceof RoomBusyError) {
+          return reply.code(409).send({ ok: false, code: "E_TURN_BUSY", message: e.message });
         }
-      });
+        throw e;
+      } finally {
+        req.raw.off("close", onClientClose);
+      }
       if (denied) return reply;
       reply.raw.writeHead(200, SSE_HEADERS);
       // #106：心跳注释行（SSE comment，前端 parseSsePart 会忽略）。与 gossip SSE 同口径，
@@ -750,11 +957,13 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
       // 前端无需额外超时检测：SSE 的 onUnconfirmed（正常 EOF 未收到 committed/error）已覆盖断流。
       const heartbeat = setInterval(() => reply.raw.write(": ping\n\n"), 15_000);
       heartbeat.unref?.();
+      let playerCommitted = false;
       try {
         if (caught !== undefined) throw caught;
         if (opened) sseWrite(reply.raw, opened.type, opened);
         // 与 /turns 同一口径：收齐后按最终状态脱敏再一次性写出（模型可能把真名写进台词）
         const committed = out.find((e) => e.type === "conversation.committed");
+        playerCommitted = Boolean(committed);
         let finalState = committed?.type === "conversation.committed" ? committed.state : access.state;
         // 与 v1 /turns 同一口径：先按回合结束后的状态解锁「玩家知道了谁的名字」，再算脱敏名单。
         // 否则玩家问「你叫什么」、对方答出真名的那一回合，答复仍会被遮成外貌占位名——表现上
@@ -771,7 +980,12 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             if (asked) learnedIds.add(asked);
             // 台词判定：交付里没有说话人标签，按「真名：内容」还原后复用 v1 的自报姓名规则；
             // 只统计玩家实际收到的 delivery（viewerSpeech 内含可见性过滤）。
-            for (const id of introducedPresentIds(snapshot, viewerSpeech(snapshot, actorId, out))) learnedIds.add(id);
+            const heard = viewerSpeech(snapshot, actorId, out);
+            for (const id of introducedPresentIds(snapshot, heard)) learnedIds.add(id);
+            // 玩家在问"另一个人"是谁：对方把名字说出来了，玩家就听见了（不必在场、不必自报）
+            if (isAskOtherNameInput(utterance?.content ?? "")) {
+              for (const id of mentionedNpcIds(snapshot, heard)) learnedIds.add(id);
+            }
             if (learnedIds.size > 0) {
               await deps.learnNpcNames(roomId, [...learnedIds]);
               finalState = await deps.store.snapshot(roomId);
@@ -785,14 +999,58 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         // BLOCKER-1：host.run 的事件是全量内部视图，下发前必须按已鉴权 viewer + 会话成员投影：
         // mental 永不下发，私聊只给目标本人，committed 的私忆/私有关系/GM 字段按可见性裁剪，最后再遮真名。
         const members = host.get(sessionId)?.participants ?? [actorId];
-        const visible = projectConversationEvents(out, actorId, members, deps.registry);
+        const visible = projectConversationEvents(out, actorId, members, deps.registry).map((ev) =>
+          ev.type === "conversation.committed"
+            ? { ...ev, proposals: projectProposalsForPlayer(ev.proposals) }
+            : ev,
+        );
         for (const ev of visible) sseWrite(reply.raw, ev.type, maskNamesDeep(ev, placeholders));
+        // NPC 自由对话：玩家这批事件已经写出去，再让在场 NPC 自己接着聊几轮（auto 回合）。
+        // 放在写完之后，是为了不让玩家多等一轮 LLM；每轮用当前状态重算占位名再脱敏。
+        // 房间能力可独立关闭自动续聊：关闭时玩家仍可主动与任意在场 NPC 对话。
+        const canAutoChat = deps.roomCapabilities?.(finalState).autoChat !== false;
+        const autoTurns = committed && !body.auto && canAutoChat ? deps.autoChat?.turns ?? 0 : 0;
+        if (autoTurns > 0) {
+          const presentNpcs = finalState.room.scene.presentIds.filter((id) => finalState.entities[id]?.kind === "npc");
+          if (presentNpcs.length >= (deps.autoChat?.minPresentNpcs ?? 2)) {
+            // 抢一把房间锁：auto 回合会写世界状态，不能和 tick/travel 交错；拿不到就这轮不聊。
+            const releaseAuto = deps.roomActivity ? deps.roomActivity.tryAcquire(roomId) : () => {};
+            if (releaseAuto) {
+              try {
+                for (let i = 0; i < autoTurns; i += 1) {
+                  const batch: ConversationEvent[] = [];
+                  for await (const ev of host.run(sessionId, { clientTurnId: `${body.clientTurnId}#auto${i}`, auto: true })) {
+                    batch.push(ev);
+                  }
+                  // 本批连一句都没说（全 silent）就停，不空转烧模型
+                  if (!batch.some((e) => e.type === "conversation.utterance")) break;
+                  const autoCommitted = batch.find((e) => e.type === "conversation.committed");
+                  if (autoCommitted?.type === "conversation.committed") finalState = autoCommitted.state;
+                  const autoPlaceholders = unknownPlaceholders(finalState, deps.appearance);
+                  const visibleAuto = projectConversationEvents(batch, actorId, members, deps.registry).map((ev) =>
+                    ev.type === "conversation.committed"
+                      ? { ...ev, proposals: projectProposalsForPlayer(ev.proposals) }
+                      : ev,
+                  );
+                  for (const ev of visibleAuto) sseWrite(reply.raw, ev.type, maskNamesDeep(ev, autoPlaceholders));
+                }
+              } catch (e) {
+                // auto 回合是"加映"：它失败不能把已经 committed 的玩家回合改写成 failed
+                console.warn(`[conversation] auto 回合失败，忽略：${roomId}`, e);
+              } finally {
+                releaseAuto();
+              }
+            }
+          }
+        }
       } catch (e) {
         const roomSyncFault = isRoomSyncFault(e);
         // #104：异常路径按失败回收额度（未 committed），与 v1 /turns 的 catch 同口径；重放命中不结算
         // #117：日志可能已替换（StoreCommitUnknownError）时记 unconfirmed；房间只是被冻结则按 failed 释放
         const uncertain = e instanceof StoreCommitUnknownError;
-        if (charged && turnScope && ledger) ledger.transition(turnScope, uncertain ? "unconfirmed" : "failed");
+        if (charged && turnScope && ledger && !playerCommitted) {
+          ledger.transition(turnScope, uncertain ? "unconfirmed" : "failed");
+        }
         const err: ConversationEvent = {
           type: "conversation.error", sessionId, code: roomSyncFault ? "E_STORE_FAULT" : "E_MODULE_FAULT",
           message: e instanceof Error ? e.message : String(e),
@@ -866,10 +1124,407 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     if (!(await roomGate(roomId, reply))) return reply;
     const access = await guardRoom(req, reply, deps, roomId, userIdOf);
     if (!access) return reply;
+    // 鉴权通过才记活跃：403 请求不应该让自动时钟/决策/气泡继续为这个房间烧 LLM。
+    deps.roomActivity?.touch(roomId);
     // 原始快照里带着实体真名：未认识的人必须在这里也脱敏，否则"服务端不下发真名"
     // 只是口号——新建房间就能从 /state 看光所有 NPC（审阅 P0-1）。
     // plot 的 GM 字段（forbidReveal/leakPoints/goal…）不能随 /state 下发（PR #147 审阅 P0）
     return maskNamesDeep(projectStateForPlayer(access.state), unknownPlaceholders(access.state, deps.appearance));
+  });
+
+  app.get("/api/v1/rooms/:roomId/story", async (req, reply) => {
+    const { roomId } = req.params as { roomId: string };
+    if (!(await roomGate(roomId, reply))) return reply;
+    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+    if (!access) return reply;
+    const { state, userId } = access;
+    const player = state.entities[playerOf(state, userId) ?? ""];
+    if (!hasClosedStacks(player)) {
+      return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
+    }
+    deps.roomActivity?.touch(roomId);
+    const investigation = closedInvestigation(player, state);
+    return maskNamesDeep({
+      ok: true, roomId, arcId: closedStacks.scenarioId, step: investigation.step,
+      route: String(player.attrs[closedStacks.keys.route] ?? ""), investigation,
+    }, unknownPlaceholders(state, deps.appearance));
+  });
+
+  /** 查看道具：只记录玩家实际检查过的证据，不推进、不调 Jev。 */
+  app.post("/api/v1/rooms/:roomId/story/inspect", async (req, reply) => {
+    const { roomId } = req.params as { roomId: string };
+    if (!(await roomGate(roomId, reply))) return reply;
+    const parsed = InspectBody.safeParse(req.body);
+    if (!parsed.success) return schemaError(zodMessage(parsed.error));
+    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+    if (!access || actionsPaused(reply)) return reply;
+    const arbiter = deps.arbiter;
+    if (!arbiter) return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "剧情服务暂不可用。" });
+    return safe(reply, async () => {
+      const leave = deps.roomActivity ? deps.roomActivity.tryAcquire(roomId) : () => {};
+      if (!leave) return reply.code(409).send({ ok: false, code: "E_TURN_BUSY", message: "房间正在处理另一个行动。" });
+      try {
+        const store = deps.store as Store & { load?: (roomId: string) => Promise<number> };
+        const expectedSeq = await store.load?.(roomId);
+        const state = await store.snapshot(roomId);
+        const player = state.entities[playerOf(state, access.userId) ?? ""];
+        if (!hasClosedStacks(player)) {
+          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
+        }
+        const out = inspectClosedStacks(state, player, parsed.data);
+        if (!out.ok) {
+          return reply.code(409).send({ ok: false, code: out.error?.code, message: out.error?.message });
+        }
+        if (out.proposals.length) {
+          const seq = expectedSeq ?? 0;
+          const result = await arbiter.apply(roomId, out.proposals, {
+            v: 1, id: `evt_story_inspect_${roomId}_${seq + 1}`, roomId, seq: seq + 1,
+            ts: Date.now(), actorId: player.id, type: "tick", payload: { propId: parsed.data.propId },
+          }, expectedSeq === undefined ? {} : { expectedSeq });
+          if (!result.ok) {
+            const code = result.error?.code ?? "E_PRECONDITION";
+            return reply.code(code === "E_STORE_FAULT" ? 503 : 409).send({
+              ok: false, code, message: "调查进度写入失败，请刷新后重试。",
+            });
+          }
+        }
+        const after = out.proposals.length ? await store.snapshot(roomId) : state;
+        const afterPlayer = after.entities[player.id];
+        return maskNamesDeep({
+          ok: true, investigation: closedInvestigation(afterPlayer ?? player, after), facts: out.facts ?? [],
+        }, unknownPlaceholders(after, deps.appearance));
+      } finally {
+        leave();
+      }
+    });
+  });
+
+  /**
+   * 显式“核对证据”：先做成员/步骤/地点/在场/证据可见性校验，再至多一次 Jev 调用。
+   * clientTurnId 兼作幂等键：同一请求重放直接返回当前权威进度，不重复判定/计费。
+   */
+  app.post("/api/v1/rooms/:roomId/story/verify", async (req, reply) => {
+    const { roomId } = req.params as { roomId: string };
+    if (!(await roomGate(roomId, reply))) return reply;
+    const parsed = VerifyBody.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send(schemaError(zodMessage(parsed.error)));
+    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+    if (!access || actionsPaused(reply)) return reply;
+    const arbiter = deps.arbiter;
+    if (!arbiter) return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "剧情服务暂不可用。" });
+    return safe(reply, async () => {
+      const leave = deps.roomActivity ? deps.roomActivity.tryAcquire(roomId) : () => {};
+      if (!leave) return reply.code(409).send({ ok: false, code: "E_TURN_BUSY", message: "房间正在处理另一个行动。" });
+      try {
+        const store = deps.store as Store & { load?: (roomId: string) => Promise<number> };
+        const expectedSeq = await store.load?.(roomId);
+        const state = await store.snapshot(roomId);
+        const player = state.entities[playerOf(state, access.userId) ?? ""];
+        if (!hasClosedStacks(player)) {
+          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
+        }
+        const expectation = {
+          roomId,
+          actorId: player.id,
+          playerId: player.id,
+          entry: "verify" as const,
+          clientTurnId: parsed.data.clientTurnId,
+          step: parsed.data.step,
+          target: parsed.data.target,
+          text: parsed.data.text,
+        };
+        // 回执必须先于“当前步骤/地点/Jev 可用性”检查：提交成功后步骤会变化、Jev 也可能暂时缺席，
+        // 但这都不应让已提交的请求重新判定或重复发奖。
+        const events = await store.events(roomId, 0);
+        const replay = inspectVerifyReceiptDetailed(
+          events,
+          player.attrs[VERIFY_RECEIPT_ATTR],
+          expectation,
+        );
+        if (replay.kind === "conflict") {
+          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: replay.message });
+        }
+        if (replay.kind === "v1") {
+          return maskNamesDeep({
+            ok: true,
+            accepted: replay.accepted,
+            replay: true,
+            investigation: closedInvestigation(player, state),
+            facts: replay.accepted
+              ? ["这次核对已经提交过，进度以存档为准。"]
+              : verifyFeedbackFacts(replay.feedback),
+          }, unknownPlaceholders(state, deps.appearance));
+        }
+        if (replay.kind === "v2") {
+          return maskNamesDeep({
+            ok: true,
+            accepted: replay.accepted,
+            result: replay.result,
+            replay: true,
+            investigation: closedInvestigation(player, state),
+            facts: replay.result === "complete"
+              ? [T3_REPLAY_FACT]
+              : t3ResultFacts(replay.result, replay.feedback),
+          }, unknownPlaceholders(state, deps.appearance));
+        }
+        const pre = verifyClosedStacksPreflight(state, player, parsed.data);
+        if (!pre.ok) {
+          return reply.code(409).send({ ok: false, code: pre.code, message: pre.message });
+        }
+        const task = pre.preflight.task;
+        const target = pre.preflight.target;
+        const profile = stepJudgeProfile(task.id);
+        let outcome: VerifyResult;
+        if (task.id === "t6") {
+          // t6 没有目标人物：只做显式推理核对，不走需要 target 的 profile 分支，
+          // 不调用 NPC 生成，也不写 NPC 许可/记忆。
+          if (parsed.data.target) {
+            return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这一步不需要找人对质，请直接核对证据。" });
+          }
+          if (!deps.storyJudge) {
+            return reply.code(503).send({
+              ok: false, code: "E_JEV_UNAVAILABLE", retryable: true,
+              message: "核对服务未配置，暂时无法判定；可以继续聊天。",
+            });
+          }
+          const decided = await decideT6Once(deps.storyJudge, {
+            task, evidence: pre.preflight.evidence, utterance: parsed.data.text,
+          });
+          if (!decided.ok) {
+            const mapped = decided.code === "timeout"
+              ? { status: 504, code: "E_JEV_TIMEOUT", message: "核对服务超时，进度未推进；可以重试或继续聊天。" }
+              : decided.code === "invalid_response"
+                ? { status: 409, code: "E_JEV_FORMAT", message: "核对服务返回了无法校验的结果，进度未推进；可以重试。" }
+                : { status: 503, code: "E_JEV_UNAVAILABLE", message: "核对服务暂时不可用，进度未推进；可以重试或继续聊天。" };
+            return reply.code(mapped.status).send({ ok: false, code: mapped.code, retryable: true, message: mapped.message });
+          }
+          const accepted = decided.transition.result === "complete";
+          const feedback = accepted ? undefined
+            : decided.transition.result === "clarify" ? "incomplete" as const : "rejected" as const;
+          outcome = {
+            ok: true,
+            accepted,
+            ...(accepted ? {} : { feedback }),
+            facts: accepted
+              ? [task.gateReply, task.reveal].filter((fact): fact is string => Boolean(fact))
+              : verifyFeedbackFacts(feedback!),
+            proposals: accepted ? proposeAccepted(player, state, task, undefined, pre.preflight.evidence) : [],
+          };
+        } else if (profile) {
+          if (!target || target.id !== profile.targetId || task.doneOnTalk !== profile.targetId) {
+            return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "请找当前行动指定的在场人物核对。" });
+          }
+          const pointsAttr = stepPointsAttrFor(profile.stepId);
+          const points = readStepPoints(profile.stepId, pointsAttr ? player.attrs[pointsAttr] : undefined);
+          if (!points.ok) {
+            return reply.code(409).send({ ok: false, code: points.code, message: points.message });
+          }
+          if (!deps.storyJudge) {
+            return reply.code(503).send({
+              ok: false, code: "E_JEV_UNAVAILABLE", retryable: true,
+              message: "核对服务未配置，暂时无法判定；可以继续聊天。",
+            });
+          }
+          const seq = expectedSeq ?? (events.at(-1)?.seq ?? 0);
+          const autoHistoryError = autoProgressHistoryError(events, roomId, player.id);
+          if (autoHistoryError) {
+            return reply.code(409).send({
+              ok: false, code: "E_PRECONDITION",
+              message: `${profile.stepId} 自动推进历史无法校验，不能继续核对；请刷新后重试。`,
+            });
+          }
+          // 显式与自动共用同一权威 EventLog 前序；状态与日志漂移时不能继续判词/写入。
+          const prior = stepPriorBefore(events, roomId, player.id, seq + 1, profile);
+          if (!prior.ok || !stepPriorMatchesState(prior.state, state, player.id, profile)) {
+            return reply.code(409).send({
+              ok: false, code: "E_PRECONDITION",
+              message: `${profile.stepId} 前序与权威事件日志不一致，不能继续核对；请刷新后重试。`,
+            });
+          }
+          const source = readT3BridgeSourceFrom(
+            { roomId, playerId: player.id, targetId: profile.targetId, locationId: task.doneAtLoc },
+            state, events, seq, deps.conversation?.host.getByRoom(roomId),
+          );
+          if (!source.ok) {
+            return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "剧情服务暂不可用。" });
+          }
+          const bridge = readT3BridgeHistoryForC3({ ...source.input, utterance: parsed.data.text });
+          const decided = await decideStep(
+            profile,
+            deps.storyJudge,
+            stepJudgeInput(profile, state, task, bridge.history, parsed.data.text),
+            points.points,
+          );
+          if (!decided.ok) {
+            const mapped = decided.code === "timeout"
+              ? { status: 504, code: "E_JEV_TIMEOUT", message: "核对服务超时，进度未推进；可以重试或继续聊天。" }
+              : decided.code === "invalid_response"
+                ? { status: 409, code: "E_JEV_FORMAT", message: "核对服务返回了无法校验的结果，进度未推进；可以重试。" }
+                : { status: 503, code: "E_JEV_UNAVAILABLE", message: "核对服务暂时不可用，进度未推进；可以重试或继续聊天。" };
+            return reply.code(mapped.status).send({ ok: false, code: mapped.code, retryable: true, message: mapped.message });
+          }
+          const transition = decided.transition;
+          if (profile.stepId === T3_STEP) {
+            const causeId = verifyCauseId(roomId, seq);
+            const cause = {
+              v: 1 as const, id: causeId, roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
+              type: "story.verify",
+              payload: { step: profile.stepId, clientTurnId: parsed.data.clientTurnId, target: profile.targetId },
+            };
+            let batch;
+            try {
+              batch = buildT3Batch({
+                expectation, player, state, task, target, prior: points.points, transition, cause: causeId,
+              });
+            } catch {
+              return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这轮核对无法形成可信批次；请刷新后重试。" });
+            }
+            const applied = await arbiter.apply(roomId, batch.proposals, cause,
+              expectedSeq === undefined ? {} : { expectedSeq });
+            if (!applied.ok) {
+              const code = applied.error?.code ?? "E_PRECONDITION";
+              return reply.code(code === "E_STORE_FAULT" ? 503 : 409).send({
+                ok: false, code, retryable: code !== "E_PRECONDITION",
+                message: "核对结果写入失败，进度未推进；请刷新后重试。",
+              });
+            }
+            for (const event of applied.events) deps.memory.ingest?.(event);
+            const after = await store.snapshot(roomId);
+            const afterPlayer = after.entities[player.id] ?? player;
+            const facts = batch.result === "complete"
+              ? [task.gateReply, task.testimony?.text ?? task.reveal].filter((fact): fact is string => Boolean(fact))
+              : t3ResultFacts(batch.result, batch.feedback);
+            return maskNamesDeep({
+              ok: true,
+              accepted: batch.result === "complete",
+              result: batch.result,
+              investigation: closedInvestigation(afterPlayer, after),
+              facts,
+            }, unknownPlaceholders(after, deps.appearance));
+          }
+          // t1/t2 等 G5a 步骤沿用 v1 回执（旧端可读），题面/解码/转移与自动路径一致。
+          const accepted = transition.result === "complete";
+          const feedback = accepted ? undefined
+            : transition.result === "clarify" ? "incomplete" as const : "rejected" as const;
+          outcome = {
+            ok: true,
+            accepted,
+            ...(accepted ? {} : { feedback }),
+            facts: accepted
+              ? [task.gateReply, task.testimony?.text ?? task.reveal].filter((fact): fact is string => Boolean(fact))
+              : verifyFeedbackFacts(feedback!),
+            proposals: accepted ? proposeAccepted(player, state, task, target, pre.preflight.evidence) : [],
+          };
+        } else {
+          if (!deps.storyJudge) {
+            return reply.code(503).send({
+              ok: false, code: "E_JEV_UNAVAILABLE", retryable: true,
+              message: "核对服务未配置，暂时无法判定；可以继续聊天。",
+            });
+          }
+          outcome = await verifyClosedStacks(state, player, parsed.data, { judge: deps.storyJudge }, pre.preflight);
+        }
+        if (!outcome.ok) {
+          const status = outcome.code === "E_JEV_TIMEOUT" ? 504 : outcome.code === "E_JEV_UNAVAILABLE" ? 503 : 409;
+          return reply.code(status).send({
+            ok: false, code: outcome.code, retryable: outcome.retryable === true, message: outcome.message,
+          });
+        }
+        if (!outcome.accepted && !outcome.feedback) {
+          return reply.code(500).send({ ok: false, code: "E_MODULE_FAULT", message: "核对结果缺少反馈码。" });
+        }
+        const receipt = verifyReceiptProposal(expectation, {
+          accepted: outcome.accepted === true,
+          ...(outcome.accepted === true ? {} : { feedback: outcome.feedback }),
+        });
+        // 成功：剧情提案 + 回执同一批 atomic apply；语义拒绝：只写回执，不推进、不发奖、不写记忆。
+        const proposals = [...(outcome.proposals ?? []), receipt.proposal];
+        const seq = expectedSeq ?? 0;
+        const result = await arbiter.apply(roomId, proposals, {
+          v: 1, id: verifyCauseId(roomId, seq), roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
+          type: "story.verify",
+          payload: {
+            step: parsed.data.step,
+            clientTurnId: parsed.data.clientTurnId,
+            ...(parsed.data.target ? { target: parsed.data.target } : {}),
+          },
+        }, expectedSeq === undefined ? {} : { expectedSeq });
+        if (!result.ok) {
+          const code = result.error?.code ?? "E_PRECONDITION";
+          return reply.code(code === "E_STORE_FAULT" ? 503 : 409).send({
+            ok: false, code, retryable: code !== "E_PRECONDITION",
+            message: "核对结果写入失败，进度未推进；请刷新后重试。",
+          });
+        }
+        // 与 conversation.step 的提交路径一致：只有真正 applied 的事件才进入 live memory。
+        // 拒绝批次只有回执，没有 memory.written；ingest 对它是 no-op，但仍按实际事件走。
+        for (const ev of result.events) deps.memory.ingest?.(ev);
+        const after = await store.snapshot(roomId);
+        return maskNamesDeep({
+          ok: true, accepted: outcome.accepted === true,
+          investigation: closedInvestigation(after.entities[player.id] ?? player, after),
+          facts: outcome.facts ?? [],
+        }, unknownPlaceholders(after, deps.appearance));
+      } finally {
+        leave();
+      }
+    });
+  });
+
+  /** 四个结局的显式确认：服务端核对选项、地点和证据，不做子串猜测。 */
+  app.post("/api/v1/rooms/:roomId/story/ending", async (req, reply) => {
+    const { roomId } = req.params as { roomId: string };
+    if (!(await roomGate(roomId, reply))) return reply;
+    const parsed = EndingBody.safeParse(req.body);
+    if (!parsed.success) return schemaError(zodMessage(parsed.error));
+    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+    if (!access || actionsPaused(reply)) return reply;
+    const arbiter = deps.arbiter;
+    if (!arbiter) return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "剧情服务暂不可用。" });
+    return safe(reply, async () => {
+      const leave = deps.roomActivity ? deps.roomActivity.tryAcquire(roomId) : () => {};
+      if (!leave) return reply.code(409).send({ ok: false, code: "E_TURN_BUSY", message: "房间正在处理另一个行动。" });
+      try {
+        const store = deps.store as Store & { load?: (roomId: string) => Promise<number> };
+        const expectedSeq = await store.load?.(roomId);
+        const state = await store.snapshot(roomId);
+        const player = state.entities[playerOf(state, access.userId) ?? ""];
+        if (!hasClosedStacks(player)) {
+          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
+        }
+        const causeId = `ending_${roomId}_${parsed.data.clientTurnId}`;
+        const replay = (await store.events(roomId, 0)).some((event) => event.causedBy === causeId);
+        if (replay) {
+          const investigation = closedInvestigation(player, state);
+          return maskNamesDeep({ ok: true, replay: true, investigation }, unknownPlaceholders(state, deps.appearance));
+        }
+        const out = endingClosedStacks(state, player, parsed.data);
+        if (!out.ok) {
+          return reply.code(409).send({ ok: false, code: out.error?.code, message: out.error?.message });
+        }
+        const seq = expectedSeq ?? 0;
+        const result = await arbiter.apply(roomId, out.proposals, {
+          v: 1, id: causeId, roomId, seq: seq + 1, ts: Date.now(), actorId: player.id,
+          type: "tick", payload: { choice: parsed.data.choice, clientTurnId: parsed.data.clientTurnId },
+        }, expectedSeq === undefined ? {} : { expectedSeq });
+        if (!result.ok) {
+          const code = result.error?.code ?? "E_PRECONDITION";
+          return reply.code(code === "E_STORE_FAULT" ? 503 : 409).send({
+            ok: false, code, retryable: code !== "E_PRECONDITION",
+            message: "结局写入失败，进度未推进；请刷新后重试。",
+          });
+        }
+        for (const ev of result.events) deps.memory.ingest?.(ev);
+        const after = await store.snapshot(roomId);
+        const chosen = closedEndings.find(({ id }) => id === parsed.data.choice);
+        return maskNamesDeep({
+          ok: true, ending: chosen ? { id: chosen.id, label: chosen.label, reply: chosen.reply } : undefined,
+          investigation: closedInvestigation(after.entities[player.id] ?? player, after),
+        }, unknownPlaceholders(after, deps.appearance));
+      } finally {
+        leave();
+      }
+    });
   });
 
   app.get("/api/v1/rooms/:roomId/events", async (req, reply) => {
@@ -894,7 +1549,8 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     // 秘密裁剪（PR #147 审阅 P0）：plot 事件剥 GM 字段，私忆只留 public 与玩家本人；
     // viewer 取服务端解析的玩家身份，不信任 query 里的 actorId。
     const visible = projectEventsForPlayer(events, playerOf(snapshot, access.userId));
-    return { events: maskNamesDeep(visible, placeholders), lastSeq: visible.length ? visible[visible.length - 1]!.seq : from };
+    // 分页游标用原始事件末 seq：被过滤的私忆/租约事件也占 seq，不能让客户端卡在同一段。
+    return { events: maskNamesDeep(visible, placeholders), lastSeq: allEvents.length ? allEvents[allEvents.length - 1]!.seq : from };
   });
 
   /** 一次行动 = 一条 SSE 流，事件名就是 TurnEvent.type */
@@ -920,7 +1576,28 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     // 幂等作用域：账号 + 房间 + 逻辑请求 ID（P1-1）。未登录（本地无 auth）不结算额度。
     const turnScope = userId ? { userId, roomId, clientTurnId: body.clientTurnId } : undefined;
 
-    // 额度结算（收敛稿 B1，docs/03 §5.2.10）：按逻辑请求预留，拒绝也在 SSE 头之前
+    // 先拿锁再写 SSE 头：等锁失败必须还能回普通 409，不能先宣布 200 流再反悔。
+    let leaveTurn: (() => void) | undefined;
+    const acquireAbort = new AbortController();
+    const onClientClose = () => acquireAbort.abort();
+    req.raw.once("close", onClientClose);
+    const abandonTurn = () => {
+      leaveTurn?.();
+      leaveTurn = undefined;
+      req.raw.off("close", onClientClose);
+    };
+    try {
+      leaveTurn = deps.roomActivity ? await deps.roomActivity.acquire(roomId, 30_000, acquireAbort.signal) : undefined;
+    } catch (e) {
+      req.raw.off("close", onClientClose);
+      if (e instanceof RoomBusyError) {
+        return reply.code(409).send({ ok: false, code: "E_TURN_BUSY", message: e.message });
+      }
+      throw e;
+    }
+
+    // 额度结算（收敛稿 B1，docs/03 §5.2.10）：拿锁成功后才 reserve。
+    // 等锁失败必须不留任何账本副作用；reserve 失败则释放锁再回 409/429。
     const ledger = userId ? deps.ledger : undefined;
     if (ledger && userId && turnScope) {
       const settings = deps.auth?.store.getSettings();
@@ -930,6 +1607,7 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         dailyLimit, actionsEnabled: settings?.actionsEnabled ?? true,
       });
       if (!reserved.ok) {
+        abandonTurn();
         const status = reserved.code === "E_RATE_LIMITED" ? 429 : 409;
         return reply.code(status).send({ ok: false, code: reserved.code, message: reserved.message, ...(reserved.committedSeq !== undefined ? { committedSeq: reserved.committedSeq } : {}) });
       }
@@ -938,10 +1616,10 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         await ledger.transitionDurable(turnScope, "running");
       } catch {
         ledger.transition(turnScope, "failed");
+        abandonTurn();
         return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "额度账本写入失败，行动未开始，可重试" });
       }
     }
-
     reply.raw.writeHead(200, {
       "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-cache, no-transform",
@@ -968,6 +1646,12 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         target && target.kind === "npc" && targetPresent
           ? unmaskTargetPlaceholder(body.input, targetPlaceholder, target.name)
           : body.input;
+      // D22：v1 回退路径同样在对话回合内冻结目标 NPC 的动作租约。
+      const talkNpcId = target && target.kind === "npc" && targetPresent ? target.id : undefined;
+      let suspendedTalkNpcId: string | undefined;
+      if (talkNpcId && typeof deps.map.suspendNpcAction === "function") {
+        if (await deps.map.suspendNpcAction(roomId, talkNpcId)) suspendedTalkNpcId = talkNpcId;
+      }
       const it = deps.turn.run({
         roomId,
         actorId: body.actorId,
@@ -981,9 +1665,26 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
       // 此时已经认识——遮住反而会出现"陌生人自我介绍"这种荒谬结果。
       // 所以先收齐事件，再用最终 patch 的 state 算一次名单，然后统一写出。
       const events: TurnEvent[] = [];
-      for await (const ev of it as AsyncIterable<TurnEvent>) {
-        events.push(ev);
-        if (ev.type === "turn.commit" || ev.type === "turn.error" || ev.type === "turn.rejected") break;
+      try {
+        for await (const ev of it as AsyncIterable<TurnEvent>) {
+          events.push(ev);
+          if (ev.type === "turn.commit" || ev.type === "turn.error" || ev.type === "turn.rejected") break;
+        }
+      } finally {
+        if (suspendedTalkNpcId && typeof deps.map.resumeNpcAction === "function") {
+          if (await deps.map.resumeNpcAction(roomId, suspendedTalkNpcId)) {
+            // turn.patch.state 是回合中途快照（含 talk 租约）；恢复后用最新状态替换。
+            // 替换成新事件对象，避免改到调用方缓存的事件对象。
+            const snapshot = structuredClone(await deps.store.snapshot(roomId));
+            const idx = events.findIndex((ev) => ev.type === "turn.patch");
+            const patch = idx >= 0 ? events[idx] : undefined;
+            if (patch && patch.type === "turn.patch") {
+              events[idx] = { ...patch, state: snapshot };
+            }
+          } else {
+            console.warn(`[turns] NPC ${suspendedTalkNpcId} 动作租约恢复失败`);
+          }
+        }
       }
       // 额度结算与事件流同源：只有真的提交了才记 committed，其余按失败/待核对处理
       committed = events.some((ev) => ev.type === "turn.commit");
@@ -1028,6 +1729,10 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
             })
             .join("\n");
           for (const id of introducedPresentIds(snapshot, speech)) learnedIds.add(id);
+          // 玩家在问"另一个人"是谁：对方把名字说出来了，玩家就听见了（不必在场、不必自报）
+          if (isAskOtherNameInput(body.input)) {
+            for (const id of mentionedNpcIds(snapshot, speech)) learnedIds.add(id);
+          }
           if (learnedIds.size > 0) {
             await deps.learnNpcNames(roomId, [...learnedIds]);
             finalState = await deps.store.snapshot(roomId);
@@ -1061,6 +1766,8 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         retryable: !committed && !roomSyncFault,
       });
     } finally {
+      leaveTurn?.();
+      req.raw.off("close", onClientClose);
       reply.raw.end();
     }
     return reply;
@@ -1198,7 +1905,19 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     const access = await guardRoom(req, reply, deps, roomId, userIdOf);
     if (!access) return reply;
     const q = req.query as { actorId?: string };
-    return safe(reply, () => deps.map.getMap(roomId, q.actorId));
+    deps.roomActivity?.touch(roomId);
+    return safe(reply, async () => {
+      const result = await deps.map.getMap(roomId, q.actorId);
+      if (!result.ok) return result;
+      // 气泡是纯氛围层：单独挂在 map 响应上，前端按 NPC 坐标贴到头顶。
+      // 气泡文本/说话人同样过遮罩：未认识的 NPC 只能显示外貌占位名（与 /state、/events 同口径）。
+      const fresh = await deps.store.snapshot(roomId);
+      const chatter = maskNamesDeep(
+        deps.ambient?.recent(roomId, fresh.room.scene.locId) ?? [],
+        unknownPlaceholders(fresh, deps.appearance),
+      );
+      return { ...result, map: { ...result.map, chatter } };
+    });
   });
 
   app.post("/api/v1/rooms/:roomId/map/travel", async (req, reply) => {
@@ -1209,7 +1928,25 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     const access = await guardRoom(req, reply, deps, roomId, userIdOf, { actorId: parsed.data.actorId });
     if (!access) return reply;
     if (actionsPaused(reply)) return reply;
-    return safe(reply, () => deps.map.travel(roomId, parsed.data.actorId, parsed.data.locId));
+    // 地图写操作必须和玩家回合/对话/自动时钟抢同一把房间锁，不能只做 isBusy 预检：
+    // 预检与真正写入之间还有调度窗口，玩家回合或时钟可以插进来。
+    return safe(reply, async () => {
+      let leave: (() => void) | undefined;
+      try {
+        leave = deps.roomActivity ? await deps.roomActivity.acquire(roomId, 30_000) : undefined;
+      } catch (e) {
+        if (e instanceof RoomBusyError) {
+          reply.code(409).send({ ok: false, code: "E_TURN_BUSY", message: e.message });
+          return;
+        }
+        throw e;
+      }
+      try {
+        return await deps.map.travel(roomId, parsed.data.actorId, parsed.data.locId);
+      } finally {
+        leave?.();
+      }
+    });
   });
 
   app.post("/api/v1/rooms/:roomId/map/tick", async (req, reply) => {
@@ -1220,11 +1957,86 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     const access = await guardRoom(req, reply, deps, roomId, userIdOf);
     if (!access) return reply;
     if (actionsPaused(reply)) return reply;
-    // viewer：出站事件按调用者自己的视角裁私忆（PR #149 P3）；未登录时由 MapService 回退到玩家角色
+    // 与 /turns、/conversation、自动时钟共用房间锁；只预检会被调度窗口穿透。
     const viewer = access.userId ? playerOf(access.state, access.userId) : undefined;
-    return safe(reply, () => deps.map.tick(roomId, { ...parsed.data, ...(viewer ? { viewer } : {}) }));
+    return safe(reply, async () => {
+      let leave: (() => void) | undefined;
+      try {
+        leave = deps.roomActivity ? await deps.roomActivity.acquire(roomId, 30_000) : undefined;
+      } catch (e) {
+        if (e instanceof RoomBusyError) {
+          reply.code(409).send({ ok: false, code: "E_TURN_BUSY", message: e.message });
+          return;
+        }
+        throw e;
+      }
+      try {
+        return await deps.map.tick(roomId, { ...parsed.data, ...(viewer ? { viewer } : {}) });
+      } finally {
+        leave?.();
+      }
+    });
   });
 
+  /**
+   * 推理板动作（3.9.0 / §5.2.13）：board / link / accuse。
+   * 与对话回合解耦——判定是纯函数，写入仍经 Arbiter（atomic，cause=tick）。
+   */
+  app.post("/api/v1/rooms/:roomId/deduction/:action", async (req, reply) => {
+    const { roomId, action } = req.params as { roomId: string; action: string };
+    if (!isDeductionAction(action)) {
+      return reply.code(400).send({ ok: false, code: "E_SCHEMA_INVALID", message: "action 只能是 board / link / accuse" });
+    }
+    if (!(await roomGate(roomId, reply))) return reply;
+    const parsed = DeductionBodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) return schemaError(zodMessage(parsed.error));
+    if (action === "accuse" && (!parsed.data.question || !parsed.data.answer)) {
+      return reply.code(400).send({ ok: false, code: "E_SCHEMA_INVALID", message: "accuse 需要 {question, answer}" });
+    }
+    const access = await guardRoom(req, reply, deps, roomId, userIdOf);
+    if (!access) return reply;
+    if (actionsPaused(reply)) return reply;
+    if (!deps.deduction) {
+      return reply.code(404).send({ ok: false, code: "E_TOOL_UNKNOWN", message: "推理板未装配" });
+    }
+    const viewer = access.userId ? playerOf(access.state, access.userId) : undefined;
+    // 内部异常（store/投影坏档等）必须回契约错误体，不能冒成 500（#165 P2-7）
+  let result: Awaited<ReturnType<typeof deps.deduction.run>>;
+  try {
+    result = await deps.deduction.run(roomId, action, parsed.data, viewer);
+  } catch (e) {
+    console.error("[deduction] route 执行失败", e);
+    return reply.code(503).send({ ok: false, code: "E_STORE_FAULT", message: "推理板服务暂时不可用，请稍后重试" });
+  }
+    if (!result.ok) {
+      const code = result.code ?? "E_TOOL_UNKNOWN";
+      const status =
+        code === "E_SCHEMA_INVALID"
+          ? 400
+          : code === "E_PRECONDITION"
+            ? 409
+            : code === "E_RATE_LIMITED"
+              ? 429
+              : code === "E_TOOL_NOT_FOUND" || code === "E_TOOL_UNKNOWN"
+                ? 404
+                : code === "E_SEQ_GAP" || code === "E_STORE_FAULT"
+                  ? 503
+                  : 500;
+      // 契约语义（#165 P2-1）：E_SEQ_GAP=可重试写入冲突；E_STORE_FAULT=存储故障；
+      // 其余内部错误 500，不再一律 404（404 表示"不存在"，客户端会误判）
+      const retryable = result.retryable === true || code === "E_SEQ_GAP" || code === "E_STORE_FAULT";
+      return reply
+        .code(status)
+        .send({ ok: false, code, message: result.message ?? "", ...(retryable ? { retryable: true } : {}) });
+    }
+    return {
+      ok: true,
+      facts: result.facts,
+      applied: result.applied,
+      board: result.board,
+      ...(result.warning ? { warning: result.warning } : {}),
+    };
+  });
   app.post("/api/v1/rooms/:roomId/map/dialogue", async (req, reply) => {
     const { roomId } = req.params as { roomId: string };
     if (!(await roomGate(roomId, reply))) return reply;
@@ -1233,9 +2045,10 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     const access = await guardRoom(req, reply, deps, roomId, userIdOf, { actorId: parsed.data.actorId });
     if (!access) return reply;
     if (actionsPaused(reply)) return reply;
-    return safe(reply, () =>
-      deps.map.openDialogue(roomId, parsed.data.actorId, parsed.data.sceneId, parsed.data.dialogueId),
-    );
+    // 场景对话只读快照 + 调导演，不产生落库提案（summary.proposals 未交 Arbiter），
+    // 因此不抢房间锁：否则一次 10–20s 的 LLM 会让玩家回合在 acquire 处排队/409。
+    // 若未来这里开始写世界状态，只把写操作包进 roomActivity.acquire，不要包整段 LLM。
+    return safe(reply, () => deps.map.openDialogue(roomId, parsed.data.actorId, parsed.data.sceneId, parsed.data.dialogueId));
   });
 
   app.post("/api/v1/map/drafts", (req, reply) => {

@@ -1,9 +1,249 @@
 # 更新日志
 
+## 未发布 — 闭架 G5a-2（t4/t5 对话推进与 t6 无 NPC 显式推理）
+
+- 新增 t4（老许/校医院）与 t5（顾青/教学楼）步骤判定 profile，复用严格 `decodeT12Answers`、`verdict`/`complete` 题形与 0.60/0.50 阈值，自动与显式同一题面/上下文/转移；t4 认可询问门锁/钥匙不匹配或法医对伤情/能否自己锁门的判断，区分求证“她能自己锁门吗”与断言“她肯定能自己锁门”，只问死亡时间/泛问法医不算；t5 认可追问配钥匙/登记字迹或部门钥匙使用/登记规则，不要求先说动机，纯动机“你为什么要私配钥匙”不算；题面不泄正式证词原句。
+- t4 任务提示与失败提示改为指向验伤/能否自锁，不预告结论；老许新增未许可引导 `bai_guide_time`，只问死亡时间时不编造、可请其改问伤情或能否自锁，仍保留“不凭口供定案”等旧投影与 G1a 断言。
+- 新增 `content/story/closed-stacks/closed-stacks-t6-reasoning.ts`：t6 走显式无目标推理，认可补录或合理质疑捐赠来源之一，拒绝纯复述/无依据指认/单独“少的那本是谁偷的”；上下文无 target/历史/NPC，不调 NPC、不写 NPC 许可或记忆、不写 testimony/known_evidence；显式 `/story/verify` 新增 t6 分支，需 `storyJudge`，沿用 v1 回执/重放/改文 409，接受只写玩家记忆与 step/证据。t6 reveal 与 `ev_donation_gap` 移除“旧书市场有人见过”提前泄露（t7 不变）。
+- 自动 t4/t5 复用 G5a-1 的 profile 链路：真实公开直问、pending、一次 Jev、EventLog prior/state 复核、complete 才挂正式许可、受限写原子终批（逐字台词+step/证据/证词/双方记忆+v2 自动成功记录）；`g4B2` 单独仍只消费 t3，默认关闭与配置面不变。旧 t1/t2 v1、t3 v2、自动 v2 记录跨步骤可读，显式/自动交错不重复推进/发奖。
+- 新增 `closed-stacks-g5a2.fixture.ts`、`closed-stacks-g5a2.test.ts`、`closed-stacks-g5a2-edge.test.ts`，覆盖真实 t1→t7 新房链路、t3 显式重启旧档→t4 显式→t5 自动→t6 显式、t3 自动记录后 t4 显式、t4/t5 显式缺证/错对象/坏包/超时/语义拒绝/重放、t4 自动输入与输出审核阻断/坏包 pending/最终 append 失败重试零新判定、t6 缺证/错对象/坏包/纯复述/只问谁偷拒绝与只写玩家记忆、无 NPC 许可/记忆、`/story` 提示与道具可达；同步更新 `closed-stacks-step-judge.test.ts`、`closed-stacks.test.ts` 的 profile/题面/上下文断言。
+- 真实网关探针（本地 opt-in，不入库）：同一新房经真实 HTTP、业务 LLM 与 Jev 完成 t1→t7，并在 t4/t5/t6 前插入真实负例（死亡时间/“她肯定能自己锁门”/泛问法医、纯动机、纯复述/“少的那本是谁偷的”）与自然追问；13 项断言全部通过，Jev 12 次/模型 11 次（含 2 次环境自动 NPC 闲聊调用，非剧情调用）、0 错误、无重试；审核环境未配置独立审核器仍为 Noop；脱敏时窗 2026-12-14 23:30:58.603–23:31:26.155 +08:00，结果另存仓库外交付目录。
+- 验证：`closed-stacks*`/`story-t3*`/`story-verify*` 52 文件 358 测试通过；全量双 worker 221 文件 1811 测试通过；`typecheck`、`check:contract`（10 项）、`g0-audit-probe --strict`（findings=0 notes=5）、`build:web`、`git diff --check` 均通过。未改 t3 冻结题面/阈值/历史/v2 回执、契约/13 op/事件/错误码、Web、静态提示词与版本；未 push/PR/部署/amend。
+
+## 未发布 — 闭架 G5a-1 R1（t1/t2 实时判定响应严校验）
+
+- 修复 t1/t2 实时判定松解码：`decodeT12Answers` 要求 `answers` 恰好 `verdict`/`complete`，`verdict` 为 `accept|reject` + 完整 `accept`/`reject` 有限 `[0,1]` 概率且和差 ≤0.01+eps、choice 为最大项；`complete` 必须为对象且 `noul` 有限 `[0,1]`；`type` 若存在须匹配、`confidence` 若存在须合法且不替代概率；缺项/多题/裸值/坏类型/越界/非法 type 一律 `invalid_response`，平局不推进，不再默补概率 1。
+- 自动与显式双入口坏包：显式返回 409 `E_JEV_FORMAT retryable=true`、零事件/零回执/零剧情写入，同 ID 合法后继续；自动保留 pending、不落语义拒绝/成功消费记录与 progress，同 ID 409 零重复判定、新 ID 继续。显式/自动均将技术错误与语义拒绝分离。
+- t1/t2 相关模型替身统一更新为真实网关形状（含 `scripts/g0-audit-probe.ts` 的 t1/t2 假响应），保留原业务断言；旧 v1/v2 回执兼容、t3 冻结题面/阈值、其余旧步与 legacy 解码器未改；同步修复 `closed-stacks-g5a1.test.ts` 末尾多余空行。
+- 测试：纯解码边界覆盖 reviewer 两例异常包及缺项/多题/裸值/坏类型/和差/最大项/平局/confidence/type；自动/显式 HTTP 覆盖 t1、t2 坏包不授权不写剧情及 pending/同 ID 语义；全量闭架、全量、typecheck、check:contract、G0 strict、diff --check 通过；同新房真实网关自动 t1→t2→t3 到 t4 成功（3 次 Jev、4 次 NPC 模型调用，审核 Noop，无重试；时窗随交付报告脱敏记录）。未改 t3/旧步阈值/契约/Web/引擎/审核/网关，未 push/PR/部署/amend。
+
+## 未发布 — 闭架 G5a-1（t1/t2 林静共享步骤判定与自动推进）
+
+- 新增 `content/story/closed-stacks/closed-stacks-step-judge.ts`：t1/t2 复用既有显式核对 verdict/complete 题形与 0.60/0.50 阈值，t1 判定“死者身份或今晚值班安排（‘你值班吗’不算、不预知姓名）”，t2 判定“备用钥匙保管归属或案发时段使用领用（保管/领用分清、不预知刷卡人）”，t3 复用冻结 candidate 题面/阈值/转移不变；题面不泄周文英/古籍部/17:25 等答案。
+- 自动与显式共用 `decideStep`、`stepJudgeInput`、同一上下文/解码/转移：说话人/目标安全称呼、地点、当前任务公开证据、本人已交付证词、最多 3 轮公开历史与本句原文；每次至多一次 Jev。`closed-stacks-knowledge` 的正式许可候选允许无 persona 的 NPC 在 preview 精确匹配时生成，陈默 t3 阶段/投影不变。
+- 服务端 t3 专用链路按 step profile 通用化（prior/batch/auto-plan/auto-progress/adapter/bridge，旧 t3 导出保留包装）；`g4C2b` 下 t1/t2/t3 共享 pending→一次判定→复核→许可/逐字交付→原子终批+v2 成功回执；`g4B2` 单独仍只消费 t3；默认关闭不变；自动/v2 记录格式与键算法不变，旧 v1/v2 显式与自动记录跨步骤可读。
+- 显式 `/story/verify` t1/t2 共享新判定与 prior/autoProgressHistoryError 检查，继续写 v1 回执（accepted/rejected/incomplete 与既有 facts）；t3 继续 v2；显式与自动交错不重复推进/发奖，旧 ID 同原文重放零判定零写入，改文 409，旧步新 ID 由 preflight 拒绝。
+- 新增 `closed-stacks-step-judge.test.ts`、`closed-stacks-g5a1.test.ts`、`closed-stacks-g5a1-explicit.test.ts`；覆盖工作证/钥匙板真实检查路径、t1→t2 自动逐字交付与 t2→t3 样板、显式/自动交错、跨步骤重放、缺证/私语/广播/错对象/否定/关键词/未审核不触发、Jev 超时 pending、占位/终批 append 失败、带快照/无快照重启、并发、审核拒绝、改写、沉默、默认关闭与仅 g4B2、六名其他 NPC 知识投影不含林静证词。
+- 验证：定向与全量双 worker、`typecheck`、`check:contract`、`git diff --check`；真实模型探针经游戏 HTTP 路由走业务 LLM/Jev 网关完成 t1/t2 显式正反例与自动 t1→t2 推进（结果见交付报告；环境未配置独立审核，审核为 Noop，未改审核/网关/密钥）。`CONVERSATION_PROMPT_VERSION`/`CONTRACT_VERSION`/13 op/事件/错误码/Web 未改；未 push/PR/部署/amend。
+
+## 未发布 — 闭架 G3.2b-C6-R1（同轮第三人公开插话不丢整轮）
+
+- 修复 `story-t3-bridge`：最近一轮中，同回合已验证的其他在场 active NPC 公开 `broadcast` / 公开 `addressed` 插话不再以 `other_speaker` 清空整轮；其投递/Memory 只作为提交完整性证据，不进入 Jev 语境。
+- 新增按 `speaker + utteranceId` 分组逐副本校验：参与者、公开通道、受众、调用目标、正文一致、长度、memoryId、memory owner、同房同 cause、seq 晚于玩家、与 EventLog 一一对应；私聊/混模式、自收或仅 action/notice、广播空正文、丢玩家正文、未知/重复收件人、伪造/缺记忆、重复/冲突副本、墓碑/非 NPC/陌生说话人、跨 cause/轮次、额外记忆均 fail-closed。`validateCommitInterval` 的 expected/last 扩到验证过的第三人 dialogue，原有回执/换场/非租约间隔屏障与 C2b 紧邻规则不变。
+- Jev 仍只收到玩家原话与陈默合法回答两行，`earlier=[]`；第三人正文、标签、动作、notice、私有元数据与进度不进入序列化 body。
+- 测试：真实 `createApp`/`registerRoutes`/`FileStore` + 受控 LLM 多人投递，红测在旧代码上 `other_speaker`/wire latest 缺失，修复后 latest 精确两行；覆盖广播/定向、正反序、私聊、重复/内容冲突/缺记忆/陌生说话人，以及真实 `OpenRouterDecisionsClient` + 虚拟 key/fetch 的序列化 body。另跑全闭架、全量、typecheck、contract、G0、diff --check。未改题面/阈值/Web/协议/引擎/其他任务，未用真实模型/网关，未进入 G4，未 push/PR/部署/amend。
+
+## 未发布 — 闭架 G3.2b-C5（Web 显式核对结果消费、原稿保护与手动重试）
+
+- Web `story-api` 的 `StorySubmit` 增加可选 `result` 五态（complete/partial/unchanged/clarify/conflict），保留无 result 的 v1 包（含旧 t3 回执）与 inspect/ending；新增带 HTTP 状态的 `StoryApiError`，把 409 房间忙与 409 前置失败区分开。
+- 新增 `story-verify` 纯协调层：身份/房间/步骤/目标/原文组成逻辑快照；只有“技术未确认且同一草稿”复用 clientTurnId，改文/改人/换步/换房/已确认语义（含拒绝）都换新 ID；同步双击闸门；`accepted` 只有 complete 可为 true，坏成功包不推进、不清稿；按 HTTP/code/retryable 分类技术失败与确定失败，不把所有 409 同类；只有 complete（或 v1 accepted）清原稿，partial/unchanged/clarify/conflict 保留原稿供继续核对。
+- `useInvestigation` 改为显式核对状态机：一次逻辑提交快照与草稿分离，仅内存；技术失败/坏成功包保留完全相同的 request 和“重试上次核对”，确定失败释放并刷新权威视图；`OperationOwnership` 以操作 token + 代次隔离，写开始即失效更早 GET、成功再失效，同代本人 finally 无条件释放而旧操作不能解新锁；房间/身份/启用切换、卸载、旧 GET/POST/finally 不污染；过期 GET 的成功和错误都不落地；不读 localStorage、不推导私有点、不自动调用 Jev。
+- `ChatPanel` 增加可访问的内联结果区（五态文案、replay 标注“上次结果”、partial 可继续核对、unchanged 不冒充错误、冲突中性、clarify 提醒说清对象），t3 提示改成“可以分次核对、普通聊天不判定、只有紧邻当前对象的一次公开直问可能作为追问上下文”，不再要求事实完整说全；`verifyActive` 时 contentless 不再遮挡输入；首发与重试统一用原始 request 对比点击时/完成时真实草稿（房间/身份/原步骤/实际 target/原文/选中对象），正常 complete 推进新步才清，partial 等保留；关闭核对模式不再隐式放弃，独立“放弃本次核对”保留输入且不自动 POST。
+- 真实链路测试：`story-verify-server.test.ts` 用真实 Web `verifyStory`→拦截 fetch→`createApp/registerRoutes/FileStore` HTTP→受控 judge，服务端已提交 partial 后丢响应，同 ID 重放零 judge/零事件，新 ID 才补齐 complete；核对 body clientTurnId、回执/证词不重复、状态被实际消费；另用真实 GET 校验 investigation 结构、真实 inspect 响应消费。纯函数测试覆盖五态/坏包/v1、ID 复用与新 ID、操作所有权（deferred）/旧 token 不解新锁、GET/读写顺序、错误分类、原稿快照清空时机。
+- 结构校验：`story-view-validate.ts` 校验 GET/verify 的 investigation 渲染必需结构（briefing、current 可为 null 的嵌套 props、evidence/showTo、verify/missing、endings、journal）；verify 成功必须有布尔 accepted，v1 仅允许省 result；坏包 phase unconfirmed/retryable true，同 ID 可手动重试并保留原稿。GET 刷新坏视图不落地；inspect/ending 共用 investigation 校验，ending 无 facts 的响应保持兼容。
+- 验证：定向、`build:web`、全量单 worker、typecheck、contract、G0 strict、git diff --check。未改后端/契约/题面/引擎/其他玩法，未引入依赖，未用真实模型/网络，未 push/PR/部署/amend。UI 自动点测未做（无 jsdom），结果区/模式切换以类型/构建/纯状态机/真实 HTTP 覆盖并在交付说明。
+
+## 未发布 — 闭架 G3.2b-C4（t3 旧判定/提示清理与 41 样本离线回归）
+
+- t3 数据清理：移除“17:25 借卡 + 复本一起说”的旧 failHint/gateGroups/verify 语义；共享 schema 仍要求这些字段，故 t3 改为安全阶段提示并明确标注“非判定用途”。title/detail/clue/reason 改为从保卫处校园卡记录自然追问“为什么刷你的卡 / 进侧门做什么”，不要求先猜复本、逐字复述或同轮说全。gateReply、testimony、reveal、真相、已解锁证据及必要私有知识中的“复本”保留。
+- legacy `verifyClosedStacks` 与 `buildVerifyQuestions` 对 t3 直接拒绝（E_PRECONDITION/显式异常），不再作为可调用旧判定退路；v1 旧存档重放、G3.1 纯函数历史对照、其他步骤旧判定与共享 schema 不变。
+- `/story/verify` 的 schema 失败改为真实 400（此前空 text 返回 200 包裹错误），零判定/零回执。
+- 离线 41 样本（`t3-cases.json` SHA256 `a8259db0...`) 用真实 createApp/FileStore/Arbiter、真实 /conversation、真实 OpenRouterDecisionsClient + 虚拟 key/fetch 跑完；T28 因 t2 yield + heldEvidence 在合法 t3 不可达，保留实际异常；T29/T30/T31/T32/T41 真实阻断；其余 35 例通过（5 例阻断 + 35 例通过 = 可适用 40/40），T28 单列不计入可适用口径；41 原始口径单列。
+- 验证：定向、全量单 worker、typecheck、contract、G0 strict、git diff --check；详见外部报告。
+
+## 未发布 — 闭架 G3.2b-C3-R1（定向复审：反馈与 v2 重放语义）
+
+- `story-t3-feedback.ts` 改为只从持久化 `result/feedback` 派生历史语义：partial_a 只记“用卡关系”方向、partial_b 只记“进去做什么”方向，均明确“该次没有产生正式证词”并指向另一方向；不再把“借卡/侧门/刷卡”打包成已问，也不替陈默发言。conflict 改为“这次的说法和现有线索有冲突，请核对借卡双方和刷卡记录”，不含 NPC 否认。
+- v2 回执重放不再一律返回 generic 提示：complete 只给已提交提示；partial/unchanged/clarify/conflict 用 `replay.result + replay.feedback` 与首次共用同一固定映射，按“该次核对”的历史语义返回原方向/安全反馈；investigation 仍按当前权威状态重算。partial 码缺失/错配不默认 A，只给中性提示。
+- 共享 preflight 不再拼 `knownEvidence/background`；旧题资料移到 `oldVerifyMaterials`，只由旧 t1/t2/t4 分支构造，t3 候选分支不读旧题上下文。路由候选标签改用桥接常量。
+- 补测试：真实 HTTP 的 A/B 先取后重复、X=reverse/deny prior=B、clarify、B hit/support miss；B→A 跨重启合齐；每种非 complete 结果同 ID 立即/覆盖后重放（含 t4）；complete 丢响应重启；真实旧 v1 accepted 批次；真实 /conversation 问卡→同原话 partial→紧接追问 wire、吃饭对照与纯 verify 无前文对照。旧全剧/回执/故障测试保留。
+- 资料更正：41 条旧样本固定在 `t3-cases.json`，SHA256 `a8259db07f9a0dd9869d13b6e1165b735e6358aa50a2f4f3547cb1cb93328a6a`；T28 因 t2 yield 不适用。二者留待下段，非本次；未调真实 Jev、未改 Web/Jev 题面/剧情真相/引擎/t45。
+
+## 未发布 — 闭架 G3.2b-C3（t3 单入口上线、v2 结果与桥接接线）
+
+- `/story/verify` 统一改用 `inspectVerifyReceiptDetailed`：v1 accepted/rejected 保持原语义；v2 同 ID 重放返回原 `result` 与 `accepted`（只有 complete 为 true），不再走 C1 的“遇 v2 一律 409”窄接口。同 ID 改原文/目标/步骤仍 409，零 Jev、零写入；v1 重放响应不含 `result`，旧客户端忽略新字段即可。
+- 从 `verifyClosedStacks` 抽出唯一共享 preflight（剧本、当前任务/非结局、玩家在场与地点、指定在场 active NPC、必需 heldEvidence 与 `showTo`、原话），先跑前置再按权威当前任务分支；只有 t3 且请求匹配才进入候选判定，其他任务保持旧问法与返回。
+- t3 候选接线复用同一房间锁、`expectedSeq`、状态快照、EventLog 与真实 host 会话副本；`readT3BridgeSourceFrom` 不再二次 tryAcquire。C2b 桥接最多最近 1 轮（earlier 空），当前原话只在 state.utterance 出现一次；冻结 `decideCandidate` 一次 → `transitionCandidate` → `buildT3Batch`，无旧 context/fallback/自动重试/多 NPC 判定。模型只看到六键 state 与 A/B/X/support 四题。
+- 仅一次 `Arbiter.apply(expectedSeq)`：partial 写点+末条 v2 回执；unchanged/clarify/conflict 只写回执保留点；complete 写 step t4、证据/证词、本人与陈默各一条记忆、非空点清空、末条回执；不额外拼 v1 回执。cause 为 `story.verify`，id 与构造时一致。失败保持原错误码/HTTP 语义，不落成拒绝回执。
+- 响应 v2 增加可选 `result` 五枚举；partial/unchanged/clarify/conflict 的 facts 只由固定安全映射生成，不显示点编号/分数/谜底并明确“该次没有产生正式证词”；complete 首次保留 gateReply 与正式证词，重放只给已提交提示；非 complete 的 v2 重放用原 result/feedback 返回历史方向。`CONTRACT_VERSION` 保持 4.0.0（无新 op/Envelope/错误码，旧客户端可忽略可选字段；v2 回执与桥接是内部行为）。
+- 验证：真实 `createApp`/`registerRoutes`/`FileStore`/`Arbiter` 的 t3 HTTP 测试覆盖 partial/complete、A→B、A/B 上下文、unchanged/clarify/conflict、v2 同 ID typed 重放、重启重放、改原文/目标/步骤、v1 旧 t3 回放、坏 points、无 judge/错误目标/房间锁/并发、timeout/unavailable/invalid、apply 失败重试、出站脱敏；另用真实 `OpenRouterDecisionsClient`+虚拟 key/fetch 拦截核对 wire 六键四题、单次调用与落库。受影响旧测试的 t3 替身按真实四题分派。定向、全量单 worker、typecheck、contract、G0 strict、diff --check。
+- 尚未覆盖：T20/T24 之外 41 样本与 T28 不适用，整表与真实 Jev 留待后续分段；C4/C5/C6/G4 未进入。
+
+## 未发布 — 闭架 G3.2b-C1（t3 私有进度、v2 回执与原子批次基础）
+
+- 新增私有玩家属性 `story_t3_points`（plr string secret hidden 默认空，`writableBy:"story.verify"`）：只表示本人 t3 已取得单点（空/A/B），不代表证据已展示、NPC 记忆或当前话题；真实读值仅允许缺省/空/A/B，其他 `E_PRECONDITION`，不能兜底；旧档缺值按空。与回执同口径在所有玩家可读出口剥离。
+- 新增 t3 专用回执 v2：键/作用域/指纹完全沿用 v1 派生与命名空间，另设 payload 版本；严格判别联合、≤512、step=t3、目标为剧本指定陈默、结果 complete/partial/unchanged/clarify/conflict，反馈码只能由结果与 partial 本轮新增单点派生，拒绝自由文本/概率/raw/证词/原话/无关字段。v1 读写固定不变，只给新 t3 构造器写 v2，单写不双写。
+- t3 原子批次基础：partial 只能本人空→A/B 恰一次且与反馈一致；complete 由 A+B 当轮或跨轮合齐，非空时清空恰一次、原空不写点，复用原 `proposeAccepted` 业务提案，末条回执；unchanged/clarify/conflict 只写回执保留原点；历史重放按批次当时 `from` 与批次前序 EventLog 重建的 points 判断，漏清/错清/重复/夹带拒绝，不拿现在最新 points 否定旧 partial。
+- C1-R1 修正 complete 证据重放：按 firstSeq 前真实 EventLog 重建本人/陈默的 step、points 与 `story_evidence`/`story_known_evidence`/`story_testimony`，用剧本 `task.yield`/`requires`/`testimony.id` 和真实 `mergeIds` 计算合并结果；原值有变化必须恰一条符合 owner/key/真实 from/精确 to 的 `attr.changed`，原值已足且不变必须零条。缺历史、漏旧 ID、重复、错人、伪造 from、无变化多写、夹带其他 ID、后续补写都不能救旧批次，一律 conflict。
+- 旧 `/story/verify` 窄接口只要本人已有 t3 v2 回执就安全 409（不论 clientTurnId），不把 v2 partial 当 rejected/accepted；C1 路由还不消费 v2，C3 再接完整结果接口。回滚注意：新档含新键时需恢复匹配的数据/代码版本，不声称旧二进制能安全处理新请求。`CONTRACT_VERSION 4.0.0`、13 op、Jev 调用时机、审核、SSE、玩法与时钟不变。
+- 验证：真实 createApp/FileStore/Arbiter 的 t3 points/v2 批次、A/B/AB、重复/冲突保留、重启/覆盖历史重放、改原文/目标/步骤、损坏值、异常批次、失败回滚与 v1/v2 同房隔离；C1-R1 另覆盖删三类证据之一/全部、三类之一/全部已存在、旧值保留、重启/后续变化、漏旧/夹带/伪造 from/错人/重复以及后续补写不能救旧批次。定向、全量单 worker、typecheck、contract、G0 strict、diff --check。
+
+## 未发布 — 闭架 G3.2a（显式核对回执与重放）
+
+- `/story/verify` 的幂等从“任意同 cause 即成功”改为**私有回执 + 请求指纹**：键按入口/房间/认证角色/`clientTurnId` 分区，指纹覆盖版本、作用域、`step`、`target`（缺省 null）与 `text`。同 ID 同请求才 `replay:true`；同 ID 改原文/目标/步骤返回 409 `E_PRECONDITION`，零 Jev、零写入；同文本换新 ID 是新动作。
+- 成功批次把剧情提案与回执放在同一次 Arbiter atomic apply；判定不通过/必需事实不全两类语义拒绝只写回执，不推进剧情、不写记忆、不发奖励。重放返回原 `accepted` 与固定反馈码语义，`investigation` 按当前权威状态重算，不重发奖励/证词/记忆。
+- 新增私有玩家属性 `story_verify_receipt`（secret/hidden，≤512 字符，只存版本/作用域摘要/键摘要/指纹/步骤/结果类别/反馈码）；最后一张覆盖，历史从 EventLog 的 applied `attr.changed.to` 重建。无回执旧档正常；旧 `verify_<room>_<id>` 成功缺指纹时 409 安全阻断。
+- registry 新增可选 `writableBy` 字段，同一规则覆盖 `attr.set` / `attr.delta` / `entity.create`：只有声明的 `cause.type` 能写保留属性；旧 registry 不写该字段行为不变，未声明键仍 `E_ATTR_UNKNOWN`。`schemaVersion` 仍为 2，`CONTRACT_VERSION 4.0.0` 不变。
+- 回执 cause 不再只做前缀判断：精确校验房间、规范前序号与时间字段，并要求首 seq=前序+1、整批连续、同房同发起者、回执唯一末条；accepted 必须恰有一次正确 step 推进、本人核对记忆与在场目标核对记忆，拒绝无关同批写入；rejected 只允许单条回执。
+- `story.verify` 的记忆代写只允许本人，或 `cause.payload.target` 指向的**在场** NPC 的 private 核对记忆；离场 NPC、其他玩家与 public 记忆均拒绝。未放宽 story/tick 命名空间。
+- 前置失败、未配置、超时、坏格式、存储失败不写语义回执，保留原错误码；提交成功但响应丢失可重放，提交前上游已调用但落库失败允许重试，可能重复计费。
+- 出站统一剥离回执：`/state`、`/events`、`turn.patch.state/ops`、map/travel、conversation 投影与调试快照不返回回执值/键摘要/指纹；事件 cause 改用独立 `story.verify.v1:` 命名空间，不携带私有键。
+- 验证：新增 G3.2a 真实 createApp/FileStore/Arbiter 成功、两类拒绝、覆盖后历史重放、重启、改请求 409、并发忙锁、跨房/权限、前置/技术/存储/seq 失败、旧 cause、伪造/坏回执与出站脱敏用例；G0 strict 的 `same-id-reject-replay` 转绿。13 op、`CONTRACT_VERSION 4.0.0`、Jev 调用时机、审核、SSE、玩法与时钟不变。
+
+## 未发布 — 闭架 V2 G2（消息分层 / 简化回复协议 / 陈默样板）
+
+- 陈默的预演许可仅解除同一证词关联的回避限制。直问和旁听按当轮投递分别渲染。本人历史用 JSON 记录已提交的发言、动作、模式、收件人称呼和轮次。格式错误重试仅补充格式指令，沿用原有次数与预算。
+
+- **消息分层**：NPC 请求改为消息数组——固定协议进稳定 `system`，动态可信信息单独一条 `system`，记忆/场景/历史/本轮进 `user` 数据层（最新玩家原文在最后一条 `user`），`assistant` 只放本人已提交台词。仍是每个 NPC 一次调用。
+- **简化回复协议**：`id`、`speaker`、掩护动作、系统提示由程序生成；默认回复对象与说话方式按本轮投递确定（直问沿用对方的方式，私信不会默认答成公开）；模型只选 `speak/think/silent`、台词、动作和确需的合法意图，不合法一律沉默。
+- **陈默样板**：`npc_closed_ma` 新增性格/关系/语气/压力与直问/旁听边界，按已交付证词切换；只写行为描述，不含示范台词与答案。`CONVERSATION_PROMPT_VERSION` → `2026-12-13.6`。
+- **G2 复审 A（投递边界与审核）**：非公开输入的回复封顶为“同方式回原说话人”，显式改公开/换人/换方式一律沉默、不回退公开；外层与 `utterance` 内层 `speaker` 任一伪造都拒绝。新增生产路由边界/审核用例（NPC 输出被拒、审核不可用、玩家输入拦截区分），提示词版本 → `2026-12-13.7`。
+- **G2 复审 A 补正**：sandbox 私信的 NPC 收件人收紧为本房有效的角色（`plr`/`npc`），地点/物品/墓碑/不存在一律拒绝（此前只查 `active`，地点实体也能“收信”）；玩家入口权限不变。补私信→显式 broadcast 用例的重启同 ID 重放断言（零新增调用、拒绝内容无残留、下一轮真正向老赵发问）。
+- **G2 复审 A 收尾**：NPC 私信收件人的身份真源改为本房 `state.entities`（必须存在、`active`、`plr`/`npc`），去掉“只凭在场名单放行”的回退；测试夹具补完整角色实体，新增“删实体但保留两份在场名单”的反例（`unknown_target`）。重启用例改为 `f = await restart(f, …)`，`finally` 只清理当前实例。
+- **G2-B（五态与事实边界）**：陈默 persona 改为数据驱动五态投影（正式>部分>普通；引导/后续追问是行为描述），只看已提交的证词/出示证据；`cast.goal` 不再直灌，改用 `story.json` 的安全 `motive` 与陈默阶段动机；固定协议新增事实来源边界（目击/人物/物证/手续/时间线须有来源，不凭空索要账本/物证，旁听不替答/抢话）。提示词版本 → `2026-12-13.8`。
+- **Sol 定向复审**：预演许可门禁正向要求 `visibility==="public" && requiresTarget`（广播点名本人/名单含本人不算直问）；追问权威段可自然改述、许可段必说原文标注为改述特例。提示词版本 → `2026-12-13.13`。
+- **Sol 独审三项**：预演许可改为候选门禁（默认完整无许可投影，只在真实直问且计划允许时整体换用）；裁剪不全的本人历史改为 `history_record` 形状；事实来源统一（含义/人物/时间/确定度/来源不可变，可自然改述），正式/追问裁掉答非所问压力策略。提示词版本 → `2026-12-13.12`。
+- **G2-B 复审**：当轮正式许可改为作用域预演（当前任务+本人+对应证词+本轮直问目标全匹配，id-only 输入，路由不暴露），从剧本真源投影必说/可说事实并独立成段；有许可时排除同一事实的旧回避；追问按本人陈述/未指名佐证/已独立证实区分；`ma_share_dorm` 收紧为“17:50 已回宿舍”；新增全段落与空白返回诊断测试。提示词版本 → `2026-12-13.10`。
+- **G2-B 返工**：陈默改为五种行为投影（普通/引导/部分披露/当轮正式/已交付后追问），引导按当前调查目标只换策略、当轮正式仅类型化预演输入、已交付后追问不再否认；部分披露只承认“看过刷卡记录”，不越权承认持卡/借卡；事实来源收紧到行动路线/时长/在场者/经手人/精确时刻，旁听复述带来源。提示词版本 → `2026-12-13.9`。
+
+## 未发布 — 闭架 V2 G1b（近期历史持久化 / 收件者隔离 / 去重）
+
+- **近期历史**：从 `WeakMap` 改为生产会话内部字段，随会话快照持久化（内部 version 1→2，v1 补空 `recent` 兼容）；最多 6 轮、每轮最多 128 条逐接收者 `Delivery`。重启后同一 `/conversation` 会话继续消费；历史只按真实 `to` 裁剪，whisper/dm 不外泄。
+- **notice 隔离**：玩家原话包在 `<player_input>`，动作/系统 notice 在外部标注；当前轮和历史同口径，notice 不再塞进玩家原话。
+- **场景去重**：`publicSceneText` 按 `speaker+utteranceId` 去掉多接收者副本；同文不同人/不同轮保留。
+- **证词单一投影**：正式证词只放 `authoritative`，`witnessed` 不重复；文案为“已确认优先”，不宣称每条核对晚于全部历史。`CONVERSATION_PROMPT_VERSION` → `2026-12-13.4`。
+- **验证**：G 定向 80 例 / 全量 158 files 1292 tests；`typecheck`、`check:contract` 10/10、`git diff --check`；G0 strict 只余已知同 ID 拒绝重判；真实网关跨重启 1+1 对话、Jev 1 次、同一 conv/turn 连续、历史去重 1 次。
+
+### 验证
+- 真实 createApp 路由落盘 → 关闭 → 重开 → 同会话重放/追问；快照写失败、损坏 recent、v1 旧档、跨房、并发、审核/落盘失败均有用例。
+
+### G1b 返工（称呼冻结 / 身份去重）
+- **称呼按收件者冻结**：说话人、目标与系统 notice 在投递时按收件者当时可知的称呼生成，随会话快照持久化；离场、改名、重启都不回退真名或裸 ID；旧 v2 副本没有冻结标签时按当前知识表重算，不把真名带回来。
+- **去重改按发言身份**：只按记忆记录 ID 关联同一次发言，投递副本与召回各留一份；不再按正文或截断到 500 字的文本去重，不同轮、不同说话人、不同来源的同文各自保留；旧副本没有 ID 时不猜，保留两份。
+- **内部字段不出站**：`speakerLabel`/`targetLabel`/`memoryId` 是引擎内部可选字段，公开 API/SSE 剥离；称呼来源与历史身份过滤的提示词生成语义变化，`CONVERSATION_PROMPT_VERSION` → `2026-12-13.5`，公开契约不变。
+
+
+## 退役《空白页》
+
+- 移除原主线、独立短篇和 b4 剧情门，保留通用 Jev 客户端。
+- 停止续玩带有退役剧情标记的房间，存档文件保留，可配合 Git 中的旧版本读取。
+- 契约 4.0.0 将剧情端点收口为《闭架》调查接口。
+
+
+## 《闭架》剧情整合
+
+- 合入 PR #167 的原始提交 `168d238b`，在合并提交中适配当前地图、对话栏与存档。
+- 新游戏开放《闭架》，包含十五步事实调查、室内线索、固定 NPC 回应与四个结局。
+- 调查进度通过 Arbiter 保存，已有房间仍按其剧情标记续玩。
+- 契约 3.14.0 新增 `POST /story`，并为 `GET /story` 增加可选调查视图。
+
 按合并到 `main` 的日期记录。提交 sha 可在 `git log` 中查；跨系统协议版本以 `CONTRACT_VERSION` 为准（产品版本见 `package.json`，当前 0.0.1）。
 
 版本与 tag 对应：`v0.1.0` M0 骨架 → `v0.1.1` 引擎 3.0.0 → `v0.1.2` 审核/锚定 → `v0.2.0` 地图 v0.2 → `v0.3.0` 前端体验与运行时模型接入（PR #2）→ `v0.4.0` 记忆子系统 3.1.0 + 地图交互/图鉴 registry 收口（PR #4/#5）→ `v0.5.0` issue #1/#3/#7/#8 批量落地（PR #9–#13）→ `v0.5.1` 三条 issue 修复（PR #22–#24）→ `v0.5.2` 记忆可信边界 / 404 守卫 / tick 原子 / 部署边界（PR #43–#45，CONTRACT 3.3.0）→ `v0.5.3` Turn 幂等（PR #50）→ `v0.5.4` NPC 认识与名字解锁 + 地图出站脱敏/档案收窄（PR #52/#55/#56，CONTRACT 3.4.1）→ `v0.5.5`（候选版本号，尚未打 tag；发版时决定）简易用户系统 + 房间授权/行动额度（PR #72，merge 840e9c5，CONTRACT 3.5.0）→ `dev/v2` 群聊/微信八卦（PR #51，merge 02a3318）已合入 main（CONTRACT 3.6.0，13 op）→ `v0.5.6`（候选版本号，尚未打 tag；发版时决定）PR #123 打回修复批（14 commits，CONTRACT 3.6.0 不变）→ `v0.6.0` dev/v2 群聊 + 开放 issue 收口 + 像素 UI（PR #144 / #149 / #148，CONTRACT 3.6.2 → 3.8.0）。
 
+
+
+#### 试玩反馈修复（候选行动）
+
+- talk 候选改成「指名对象」：点一下只切换对话对象并聚焦输入框，不再把「和店主说话」本身当台词发出去（此前会记录成「对马骁说：和店主说话」）。
+- 候选的定向目标跟着候选走（`Suggestion.actorId` → `Candidate.actorId`），不再一律沿用当前对话对象。
+- 未认识 NPC 的外貌占位名在候选里取身份词（「围着围裙、袖口沾着油渍的店主」→「店主」），避免候选条出现二十字长句。
+
+#### 复审遗留技术项（本轮）
+
+- `RoomActivity.acquire` 改为等待者队列：房间释放时唤醒，不再 5ms 轮询；超时/取消仍抛 `RoomBusyError`。
+- `SimClock.beforeTick`（NPC 自由活动决策）加 `roomTimeoutMs` 上限：决策挂起时本拍放弃决策并推进时间，`beating` 不会永久卡住。
+- `SimClock` 新增 `telemetry()`（`stuckRooms` + 累计 `stuckTicks`），卡死只在“本轮首次”计数并告警一次，不再每拍刷日志；`stop()` 一并清零。
+- `content/sim/policy.json` 校验失败时告警带出 `issues[].path`，措辞改为「sim 功能按缺省关闭」（拼错单个键不再误报成“行动点功能关闭”）。
+- `hud-stats` 头部注释与新判定（key 优先、label 兼容旧服务端）对齐。
+
+### 试玩反馈修复（NPC 自主对话）
+- v2 会话：`content/sim/policy.json` 新增 `chat{enabled,autoTurns,minPresentNpcs}`；玩家回合写完后，同一条 SSE 里让在场 NPC 自动再聊 `autoTurns` 轮（写完之后才跑，不额外增加玩家等待）。
+- 引擎：`auto` 回合豁免 `minReplyIntervalMs`（真正的上限仍是 `maxAutoRounds` 与每小时条数/调用上限）；提示词在「玩家没接话」时允许 NPC 主动开口，并要求用 broadcast 让在场者（含玩家）都能听见。
+- `CONVERSATION_PROMPT_VERSION` `2026-11-21.1` → `2026-11-24.1`（提示词静态段与动态段都有改动）。
+
+## 未发布 — 试玩合并 #153、#154、#157、#165
+
+- 以 `main@f386b54` 为基线，先合模拟玩法与 NPC 气泡，再合 Windows 运行修复，最后接入《空白页》和推理板。
+- 保留 v1/v2 行动点、按用途选择模型和剧情提案过滤。右侧候选行动沿用指名逻辑，实际发送前检查说话距离。
+- 合并版契约为 3.13.0，同时保留面板字段与错误码两项检查。
+- macOS 验证：153 个文件、1269 项测试通过，类型检查、10 项契约检查和 Web 构建通过。
+## 未发布 — NPC 气泡独立模型档（CONTRACT 3.12.0）
+
+- `LlmPurpose` 增加 `"ambient"`；`content/llm/routes.json` 可给气泡单独配模型 / `max_tokens` / 温度 / 超时。默认 `{ "maxTokens": 200 }`，不配也沿用默认模型。
+- `apps/server/src/ambient-chat.ts` 的气泡调用从 `purpose:"turn"` 改为 `"ambient"`。
+
+## 未发布 — v2 会话行动点 + 内容层世界观进 v2（CONTRACT 3.11.0）
+
+### 修复（试玩反馈：NPC 之间的名字）
+
+- 出站遮罩：`叫<真名>` 改写为判断句「是<外貌/序号占位名>」，不再出现「叫抱着一摞校刊的女生」这类病句（`apps/server/src/view-names.ts`）。
+- 姓名解锁新增第三条来源：玩家问「另外一个叫什么 / 旁边那位是谁」时，NPC 台词里说出的其他未认识 NPC 名字也算听到（不要求在场、不要求自报），下一回合起用真名（`apps/server/src/name-unlock.ts` + v1/v2 两条路由接线）。
+- 验证：tsc 0；vitest 137 文件/1111 例；contract 9/9（3.11.0）。
+
+> 收 #153 复审里「未真正闭环」的四项；不改 op 语义、不改世界状态结构。
+
+- **行动点在默认路径（v2 `/conversation`）生效**：`ConversationHostV2` 接 `actionPolicy`（与 v1 `TurnActionPolicy` 同源，键名来自 `content/sim/policy.json`）。玩家每回合先扣点、余额不足整批拒绝（`E_PRECONDITION` + `conversation.error`），不调模型、不落库；旧存档没有 `action_points` 时不扣也不拦。文案由 `ConversationPolicy.messages.actionPointsInsufficient` 提供（`{now}`/`{cost}`），前端 HUD 在 v2 也显示行动点。
+- **内容层世界观（`content/lorebook.json`）进 v2 提示词**：`NpcAgent` 新增 `worldInfo` 钩子，与 v1 `DefaultTurn` 共用同一份选择逻辑（作者注进静态段首、关键词条目追加在静态段末尾，前缀仍可被 KV 缓存）；匹配文本 = 本轮听到的话 + 地点名 + 在场者名字。
+- **`npc-decision` 补 user 消息**：部分 OpenAI 兼容网关在只有 system 时会续写协议文本；现在补一条「请从上面的选项里选一个，只输出 JSON」。
+- **`time.advance` 的 `ticks` 口径统一为 1..8**：`packages/engine/src/arbiter.ops.ts` 与 zod（`TimeAdvanceArgsSchema`）对齐；「跳到指定 phase」的内部 0 不受影响；`docs/05` 不再与实现漂移。
+
+验证：`typecheck` 0；`npm test` 见 CI/本地；`check:contract` 9/9（CONTRACT_VERSION=3.11.0）。
+
+## 未发布 — 按用途的模型路由（CONTRACT 3.10.0）
+
+> 网关按 `LlmRequest.purpose` 选模型与预算；新增 `content/llm/routes.json`。不改 op、不改世界状态。
+
+### 新增
+- `LlmPurpose`（`turn` / `conversation` / `decision` / `canonize`）与 `LlmRequest.purpose?`：引擎只声明“这是什么调用”，模型/预算由部署配置决定。
+- `content/llm/routes.json`：按用途覆盖 `model` / `maxTokens`（下限，只抬不压）/ `temperature` / `timeoutMs` / `extra`（如 `reasoning_effort`）；缺文件或坏配置降级为默认并告警。
+- 交互回合与结构化决策可指到非思考模型，后台总结指到思考模型；思考型模型的预算与超时按用途放大，不必改代码。
+
+### 验证
+- `npm run typecheck` 0 错；`npx vitest run` 134 文件/1101 例全过；`npm run check:contract` 9/9（3.10.0）。
+
+### 已知边界
+- 路由只作用于 `OpenAiCompatClient`；离线叙述器与独立端点的审核器不受影响。
+- `maxTokens` 是下限不是硬上限：调用方的截断重试仍可放大。
+- 启动时读取一次，改配置需重启服务端。
+
+## 未发布 — sim-v2 第一步：行动点 + NPC 动作租约 + 自动时钟
+
+> 时间骨架；只新增可选展示字段（`ViewPatch.panels[].key`）并 minor bump 到 CONTRACT 3.9.0，所有状态变更仍走 Proposal → Arbiter。
+
+### 新增
+- **行动点**：`content/registry/attrs.json` 新增 `action_points`（plr，0..6，默认 6）。`TurnDeps.actionPolicy` 可按内容配置启用；不足时 `E_PRECONDITION` 且不调模型，扣点 `attr.delta{mustKeep:true}` 与回合提案同批 atomic，失败不扣。参数在 `content/sim/policy.json`。**生效范围：只接 v1 `/turns` 的 `Turn`；v2 `/conversation` 是对话模式，不消耗行动点。**
+- **NPC 动作租约**：`sim_lease`（npc，JSON 字符串，visibility self）。map 模块 tick 按“移动占 1 tick / 原地停留 2 tick / 租约未到期不接新动作 / phase 变化重排”维护，自动 tick 不会让 NPC 每拍重新决策。
+- **自动时钟**：`apps/server/src/sim-clock.ts`，默认关闭；只推 `time.advance{ticks}`，到 `maxTick` 停下等玩家 `advance`，不替玩家切 phase。
+- **推进时段回满**：`advance:true` 时在同一批里把玩家行动点回满。
+- **租约不出站**：`sim_lease` 是引擎内部属性，`projectStateForPlayer` 在任何玩家出站通道（`/state`、`/events`、`turn.patch.state`）统一剥掉；`docs/03` 的 issue #74 口径同步注明该唯一例外。
+- **房间活动锁**：新增 `RoomActivity`，v1 `/turns` 与 v2 `/conversation` 执行期间标记房间忙；自动时钟拿不到锁就跳过，玩家回合在时钟本拍进行时等待其结束（最多 30s，客户端断开即取消），等不到锁时在 SSE 头之前返回 409 `E_TURN_BUSY`；`/map/tick` 与 `/map/travel` 忙时同样返回 409，时间推进不再与回合交错；`/map/dialogue` 是只读路径，不抢锁，避免 10–20s 的场景对话 LLM 把玩家回合堵在 acquire。
+- **NPC 自由活动（WorldX 感知/菜单/单选决策）**：`apps/server/src/npc-decision.ts` + `content/sim/policy.json` 的 `decision` 段；自动时钟每拍挑空闲 NPC，投影公开感知（地点/时段/在场者），只给“留下 + 相邻地点”编号菜单，模型回 `{"choice":N}` 后写 `sim_lease`；移动仍由 map tick 执行。默认关闭，受 `maxPerBeat/intervalTicks/hourlyCalls` 限制，坏输出走确定性 fallback。
+- **作者注 / 关键词世界设定（SillyTavern 内容层）**：`content/lorebook.json` + `apps/server/src/lorebook.ts`；`buildTurnPrompt` 新增可选 `authorNote` 与 `worldInfo`，只把命中当前输入/地点/在场者的条目注入提示词，不改 op、不让 LLM 直写状态。`PROMPT_VERSION` bump 到 `2026-11-22.1`。**生效范围：只接 v1 `/turns`；v2 `/conversation` 的 NPC 提示词暂未注入 lorebook/作者注。**
+- **复审 P2/P3 收口**：talk 租约过期/跨 phase 不再先写一条清空再写新租约，改为一次 `attr.set` 覆盖；NPC 决策在写租约前重读 phase，跨 phase 直接放弃；HUD 同时按 `key` 与中文 label 识别行动点；`talkLeaseTicks` 文档明确为顶层字段；`projectProposalsForPlayer` 把 `attr.set sim_lease` 也从回合提案/对话提交提案中剥掉；`docs/06` 明确房间锁是进程内计数，只支持单进程单写者部署。`sim_lease` 的 JSON 校验与 `clockIndex` 抽到 `content/modules/map/lease.ts`，模块与 server 共用同一份字段定义；`travel` 路径可达但模块没走动改报 `E_PRECONDITION`（行动点照退），不再误报 `E_NOT_ADJACENT`。`sim-clock` 对“超时后底层仍不结束”的房间记录 `stuckSince` 并提供 `stuckRooms()` 查询已锁时长；`projectProposalsForPlayer` 对 `entity.update` 的 `attrs` 做防御性剥离；`ViewPatch.panels[].key` 作为新增可选字段把 `CONTRACT_VERSION` minor bump 到 3.9.0（docs/03 §10.29）；v1 SSE `turn.patch.ops` 与 `/events` 的 `turn.patch` envelope 都改走 `projectProposalsForPlayer`，前端 `E_TURN_BUSY` 文案改为“房间正忙（回合或时间推进进行中）”。
+- **对话打断 NPC 动作（D22）**：`/conversation` 的 target/interject 或 v1 `/turns` 的 `targetNpcId` 命中正在行动的 NPC 时，服务端把 `sim_lease` 冻结为 `{action:"talk",resume:原租约}`（空闲 NPC 也写 talk，防止对话途中被自动 tick 起新动作）；map tick 跳过 talk，回合结束（含异常）恢复原租约并继续剩余占用；talk 跨 phase 视为过期清空，并带 `expiresAt` 超时兜底（默认 12 tick），避免崩溃后永久冻结；`sim-clock.stop()` 清空卡死房间快照；场景对话若产生未落库提案会 warn，避免“对话有提案却被静默丢弃”不可观测。
+
+### 验证
+- `npm run typecheck` 0 错；`npx vitest run` 134 文件/1092 例全过；`npm run check:contract` 9/9（3.9.0）。
+- 新增 `turn.action-points.test.ts`（含 FileStore 重启探针）、`sim-clock.test.ts`、`sim.policy.test.ts`，map 模块补租约/停留/跨 phase/超时用例，对话路由补数组 target、v1 `/turns` 与恢复失败不冒充已恢复的用例。
+
+### 已知边界
+- `travel` 可达性预检改用 `content/modules/map/path.ts` 的同一套 BFS（多跳合法）：不可达在回合前直接 `E_NOT_ADJACENT`，不跑 Turn、不扣行动点；“可达但模块没走动”的异常路径会提交并扣点，随后按前后快照差额退还并返回 `E_PRECONDITION`。
+- 旧存档没有 `action_points` 时不强制扣点；自动时钟与 NPC 自由活动默认关闭，需在 `content/sim/policy.json` 显式开启（本地试玩分支已开启）。
+- 房间活动锁覆盖 `/turns`、`/conversation`、自动时钟与地图 HTTP 写入口；锁是进程内计数，只支持 `data/` 单进程单写者部署，多进程/多 worker 不在支持范围；直接调用 `MapService.tick` 的运维/测试脚本仍不在锁内（服务层是可信调用）。底层 tick 超过超时仍不 settle 时只告警、保持房间锁定（宁可 409 也不让两份写入交错）；v1 `/turns` 的额度预留移到拿锁成功之后，等锁失败不再留下账本记录。
+- 单房间 tick 超过 30s 时只停止等待、不取消底层执行；在该 Promise settle 前，同房间的后续拍会跳过，避免重复排队。
+
+### 试玩反馈修复
+
+> 依据试玩反馈修的表现层/内容层问题；不改契约、不新增 op、不改引擎。
+
+- **点图鉴回来被送回楼外**：室内标记 `inside` 原本是 `ChatPanel` 本地 state，切 tab 会卸载组件（`key={tab}`）而丢失，回来就落到大地图。现在 `insideSceneId` 提升到 `App`，跨 tab 保留，`resetRoomUi` 时清空。
+- **小地图传送后场景不变**：`App.refreshState()` 原来只补 `view.position.actors` 的名字，不更新 locId/name/exits；`travel` 只返回 `{scene,events,map}`，也不带 ViewPatch。现在用 `positionFromState(state, actorId)` 整体重建位置（依赖数组补 `actorId`）。
+- **候选行动里不该出现「去操场」**：`suggestions.ts` 的候选池只保留在场 NPC 的对话；开局剧本 `kind:"move"` 的建议也在 `App` 过滤。走哪扇门、去哪一律由玩家点地图/门。
+- **行动点耗尽后卡死**：行动点为 0 时 travel 被 `Turn` 以 `E_PRECONDITION` 拒绝，而「推进时段」入口原来只在地图面板。现在聊天区在行动点为 0 时显示提示条与「推进时段」按钮（`App.restPhase` → `map.tick{advance}` 回满），行动点判定以权威 `state` 为准，tick 后同步回写面板行。
+- **NPC 自由行动不运行**：`content/sim/policy.json` 里 `clock.enabled` 与 `decision.enabled` 双关，而 `NpcDecisionService` 唯一入口是 `SimClock.beforeTick`。现在两者开启（45s/拍、只推 tick 不切 phase；每 2 tick 决策一次、每拍最多 2 人、每小时 12 次）。
+- **NPC 瞬移**：`content/modules/map/module.ts` 的租约与日程两条移动路径原本在同一 tick 把整条 BFS 路径逐跳推进同一批。现在每个 tick 只走一跳（只产 `path[1]` 与该跳坐标），真正到达目标才转 2 tick 的 `stay`；`docs/06-地图模块.md` 同步。N 跳目的地需要 N 个有效 tick。
+- **可观测性**：`apps/server/src/map.ts` 的 travel 领域拒绝（如行动点不足）补一条 `console.warn`，后台能看到被拒原因，不再静默。
 
 ## 未发布 — #151 复审两条 P1（`busy` 时自动进出室内）
 
@@ -244,6 +484,16 @@
 - 有绑定 `actorId` 的 interject-only 落 `unconfirmed`，额度仍占占用态，需后续对账结案（不是免费）。
 - `deploy:smoke` 12/12 只证明应用层局部链路，**不覆盖** Docker compose、Nginx TLS/域名隔离、自签证书与备份恢复，后者仍须目标机实测。
 - 单进程单写者、`actionsEnabled` 全局暂停、`unconfirmed` 需人工对账等沿用 v0.5.5 已知边界。
+
+## 3.7.0（未合并，PR #124 / `pr/engine`；CONTRACT 3.6.0 → 3.7.0）
+
+> 3.7.0 是 **minor**：只新增可选参数，不改已有语义；**不新增 op 原语**（仍 13 个）、**不新增错误码**（仍 36 个），不改 `apiVersion` / `PROMPT_VERSION`。本 PR **无生产调用方**（仅提供守卫能力，生产接入未做，跟踪 [#138](https://github.com/ddyyxx-jpg/ECUST_AIgalgame/issues/138)），`expectAttrs` 保持纯可选能力。
+
+- 新增 `ApplyOptions.expectAttrs`（`AttrExpectation[]`，可选）：`apply` 前逐条比对当前快照 `{ entityId, key, expected: AttrValue | null }`（`null` = 该属性必须不存在）；任一条失配 → 整批拒绝 `E_PRECONDITION`，不进入试算（simulate）、不落库、不消耗回合预算；校验顺序为先 `expectedSeq`、后本项；空数组/未传时行为与 3.6.0 完全一致。校验只承诺**标量精确相等**（`AttrValue` 只有 number/string/boolean），**不承诺深比较/数组语义**（docs/03 §2.3）。
+- 失配返回在预算记账与事件追加之前，预算账本与 `seq` 均不变；`E_PRECONDITION` 为既有错误码，仅补触发场景说明（docs/03 §7、§10.24）。
+- 测试：新增 `packages/engine/src/arbiter.expect.test.ts` 补 §12.2 四问闭环——①失配不消耗预算（同一预算随后提交成功，证明额度未被白吃）②多条 `expectAttrs` 逐条校验、首个失配即整批拒绝且无部分写入 ③同房间并发两次 `apply` 仍串行（`exclusive` 链；两条都带 `expectAttrs`，后一个按前一个提交后的值失配）④真实 `FileStore` 写入后重开、`load`/`snapshot` 再 `apply`，`expectAttrs` 在重启后仍按持久化值正确校验。
+- 验证（本 worktree 实跑）：`npx vitest run packages/engine/src/arbiter.test.ts packages/engine/src/arbiter.expect.test.ts` → 2 文件 / 22 用例全过；`npm run typecheck` → 0 错；`npm run check:contract` → 8/8（CONTRACT_VERSION=3.7.0，13/13 op，36/36 错误码）。
+- 遗留：Turn/结算路径尚未接入 `expectAttrs`（本 PR 仅提供守卫能力，生产接入未做，跟踪 [#138](https://github.com/ddyyxx-jpg/ECUST_AIgalgame/issues/138)）；实际接入与全量测试留待后续 PR。
 
 ## 3.6.0（dev/v2，2026-11-19）
 
@@ -520,3 +770,296 @@
 - `Turn` 流水线（play → apply → tick）、模块宿主、LLM 网关、HTTP + SSE 服务端、React Web。
 - 示例模块 `trade` / `core` 与 `packages/testkit` 测试工具。
 - 六份规范文档与 v2 JSON Schema。
+
+## 未发布 — NPC 环境闲聊气泡 + 任务型后台节流
+
+### 新功能
+- 新增 `apps/server/src/ambient-chat.ts`：每 30s 为「有人活跃的房间」产 1~2 句 NPC 之间的闲聊；只保留在每个房间的内存环形缓冲里（45s TTL、每人最后一句、最多 3 条），不写 EventLog、不写记忆。
+- `GET /map` 额外返回 `chatter[]`；前端 `MapViewport` 按 `speakerId` 把气泡贴在 NPC 头顶（随地图缩放、不挡点击），地图轮询 12s → 6s。
+- `content/sim/policy.json` 新增 `chat.ambient{enabled, intervalMs, ttlMs, maxBubbles, activeWithinMs, maxRoomsPerBeat}`。
+
+### 修复（试玩反馈：NPC 自己的移动）
+- 自动时钟到 `maxTick` 后默认继续停住；新增 `clock.autoAdvancePhase`（代码默认 false，本分支 `content/sim/policy.json` 设为 true），开启后到顶自动换段，房间不再永久停摆；这是对 D22「时钟不切 phase」的显式例外，docs/06 与 content/sim/README 已同步。
+- `NpcDecisionService`：`stay` 租约也算空闲（此前只认「完全没租约」，日程写好 stay 后候选永远为空）；不再排除与玩家同地点的 NPC（talk 冻结仍由租约保护）；`parseDecision` 支持推理文字后的 JSON（`lastJsonObject`）；move 租约 `remaining` 2 → 1，下一拍就走。
+- `RoomActivity`：新增 `touch()`/`idleSince()`；`/map`、`/state` 读接口记活跃。`SimClock.skipRoom` 与 `AmbientChat.isIdle` 据此跳过 30 分钟没人进过的房间，避免给几十个历史档逐个调模型把上游打满。
+
+### 验证
+- `typecheck` 0 错；`vitest` 138 文件 / 1123 例全过；`check:contract` 9/9（CONTRACT_VERSION 3.11.0）。
+
+## 未发布 — 主线剧情 P0《空白页》（story 模块 + 开场 OP）
+
+> 只加内容与一个新模块：**零引擎改动、不新增 op、不新增事件、不新增依赖**。契约版本不变（3.8.0）。
+
+### 新增
+- **`content/modules/story/`**：主线推演模块（`manifest.json` + `logic.ts` 纯函数 + `module.ts` + 13 例单测）。触发时机是既有 `map.tick` 的五个时段，产出只有 `attr.set`。
+- **`content/story/`**：`meta.json`（`fCap`=2.7 等剧本参数）、`arc.json`（OP 分镜 + 14 个节点 + 5 条结局）、`fate.json`（5 道命痕 + 4 条逆命）。
+- **7 个 `story_*` 属性 + 6 个 `access_*` 解锁属性**：均 `secret` + `hidden`，加在 `content/registry/attrs.json`。
+- **开场 OP**：`apps/web/src/opening.ts` + `OpeningScene.tsx`，星露谷式七镜（盖章声 → 无署名的信 → 校车到站 → 闸机 → 林静不抬头 → 台阶上被撕走的那页 → 标题《空白页》），点击/空格前进、Esc 跳过、只播一次。
+- **`apps/server/src/story.module.test.ts`**：真实链路 4 例（真实 createApp + ModuleHost + FileStore，断言事件日志里真的出现 `story_*`）。
+- **`docs/12-主线剧情模块.md`**：谓词文法、推进语义、F 公式、已知限制。
+
+### 变更
+- 无。玩家可见行为只在「时间段推进」时多出几笔 `attr.set`。
+
+### 已知限制
+- `/state` 尚未过滤 `secret`（issue #74）：玩家能在 `/state` 读到 `story_*`；提示词侧安全（只渲染 public）。
+- P1 的关门表、简报注入 sceneText、逆命写入都还没接。
+
+## 未发布 — 交互手感：OP 逐字、对话距离门槛、v2 台词逐字
+
+### 新增 / 变更
+- **开场 OP 逐字**：七镜改为逐字打出（55ms/字，标点停顿 180/320ms），带闪烁光标；点一下先把这一镜打完，再点进下一镜，打完停留后自动前进。
+- **对话距离门槛**：校园大地图 `TALK_DIST=140`、室内 `TALK_DIST=110`；NPC 不在范围内时点击无效（按钮 title 变「离得太远，走近一点」），ChatPanel 再用地图上报的 nearby 列表兜一层。
+- **群体/公开说门槛**：`broadcast` / `addressed` / `dm` 都要求参与者在身边；`addressed`/`dm` 还要求目标在 nearby 内；「让他们继续聊」同样要求周围有人。被拦时在输入区上方给出原因。
+- **v2 台词逐字**：新增第二台打字机（id 段从 900000 起），只有**新增**的会话行才逐字打；换房/恢复历史时整批直接铺满，不重播。
+
+### 已知限制
+- 距离判定来自地图组件的实时坐标（每 160ms 一次），与「头顶气泡」用的是同一套阈值；
+- OP 每浏览器只播一次，重看需清 `ecust.galgame.opening.op_blank_page`。
+
+## 未发布 — 对话界面分层：对话框 / 旁白 / 动作 / 走近引导
+
+### 变更
+- **对话框只在与 NPC 交互时出现**：`.dialogue-box` 仅在 `talking` 时渲染，显示当前对话对象的名字与它最近一句台词；不在对话中时整块不出现，台词回到旁白流。
+- **同一句不会出现两次**：被对话框展示的那一行会从日志里移除（按 id 过滤）。
+- **只认对话对象说的话**：按「名字：」前缀匹配，和林静聊天时不会把白晓通的上一句塞进对话框。
+- **旁白 / 台词 / 动作三分离**：新增 `LineKind = "action"`，`conversation-view` 把 `channel=action` 映射过去；日志里动作行改成斜体并自动加括号，不再和叙述同款式。
+- **乐观行同步**：`pendingLinesFor` 的动作行也改成 `action`，避免先按旁白样式闪一下再变。
+- **走近引导**：点够不着的 NPC 时，该 NPC 出现 2.2 秒虚线脉冲圈 + 名字后缀「· 走近一点」，不再静默无反应（校园与室内两套地图都加了）。
+- **对话框里也能逐字**：`App` 把 v2 会话行的打字机 `activeLine` 也传给 `typing`，对话框显示的是正在打的那半句。
+
+### 已知限制
+- 动作行的括号由 CSS 伪元素添加，若文本自带括号会重复（暂未去重）；
+- 对话框在没有台词时显示「……」占位。
+
+## 未发布 — NPC 自主对话（去掉手动按钮，改为走近后自动发生）
+
+### 变更
+- **删除「让他们继续聊」按钮**：不再由玩家手动触发 auto 回合。
+- **自动 NPC 对话**：每 12 秒扫描一次，满足以下全部条件才触发一轮（服务端 `maxAutoRounds=3`、`minReplyIntervalMs=30s` 仍会再限一次）：
+  1. 至少两位 NPC 在玩家身边（地图按 `TALK_DIST` 上报）；
+  2. 这两位 NPC **彼此距离 ≤ 260 世界单位**（真的站在一起，不是隔着一个书架）；
+  3. 距离上一轮自动对话 ≥ 75 秒。
+- **动机来源不变**：auto 回合仍是既有的 NPC agent（按 `content` 里的人设与在场关系发言），没有新增 LLM 调用路径。
+
+### 已知限制
+- 「走到一起」目前是**判定条件**，不是**行为**：NPC 位置仍由 `map.tick` 的日程移动决定，不会主动走向彼此；要让他们互相走近需要在地图模块里加寻路接近逻辑。
+- 自动对话的台词尚未带主线简报（P1 未做），所以还不会主动聊示波器/撕页的事。
+
+## 未发布 — 推理板端点（CONTRACT_VERSION 3.8.0 → 3.9.0）
+
+### 新增
+- `POST /api/v1/rooms/:roomId/deduction/:action`（`board` / `link` / `accuse`）：推理板动作直接出结果，**不进对话回合、不烧 LLM**；写入仍经 `Arbiter.apply`（atomic，`cause.type="tick"`）。
+- `apps/server/src/deduction.service.ts`：模块工具 → 提案 → 裁决 → 快照，一条链路。
+- 前端推理板：面板数据来自 `deduction_board`（public 属性），动作走新端点，返回 `board` 快照可直接刷新面板。
+
+### 契约
+- `docs/03-接口总表.md`：新增 §5.2.13、§10.29 变更表；顶部版本号同步 3.9.0。
+- `packages/shared/src/contract/version.ts`：`CONTRACT_VERSION = "3.9.0"`（minor：只增端点与可选入参，旧调用原样可用）。
+
+### 判等与兜底
+- action 不在闭集 / `accuse` 缺 `{question,answer}` → 400 `E_SCHEMA_INVALID`；
+- 推理模块未加载（如内容目录缺失）→ 404 `E_TOOL_NOT_FOUND`；
+- 裁决拒绝 → 409 `E_PRECONDITION`。
+
+## 未发布 — 推理判定器 P2（三票 + 守门 + 审计）
+
+### 新增
+- `judge.ts: makeModelJudge()`：三票并行、`temperature=0`、同结论达多数才采用；提示词只给已掌握证据与闭集候选。
+- `judge.ts: aggregateVotes()` / `parseModelVerdict()`：坏输出 = 废票，自然语言包 JSON 可救回，缺 `solutionId` 作废。
+- 守门收紧：模型只有「成立（过作者门槛）」与「不成立」会被采用；`insufficient/undecided/抛错` 一律回落规则——缺口提示必须确定性。
+- 审计旁路：`<dataDir>/deduction-audit.jsonl`（含三票明细、聚合结果、回落原因），不进世界状态。
+- `docs/13-推理引擎.md`：数据、判定链、守门、审计、接入点、限制。
+
+### 变更
+- 案卷 `judge.kind` 由 `rule` 改为 `model`（`votes: 3`）。
+- `deduction` manifest 预算：`maxLlmCallsPerRoomHour 0 → 12`、`maxTokensPerTurn 0 → 1600`。
+- 判定缺口文案改用案卷 `hint`（不再把结论名当缺口打出）。
+
+### 验证
+- `content/modules/deduction` 31 例（含 13 例模型判定器）
+- 真实链路：端点触发一次指控 → 3 票 `insufficient` → 回落规则 → 玩家看到确定性提示；审计文件写入 2 条记录
+
+## 未发布 — 推理引擎 P0 修复包
+
+### 修复
+1. **`q_why` 永远判不对**：问题改为「每题自带答案闭集」（`questions[].answers`），动机题不再复用人物候选；`accuse` 校验答案必须属于该题，跨题提交 → `E_SCHEMA_INVALID`。
+2. **端点无频控**：`accuse` 同一房间 **4 秒冷却 + 每小时 12 次**（≈36 次模型调用），超限 429 `E_RATE_LIMITED`；board/link 不受影响。
+3. **模型理由直接展示给玩家**：`contradicted` 只回作者文案「不成立。现有证据支持不了这个判断。」，模型 reason 只进审计，避免幻觉/剧透。
+4. **服务端静态 import content 模块**：`deduction.audit.ts` 改为动态 import + try/catch，内容模块语法错误不再拖垮服务启动（与 ModuleHost 的 fault-soft 一致）。
+
+### 变更
+- 推理板前端：指控按问题分组渲染（不再固定用第一题）。
+- `manifest.budget.maxLlmCallsPerRoomHour` 12 → 36（12 次指控 × 3 票）。
+- `docs/03` §5.2.13 补频控说明。
+
+### 验证
+- `content/modules/deduction` 34 例（新增 3 例 P0 回归）
+- `apps/server/src/deduction.route.test.ts` 9 例（新增 2 例频控）
+
+## 未发布 — 契约 3.10.0：错误码补登记 + 发射点巡检
+
+### 修复
+- 引擎发射但未登记的 3 个错误码补进 §7 与 `errors.ts`：`E_MODULE_LOAD`、`E_TOOL_NOT_FOUND`、`E_ABORTED`。
+- `ModuleOutcome.error.code` 从 `string` 收紧为 `ErrorCode`：模块自造码也必须在契约里（编译期拦截）。
+
+### 工具
+- `check:contract` 新增第 9 项：扫描 `packages/engine`、`apps/server`、`content/modules` 里所有 `code: "E_..."` 发射点，必须全部已登记（防止"文档绿、代码抛未登记码"的漂移）。
+- 汇总行改为动态计数（不再硬编码"8 项"）。
+
+### 测试
+- `modules.limits.test.ts` 的测试夹具从自造码 `E_DENY` 改为已登记的 `E_FORBIDDEN`。
+
+## 未发布 — 复审 P0（A1）：封模型写入口 proposal-guard
+
+### 新增
+- `content/registry/protected-attrs.json`：模型不得直接写入的属性表（`story_*` / `deduction_*` / `access_*`），数据驱动、不在代码写死键名。
+- `apps/server/src/proposal-guard.ts`：
+  - `sanitizeModelPayload`：丢弃模型 `proposals` 里的 `entity.create` 与受保护属性的 `attr.set`/`attr.delta`，其余原样保留；
+  - `guardLlm`：包一层 `LlmPort`，只在确有丢弃时重写 `raw`/`json`（避免影响既有解析与日志）。
+- `bootstrap.ts`：Turn / GossipAgent / NpcAgent / MapService 全部改用 `guardedLlm`；`LlmSettings` 仍持有未包装的 switch 以便切换模型。
+
+### 为什么在这一层
+`turn.llm.ts` 从 `res.raw` 解析 proposals，模块提案与模型提案在同一个 `Arbiter.apply` 批（cause=turn）合并；在 Arbiter 层按 cause 过滤会误伤 `trade`/`study` 的合法 `entity.create`。只有 `LlmPort` 能区分「模型产出」与「模块产出」。
+
+### 验证
+- 单元 9 例：受保护键表加载、丢弃规则、json 同步重写、干净输出不改原文、坏 JSON 不处理。
+- 真实链路 1 例（真 DefaultTurn + 真 Arbiter + 真 EventSourcedStore + 真 registry）：恶意提案（`entity.create` + `story_step="end_x"` + 正常 `attr.delta`）→ EventLog 里**没有** `entity.created`、没有 `story_step` 的 `attr.changed`，`stamina` 照常 -5。
+- 全量：1104 例 / 1100 通过 / 4 skipped / 0 失败；`check:contract` 9/9。
+
+## 未发布 — 复审 P0（A2）：7 条功能缺陷
+
+1. **两问分别结案**：`deduction_solved` 改存 `q_who:sol_x,q_why:sol_y`，q_who 结案后 q_why 仍可提交；旧存档只存 solutionId 也能识别（兼容）。
+2. **`contradicted` 有升级路径**：模型说「不成立」只有在「答案确实不是作者解」时才采纳；玩家答的是正确方向、只是证据不足时回落规则，给出「还缺什么」的提示。
+3. **删 `?? solutions[0]` 回退**：题目没有作者解 → `E_SCHEMA_INVALID`（不再用错门槛）。
+4. **`apply` 带 `expectedSeq`**：`DeductionService` 先取当前 seq 再 apply，读取与写入之间被并发改过 → 整批 `E_SEQ_GAP`，不覆盖。
+5. **看板刷新**：动作响应始终返回最新 `board`；前端打开推理板时自动拉一次快照。（真正的多端推送需要新 SSE 通道 = 契约变更，本 PR 不做，记入已知限制）
+6. **频控落盘**：`AccuseLimiter` 状态写 `<dataDir>/deduction-limits.json`，重启后冷却与小时上限仍生效；坏文件从空状态开始。
+7. **`playerOf` 收敛**：新增 `content/lib/players.ts` 的 `playerIdOf`，deduction 模块与服务端共用一份实现。
+
+### 验证
+- 新增 10 例：频控落盘/重启/坏文件/结构、`apply` 带 `expectedSeq`、`playerIdOf`、两问分别结案 + 兼容旧档、`contradicted` 采纳边界。
+- 全量：1116 例 / 1112 通过 / 4 skipped / 0 失败；`check:contract` 9/9；`build:web` 成功。
+
+## 未发布 — 复审 P0（A3）：文档口径对齐实现
+
+- `docs/03` §5.2.13 / §10.29：「不调 LLM」修正为「默认不调；案卷配 `judge.kind="model"` 时每次 `accuse` 最多 3 票」，并在 §10.30 变更表补文档修正行。
+- `docs/03` §5.2.13：补「频控状态落盘，重启后仍生效」「`apply` 带 `expectedSeq`，并发 → `E_SEQ_GAP`」「变更通知当前只有响应内快照，无 SSE 推送」三条语义。
+- `docs/13` 重写：
+  - 新增 §2「`secret` 不是写保护，也不负责出站裁剪」——`/state` 按 `docs/03` §5.2.5 原样返回 attrs；
+  - 新增 §4「模型写入口保护」——`proposal-guard` 规则与「为什么在 `LlmPort` 而不在 Arbiter」；
+  - 判定链补「`contradicted` 只在答案确实不是作者解时采纳」与升级路径；
+  - 重放/幂等补「按问题结案」「`expectedSeq` 并发拒绝」；
+  - 已知限制补 A5 未完成、无多端推送、三票同模型。
+- `docs/12` §6：把「`/state` 不做 secret 过滤」从"等 #74 修"改为「按 `docs/03` 的既有口径，不是 bug」，并列出 `maxFPerAct1`/`maxMarksPerAct`/`closures`/`echo`/`detect`/`window`/`story_counters` 等未接线字段，避免换剧本作者误以为生效；同步 OP 挂载位置已移到 `App`。
+
+## 未发布 — 复审 P0（A5）：答案移出 attrs，契约 3.11.0
+
+- `ModuleOutcome` 新增可选 `data?: unknown`（契约 **3.11.0**，只增字段）：模块把「不该进 `WorldState.attrs` 的运行时状态」交调用方持久化，引擎不解释、原样透传。
+- 新增 `apps/server/src/deduction.state.ts`：`<dataDir>/deduction/<roomId>.json` 运行时投影（`{solved:{questionId→solutionId}, facts[]}`）；缺失/损坏时从 `deduction-audit.jsonl` 的 `accepted=true` confirmed 记录重建。
+- `DeductionService`：调用模块前读投影并以 `caseState` 传入；模块回传的 `data` 合并落盘（原子 tmp→rename）。
+- deduction 模块：
+  - 带 `caseState` 时**不再写** `deduction_solved` / `deduction_facts` / `deduction_verdict`（改由 `data` 回传）；无 `caseState`（对话 intent/旧存档）保留旧写法；
+  - `deduction_board` 快照只给已解开的 **questionId**，不再写 `solutionId`（`/state` 是原值通道，board 是 public）；
+  - `link` 无论是否推出新结论都同步看板。
+- 审计：`guardJudge` 被采用的回落结论补一条 `accepted:true` 记录（投影重建依赖它）；模块审计记录补 `roomId`。
+- 前端：推理板按题禁用已解开的题，显示「已结案 N/M 题」。
+- 文档：`docs/03` §2.2 + §10.31 + 版本头 3.11.0；`docs/13` §2/§5/§7/§10 同步。
+
+### 验证
+- 新增 6 例：投影保存/读取/坏文件重建/房间隔离、服务端传 `caseState` 与落盘、跨请求保持、模块投影模式不写 attrs、board 不含 solutionId、无投影时旧行为不变。
+- 全量：1126 例 / 1122 通过 / 4 skipped / 0 失败；`check:contract` 9/9（3.11.0）；`build:web` 成功。
+
+## 未发布 — 复审 #164 F1（B1/B2）：封口真正闭环
+
+- `proposal-guard` 的解析改成与引擎 `turn.parse.ts` **等价**（平衡括号 + 去尾逗号 + 剥外层围栏），并加对拍测试：同一批原文下 `parseModelObject` 必须等于引擎 `parseTurn`。
+- **fail-closed**：json 模式解析失败 → 抛 `E_LLM_FORMAT`（Turn 自动重问），不再"解析失败就放行"。
+- **只信 `res.raw`**：Turn 只读 raw；`res.json` 与之不一致时以 raw 为准（修「json 干净 / raw 恶意」绕过）。
+- 模型侧**一律禁止 `plot.upsert`**（可凭空造剧情线、改 guard/痕迹/禁说项）；夜间密谋仍走导演通道。
+- 新增回归用例：尾逗号、尾随 `}`、json≠raw、fail-closed、`plot.upsert`、非 json 散文路径、合法 `attr.delta` 不误伤；chain 测试用真 DefaultTurn + 真 store 复现绕过构造，断言 EventLog 无 `entity.created` / `plot.upserted` / `story_step`。
+
+### 验证
+- `proposal-guard.test.ts` 11 例、`proposal-guard.chain.test.ts` 2 例通过。
+- 全量（临时叠加 #157 引擎修复后，Windows 本地）：见提交说明。
+
+## 未发布 — 复审 #164 F2（B3/B5）：投影可恢复 + 旧档不再被遮蔽
+
+- **B5**：`DeductionStateStore.load()` 在没有投影文件时返回 **`undefined`**（不是空对象），模块回落 attrs 旧写法；空投影不落盘。首次端点调用会把旧档里的 `deduction_solved/_facts` 迁移进投影（模块通过 `data` 回传）。
+- **B3**：
+  - `judge.kind="rule"` 的房间也产 `accepted:true` 的 confirmed 审计记录（新增 `auditedRule`），否则投影丢了永久无法重建；
+  - 审计记录统一带 `roomId`；
+  - 投影纳入归档：`SaveArchive` 新增可选 `deduction` 字段（`buildArchive` / `ArchiveSchema` / `export-save` / `import-save`），导入时写回 `data/deduction/<roomId>.json`；**缺失不阻塞导入**（旧档/非推理玩法）。
+- 测试：投影缺失返回 `undefined`、模块真实审计记录（含 roomId）可重建「已结案」、归档 `deduction` round-trip 与坏结构 fail-closed。
+
+### 验证
+- `deduction.state` 5 例、`save-archive` 7 例、deduction 模块 28 例等通过（含真实审计重建用例）。
+
+## 未发布 — 复审 #164 F3+F4（B4/B6）
+
+- **B4 双路径收口**：删除 deduction 模块的 `intent` 与 manifest 的 intents/keywords；`accuse`/`link` 只接受服务端端点（`viaEndpoint`），对话/LLM 工具调用返回提示且**不产提案**（不再写 attrs）；`board` 仍可被 LLM 调用（只读 + public 快照）。
+- **B6 并发与持久化**：
+  - `DeductionService` 改为**先取 `expectedSeq` 再 `snapshot`**（与 map.tick 同规；不再被旧快照骗过）；
+  - 投影写入按房间串行（进程内 mutex）+ 唯一 tmp 名 + `fsync` 后 rename；
+  - 投影落盘失败不再静默：响应新增可选 `warning`（`docs/03 §5.2.13` 已登记），服务端同时 `console.warn`。
+- 测试：B4 收口 3 例（无 viaEndpoint 不产提案 / intent 已删除）、seq 顺序、viaEndpoint 透传、落盘失败 warning、并发 save 串行。
+
+### 验证
+- deduction 模块 46 例、state 6 例、service 12 例通过；全量（临时叠加 #157 后）见提交说明。
+
+## 未发布 — 复审 #164 F5+F6（I1/I2）
+
+- **I1 频控语义**：`AccuseLimiter` 拆成 `check()`（只读，不扣次数）与 `commit()`（动作真正执行后才记账）；失败/中断不消耗配额。写盘改 tmp + fsync + rename 原子写。
+- **I2 按玩家隔离**：投影路径改为 `data/deduction/<roomId>/<actorId>.json`；旧版房间级文件读取时自动迁移；审计记录补 `actorId`，重建按 room+actor 过滤（早期无 actorId 的记录按单玩家兼容）。归档 `deduction` 字段改为 `actorId → 投影`，导出/导入逐个玩家处理。
+- **`playerIdOf` 合流**：`content/modules/map`、`content/modules/story` 的本地 helper 删除，统一用 `content/lib/players.ts`（deduction 模块与 server 已用）。
+- 测试：check/commit 语义（失败不计次）、落盘结构、按玩家隔离、旧档迁移、重建 actor 过滤、归档 actor 映射。
+
+### 验证
+- service 12 例、state 8 例、archive 7 例、deduction 模块 46 例通过。
+
+## 未发布 — 复审 #164 F7+F8（I5/I6/I4）
+
+- **I5 测试补齐**：`proposal-guard.chain` 新增真 `FileStore` 用例（模块合法 `entity.create` 保留、LLM 恶意提案被丢弃）；尾逗号/尾随 `}`/plot.upsert/合法创建/重启/并发/旧档迁移/审计重建均有覆盖；把 UI 文案断言改成结构断言（`proposals`/`data`/`ok`），保留「模型理由不得出现在玩家可见文本」的安全断言。
+- **I6 保护表热重载**：`protectedKeysProvider` 按文件 mtime 重载，坏文件沿用上一份（不放行全部）；bootstrap 改用 provider，换剧本/改 registry 不必重启。
+- **I4 文档**：`docs/03 §10.31` 补「答案去向 / 单实例边界 / 旧档迁移 / 发射码巡检」；`docs/13` 重写 §10 已知限制并新增 §11「复审 #164 闭环记录」。
+
+## 未发布 — 推理引擎自检修复：无投影时不得回落 attrs 写答案
+
+自检发现：`DeductionService` 只在**已有投影**时才传 `caseState`，于是新游戏/旧档的首次指控会走模块的 legacy 分支，把 `deduction_solved`（含 solutionId）写回 attrs —— 等于把 A5 的漏洞重新打开。
+
+修法：
+- 端点**始终**传 `caseState`（新游戏为空投影）+ `migrateLegacy: true`；
+- 模块**任何路径都不再写** `_solved` / `_facts` / `_verdict`（旧档状态只在读取时并入投影）；
+- `warning` 在前端推理板以 `⚠` 前缀展示（之前只写日志/响应，玩家看不到）；
+- 补测试：端点空投影首调用也不写 attrs（data 回传）、服务端参数断言（caseState + migrateLegacy）。
+
+### 验证
+- deduction 模块 46 例 / service 12 例 / state 6 例通过；全量（临时叠加 #157）见提交说明。
+
+## 未发布 — 复审 #165 P1/P2 修复
+
+- **P1-1** 受保护键 provider 首读失败改 **fail-closed**（无缓存即抛错，绝不返回空集合）；bootstrap 启动先 `loadProtectedKeys()` 精确校验。
+- **P1-2** 模型侧 `entity.update` 一律丢弃（防覆写标记实体 tags 伪造推理线索）；chain 用例断言 `entity.updated` 不进 EventLog。
+- **P2** 投影路径文档统一为 `data/deduction/<roomId>/<actorId>.json`（`docs/02`/`docs/03`/`docs/13` + 代码注释）；删除 §2 intent 残留；错误码改 `E_TOOL_NOT_FOUND`、内部异常回 503 `E_STORE_FAULT`；§10.31 表格行拆正；OP 恢复「只看一次」门 + `?op=1` + 仅游戏分支渲染；`link` 补旧档迁移；推理端点包异常收口；accuse 按房间串行（频控原子）。
+- 测试：guard 首读失败/先好后坏/`entity.update`、chain 恶意 `entity.update`、并发 accuse、路由 503、link 迁移。
+
+### 验证
+- guard 14 例、deduction 模块 47 例、service 14 例、route 10 例；全量（临时叠加 #157）见提交说明。
+
+## 未发布 — 复审 #165 第二轮（P1 并发投影 + P2 四条）
+
+- **P1 投影「读-改-写」丢更新**：三种 action（board/link/accuse）全部按房间串行；新增 `DeductionStateStore.update()`——在写链内**重新读取当前投影 → 合并 → 写**，不再用请求开头的 stale `previous` 直接覆盖；`load()` 的旧档迁移也走链内合并；补并发 merge 用例。
+- **P2-3 board 旧档迁移**：`deduction.board` 工具转发 `migrateLegacy`（旧档首开看板即迁移）+ 模块用例。
+- **P2-1 状态码映射**：`E_SEQ_GAP` / `E_STORE_FAULT` → **503 + `retryable:true`**，`E_MODULE_FAULT` 等内部错误 → 500（不再一律 404）；客户端对 board/link 的可重试错误自动重试一次；补路由用例。
+- **P2-2 判定成本**：`E_SEQ_GAP` 有界重试一次（重取 seq 再 apply，**不重跑判定**）；最终失败计入频控（判定已执行），防止用并发冲突绕过配额；`docs/03 §5.2.13` + `docs/13 §7` 写明取舍。
+- **P2-4 chain 证据**：fixture 改为**真实非 canon 标记实体**（`kind=fact` / `origin=system` / tags `investigate`+`plot:`+`actor:`+`leaks:`）+ 扁平 `tags` 参数 + **阳性对照**（同一提案不经 guard 会真的改 tags）；`docs/02` op 表 row4 修正为 `{entityId, name?, tags?, status?}`。
+- **P3**：`entity.tombstone` 与 `entity.update` 同层丢弃；bootstrap 给 `guardLlm` 传 `onDrop` 日志；`types.ts` / `DeductionBoard` 注释修正；`docs/02` 补 `protected-attrs.json` 清单；`docs/03 §7` 补 `E_PRECONDITION` 新触发；`docs/13` §4/§7/§8/§9/§10/§13 同步。
+
+### 验证
+- 本批新增用例：state 并发 merge、service `E_SEQ_GAP` 重试与失败计次、route 503/500 映射、board 迁移、chain 阳性对照。
+- 全量（Windows，临时叠加 #157 引擎修复）：**1154 例 / 1150 通过 / 4 skipped / 0 失败**；`check:contract` 9/9（3.11.0）；`typecheck` 0；`build:web` 成功。
+
+## 未发布 — 处理 #166 review 继承自 #165 的 2 条
+
+- **P1 失败指控被恢复成已结案**：审计 `accepted=true` 只代表判定通过，不再作为恢复依据；新增 `type:"commit"` 提交标记（Arbiter apply 成功后才写，append 走进程内串行队列），`rebuildFromAudit` 只认 commit 标记；补"只有 accepted 不恢复"回归用例。
+- **P2 冲突重试提交旧看板**：E_SEQ_GAP 时不再用旧快照生成的提案重试，改为重读快照、重算投影与提案后再提交一次（仅一次）；指控频控按最终结果计次。测试同步改为"冲突后重算提案（模块跑两次）"。
+- 说明：本分支缺 #157 的 Windows fsync 修复，路由级测试需临时叠加该修复后运行；#157 合并后本修复随 #166 rebase 带入。

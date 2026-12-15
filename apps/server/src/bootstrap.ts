@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { DialogueDirector, Entity, Envelope, Proposal, Registry } from "../../../packages/shared/src/index.ts";
+import type { ActorId, DialogueDirector, Entity, Envelope, Proposal, Registry, WorldState } from "../../../packages/shared/src/index.ts";
 import { CONTRACT_VERSION } from "../../../packages/shared/src/index.ts";
 import {
   AuditGate,
@@ -50,6 +50,12 @@ import { SaveIndex } from "./saves.ts";
 import { TurnHistory, withTurnRecording } from "./turn-history.ts";
 import { LlmAudit } from "./audit.ts";
 import { MapService } from "./map.ts";
+import { loadSimPolicy } from "./sim.policy.ts";
+import { loadLlmRoutes } from "./llm-routes.ts";
+import { RoomActivity } from "./room-activity.ts";
+import { SimClock } from "./sim-clock.ts";
+import { AmbientChat } from "./ambient-chat.ts";
+import { NpcDecisionService } from "./npc-decision.ts";
 import { AuthStore } from "./auth-store.ts";
 import { SessionStore } from "./sessions.ts";
 import { AuthService } from "./auth.ts";
@@ -61,8 +67,18 @@ import { loadSceneDescs, offlineNarrative, resolveSceneDesc, sceneByName } from 
 import { LlmSwitch } from "./llm-switch.ts";
 import { LlmSettings, loadPersistedLlmSettings } from "./settings.ts";
 import { appearanceById, loadScenarios } from "./scenarios.ts";
+import { loadLorebook, selectWorldInfo } from "./lorebook.ts";
 import { createDebugGate } from "./debug.ts";
+import { DeductionService } from "./deduction.service.ts";
+import { guardLlm, loadProtectedKeys, protectedKeysProvider } from "./proposal-guard.ts";
+import { installDeductionAudit } from "./deduction.audit.ts";
 import type { AppDeps } from "./routes.ts";
+import { closedProfiles, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
+import { startClosedStacks } from "../../../content/story/closed-stacks/closed-stacks.ts";
+import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
+import { DEFAULT_JEV_TIMEOUT_MS, OpenRouterDecisionsClient, type JevQuestions } from "./jev-client.ts";
+import { roomCapabilities } from "./room-capabilities.ts";
+import type { StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
 import { isStoreFault } from "./store-fault.ts";
 import { prepareDurableDirectory } from "../../../packages/engine/src/store-write.ts";
 import { scanRoomJobs } from "./room-jobs.ts";
@@ -119,6 +135,10 @@ export type App = AppDeps & {
   jobLedger: JobLedger;
   /** 每房间单飞 + 看门狗的后台调度器（PR-2） */
   background: BackgroundCycle;
+  /** 自动时钟（D22）：默认关闭；只推 phase 内 tick，不切 phase */
+  simClock: SimClock;
+  /** 房间活动计数：玩家回合执行期间为忙，自动时钟/地图 tick 据此让路。 */
+  roomActivity: RoomActivity;
   /** 本次启动的对账结果（PR-2）：inflight→failed 计数 + prepared backlog 计数，供运维/测试断言 */
   jobReconcile: JobReconcileSummary;
   /** 后台调度运行期遥测（PR #125 复审可观测性）：终态投影写失败/看门狗触发次数，进程内累计 */
@@ -213,11 +233,21 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
 
   // 开局剧本 / NPC 公开档案是内容数据（content/scenarios/*.json）；缺文件 = 无预设，不影响启动
   const scenarios = await loadScenarios(path.join(contentDir, "scenarios"));
+  scenarios.npcs.push(...closedProfiles);
+  // 作者注 / 关键词世界设定：纯内容层，缺文件就整段省略
+  const lorebook = await loadLorebook(contentDir);
 
   // 审核策略（分类/阈值/扣分/删档线）是内容，不是代码；缺文件就用引擎默认值
   const auditPolicy = resolveAuditPolicy(await readOptionalJson(path.join(contentDir, "registry", "policy.json")));
   // 现实锚定：识别"我全知全能"这类诱导性发言并修饰回世界内（缺文件则只带基础世界规则）
   const reality = resolveRealityPolicy(await readOptionalJson(path.join(contentDir, "registry", "reality.json")));
+  const simPolicy = await loadSimPolicy(contentDir);
+  // 行动点是通用沙盒能力；剧本/房间可声明关闭（《闭架》试玩）。函数形式让引擎按当前状态解析，
+  // 避免在引擎里写剧本特判。
+  const actionPolicyFor = (state: Readonly<WorldState>) =>
+    simPolicy && simPolicy.actionCostPerTurn > 0 && roomCapabilities(state).actionPoints
+      ? { attrKey: simPolicy.actionAttr, costPerTurn: simPolicy.actionCostPerTurn }
+      : undefined;
 
   // 初始状态必须有真实地点：world.json 可以省略 startLocId，此时用第一个地点，
   // 否则 createInitialState 会退回占位值 loc_campus_gate，房间一出生就"在不存在的地方"
@@ -254,6 +284,7 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
         proposals: [],
       }),
   });
+  const llmRoutes = await loadLlmRoutes(contentDir);
   const settingsFilePath = path.join(path.resolve(cfg.dataDir), "llm-settings.json");
   const saved = await loadPersistedLlmSettings(settingsFilePath);
   const fromEnv = hasLlm(cfg);
@@ -263,6 +294,7 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
         model: cfg.llm.model,
         apiKey: cfg.llm.apiKey,
         timeoutMs: cfg.llm.timeoutMs,
+        ...(llmRoutes ? { routes: llmRoutes } : {}),
       })
     : saved
       ? new OpenAiCompatClient({
@@ -270,9 +302,22 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
           model: saved.model,
           apiKey: saved.apiKey,
           timeoutMs: cfg.llm.timeoutMs,
+          ...(llmRoutes ? { routes: llmRoutes } : {}),
         })
       : null;
   const llm = new LlmSwitch(remoteClient ?? offlineLlm);
+  // 模型提案的唯一丢弃层（复审 P0）：entity.create 与受保护属性写入在这里拦下；
+  // 模块/后台 job 不经过 LlmPort，trade/study 的合法新建不受影响。
+  const protectedAttrsFile = path.join(contentDir, "registry/protected-attrs.json");
+// 启动时先精确校验一次：文件缺失/为空直接起不来，避免运行期静默放行（#165 P1-1）
+loadProtectedKeys(protectedAttrsFile);
+// 预热 provider 缓存：启动校验通过后，运行期文件被删/换剧本读到坏文件都沿用本份（不静默放行、也不首回合就炸）
+const protectedKeysOf = protectedKeysProvider(protectedAttrsFile);
+protectedKeysOf();
+const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
+  // 被丢弃的模型提案要可观测（不静默）：只记 op/key，不落原文
+  console.warn(`[proposal-guard] 丢弃模型提案：${drops.map((d) => (d.key ? `${d.op}:${d.key}` : d.op)).join(", ")}`);
+});
   const settings = new LlmSettings({
     sw: llm,
     offline: offlineLlm,
@@ -323,6 +368,16 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
           }),
         )
       : new NoopAudit();
+  // 《闭架》显式核对用通用 Jev 客户端；key 仍只从 env/文件读，未配置时调用会失败回“可重试”。
+  const jevTimeout = Number(process.env.GALGAME_JEV_TIMEOUT_MS ?? DEFAULT_JEV_TIMEOUT_MS);
+  const jevEndpoint = process.env.GALGAME_JEV_ENDPOINT?.trim();
+  const jev = new OpenRouterDecisionsClient({
+    ...(jevEndpoint ? { endpoint: jevEndpoint } : {}),
+    timeoutMs: Number.isFinite(jevTimeout) && jevTimeout > 0 ? jevTimeout : DEFAULT_JEV_TIMEOUT_MS,
+  });
+  const storyJudge: StoryJudge = {
+    decide: (context, questions) => jev.decide(context, questions as JevQuestions),
+  };
 
   // 世界印象：用户投影（data/users/<id>/impressions.json），不写世界状态
   const impressions = new FileImpressions(path.join(path.resolve(cfg.dataDir), "users"), {
@@ -357,7 +412,24 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
   if (auth.required && !cfg.publicOrigin) {
     console.warn("[auth] GALGAME_AUTH_REQUIRED=1 但未配置 GALGAME_PUBLIC_ORIGIN：Cookie 写请求的 CSRF Origin 校验将拒绝缺失 Origin 的请求");
   }
-  const rawTurn = new DefaultTurn({ store, arbiter, registry, modules, memory, llm, audit, auditPolicy, reality, impressions });
+  // 世界观钩子：v1 回合与 v2 NPC 共用同一份选择逻辑（匹配文本由调用方拼好）
+  const worldInfoFor = lorebook
+    ? (state: Readonly<WorldState>, _actorId: ActorId, input: string) => {
+        const loc = state.entities[state.room.scene.locId]?.name ?? "";
+        const present = state.room.scene.presentIds
+          .map((id) => state.entities[id]?.name)
+          .filter((name): name is string => typeof name === "string");
+        return {
+          ...(lorebook.authorNote ? { authorNote: lorebook.authorNote } : {}),
+          entries: selectWorldInfo(lorebook, [input, loc, ...present].join("\n")),
+        };
+      }
+    : undefined;
+  const rawTurn = new DefaultTurn({
+    store, arbiter, registry, modules, memory, llm: guardedLlm, audit, auditPolicy, reality, impressions,
+    actionPolicy: actionPolicyFor,
+    ...(worldInfoFor ? { worldInfo: worldInfoFor } : {}),
+  });
   const turn = withTurnRecording(rawTurn, { history, saves, store, now });
 
   // ---------------------------------------------------------------- 世界层永久记忆（docs/08 §7）
@@ -460,7 +532,7 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
   const gossipPolicy = await loadGossipPolicy(path.join(contentRoot, "v2", "gossip-policy.json"));
   const conversationPolicy = await loadConversationPolicy(path.join(contentRoot, "v2", "conversation-policy.json"));
   const talkBudget = new TalkBudget(conversationPolicy, now);
-  const gossipAgent = new GossipAgent({ llm, policy: gossipPolicy, conversation: conversationPolicy });
+  const gossipAgent = new GossipAgent({ llm: guardedLlm, policy: gossipPolicy, conversation: conversationPolicy });
   const gossip = new GossipHost({
     store, arbiter, messages: messageIndex, budget: talkBudget, agent: gossipAgent,
     policy: gossipPolicy, conversation: conversationPolicy, now,
@@ -479,6 +551,11 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
       return recent.slice(-3).join(" / ");
     },
   };
+  const conversationAudit = new ConversationAudit(
+    audit,
+    auditPolicy,
+    new AuditGate({ arbiter, store, registry, audit, policy: auditPolicy }),
+  );
   const conversation = new ConversationHostV2({
     store,
     arbiter,
@@ -487,9 +564,18 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
     modes: conversationModes,
     policy: conversationPolicy,
     scene: new SceneManager(conversationScene, now),
-    npc: new NpcAgent({ llm, modes: conversationModes, policy: conversationPolicy }),
-    audit: new ConversationAudit(audit, auditPolicy, new AuditGate({ arbiter, store, registry, audit, policy: auditPolicy })),
+    npc: new NpcAgent({
+      llm: guardedLlm,
+      modes: conversationModes,
+      policy: conversationPolicy,
+      // 全局 lorebook 走 worldInfo，剧本角色的知识走独立 story 视图。
+      ...(worldInfoFor ? { worldInfo: worldInfoFor } : {}),
+      story: closedStacksKnowledge,
+    }),
+    audit: conversationAudit,
     budget: talkBudget,
+    // #153 复审 P1：行动点必须在默认路径（v2 会话）上也生效；剧本房间可关闭。
+    actionPolicy: actionPolicyFor,
     now,
   });
 
@@ -545,20 +631,101 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
     timer.unref?.();
   }
 
+  const roomActivity = new RoomActivity();
+  // 推理判定审计（P2）：旁路 jsonl，不进世界状态
+  installDeductionAudit(dataRoot);
+
+  // 推理板动作（3.9.0）：直接调 deduction 模块工具，不进回合
+  const deduction = new DeductionService({ store, arbiter, registry, modules, llm, dataDir: dataRoot });
+
   const map = new MapService({
     store,
     turn,
     arbiter,
     modules,
     dialogue,
-    llm,
+    llm: guardedLlm,
     registry,
     memory,
     contentDir,
     dataDir: path.resolve(cfg.dataDir),
     adminToken: cfg.adminToken,
     appearance: appearanceById(scenarios),
+    ...(simPolicy ? { simPolicy } : {}),
   });
+
+  // NPC 自由活动决策：默认关闭；开启后由自动时钟在每拍 tick 前调用，只写 sim_lease。
+  const npcDecision = simPolicy?.decision
+    ? new NpcDecisionService({ store, arbiter, llm, policy: simPolicy.decision })
+    : undefined;
+
+  // 自动时钟默认关闭；enabled 时只推 phase 内 tick，到 maxTick 停下等玩家 advance。
+  const simClock = new SimClock({
+    store,
+    map,
+    policy: simPolicy?.clock ?? { enabled: false, intervalMs: 60_000, ticksPerBeat: 1, maxTick: 24 },
+    isBusy: (roomId) => background.isBusy(roomId) || roomActivity.isBusy(roomId),
+    acquire: (roomId) => roomActivity.tryAcquire(roomId),
+    skipRoom: (roomId) => {
+      if (roomActivity.idleSince(roomId, 30 * 60_000)) return true;
+      // 剧本/房间声明 autoClock=false：试玩由玩家推进，后台 tick 不代替玩家走剧情。
+      try {
+        return !roomCapabilities(store.state(roomId)).autoClock;
+      } catch {
+        return false;
+      }
+    },
+    ...(npcDecision ? { beforeTick: (roomId: string) => npcDecision.run(roomId) } : {}),
+  });
+  if (process.env.GALGAME_DEBUG_SIM === "1") {
+    console.warn("[sim] GALGAME_DEBUG_SIM=1：会打印模型原文（含真名/剧情），只应在本地调试时使用");
+  }
+  simClock.start();
+
+  // NPC 之间的环境闲聊：只产气泡（内存 TTL），不写世界状态、不进事件日志。
+  const ambientChat = simPolicy?.ambientChat
+    ? new AmbientChat(
+        {
+          store,
+          llm,
+          isIdle: (roomId: string) =>
+            roomActivity.idleSince(roomId, simPolicy?.ambientChat?.activeWithinMs ?? 30 * 60_000),
+          // 和 SimClock 同口径：后台 canonize/gossip 在跑时也算忙，避免并发抢模型
+          isBusy: (roomId: string) => roomActivity.isBusy(roomId) || background.isBusy(roomId),
+          lastActiveAt: (roomId: string) => roomActivity.lastTouchedAt(roomId),
+          review: async ({ roomId, actorId, text }) => {
+            const outcome = await conversationAudit.review({
+              roomId,
+              actorId,
+              playerInput: "",
+              fields: [{ label: "NPC闲聊", text }],
+            });
+            return outcome.kind;
+          },
+        },
+        { enabled: true, intervalMs: simPolicy.ambientChat.intervalMs, ttlMs: simPolicy.ambientChat.ttlMs, ...(simPolicy.ambientChat.maxBubbles === undefined ? {} : { maxBubbles: simPolicy.ambientChat.maxBubbles }), ...(simPolicy.ambientChat.activeWithinMs === undefined ? {} : { activeWithinMs: simPolicy.ambientChat.activeWithinMs }), ...(simPolicy.ambientChat.maxRoomsPerBeat === undefined ? {} : { maxRoomsPerBeat: simPolicy.ambientChat.maxRoomsPerBeat }) },
+      )
+    : undefined;
+  ambientChat?.start();
+
+  if (simPolicy && simPolicy.actionCostPerTurn > 0) {
+    const actionDef = registry.attr(simPolicy.actionAttr);
+    if (!actionDef) {
+      // 老存档没有这个属性时 Turn 会跳过扣点；键名拼错也在这里暴露，而不是静默失效。
+      console.warn(`[sim] 行动点属性 ${simPolicy.actionAttr} 未在 registry 声明，行动点将不会生效`);
+    } else if (typeof actionDef.max === "number" && actionDef.max !== simPolicy.actionMax) {
+      console.warn(`[sim] 行动点上限不一致：policy.max=${simPolicy.actionMax}，registry.max=${actionDef.max}；回满按 policy 写，可能被 Arbiter clamp`);
+    }
+  }
+  if (simPolicy?.decision?.enabled && !simPolicy.clock?.enabled) {
+    console.warn("[sim] decision.enabled=true 但 clock.enabled=false：NPC 自由活动只由自动时钟触发，当前不会运行");
+  }
+  if (simPolicy?.clock?.enabled) {
+    console.info(`[sim] 自动时钟已启用：每 ${simPolicy.clock.intervalMs}ms 推 ${simPolicy.clock.ticksPerBeat} tick，maxTick=${simPolicy.clock.maxTick}`);
+  }
+  if (simPolicy?.decision?.enabled) {
+    console.info(`[sim] NPC 自由活动决策已启用：每拍最多 ${simPolicy.decision.maxPerBeat} 人，每 ${simPolicy.decision.intervalTicks} tick 一次`);
+  }
 
   const debugGate = createDebugGate(cfg.debugPassphrase ?? "");
 
@@ -579,6 +746,7 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
     jobLedger,
     background,
     jobReconcile,
+    ...(ambientChat ? { ambient: ambientChat } : {}),
     // getter 而不是 createApp 时的快照：遥测随任务运行增长，运维/测试要能读到实时值
     backgroundTelemetry: {
       get terminalPersistFailures() {
@@ -598,9 +766,19 @@ export async function createApp(cfg: ServerConfig): Promise<App> {
       subscribe: (roomId, viewer, cb) => gossip.subscribe(roomId, viewer, cb),
     },
     /** dev/v2 群聊回合宿主（HTTP 接线见 routes.ts；#90 快照保存需要 dataDir 定位房间文件） */
-    conversation: { host: conversation, modes: conversationModes, dataDir: dataRoot },
+    ...(simPolicy?.autoChat ? { autoChat: simPolicy.autoChat } : {}),
+    roomCapabilities,
+    storyJudge,
+    conversation: {
+      host: conversation, modes: conversationModes, dataDir: dataRoot,
+      ...(cfg.g4B2 === true ? { g4B2: true } : {}),
+      ...(cfg.g4C2b === true ? { g4C2b: true } : {}),
+    },
+    deduction,
     turn,
     map,
+    simClock,
+    roomActivity,
     settings,
     registry,
     scenarios,
@@ -634,7 +812,9 @@ publicOrigin: cfg.publicOrigin,
     },
     canonizeJudge: hasCanonize(cfg) ? "llm" : "deny_all",
     version: CONTRACT_VERSION,
-    async createRoom(_mode, userId) {
+    async createRoom(mode, userId, scenarioId) {
+      const isClosedStacks = mode === "solo" && scenarioId === closedStacks.scenarioId;
+      const roomWorld = isClosedStacks ? closedStacks.setting : canon;
       const roomId = `room_${now().toString(36)}${Math.floor(Math.random() * 1e3).toString(36)}`;
       // actorId 是服务端签发的房间内角色 id：客户端不得猜，建房返回值 + 存档以它为准。
       // 旧房间里的 plr_self 保持不动（兼容已有存档），新房间一律 plr_<8hex>。
@@ -673,9 +853,9 @@ publicOrigin: cfg.publicOrigin,
           updatedAt: ts,
         });
       };
-      for (const loc of canon.locs) addSeed(loc.id, "loc", loc.name, true);
-      for (const npc of canon.npcs) addSeed(npc.id, "npc", npc.name, true);
-      for (const f of canon.facts ?? []) addSeed(f.id, "fact", f.text, true);
+      for (const loc of roomWorld.locs) addSeed(loc.id, "loc", loc.name, true);
+      for (const npc of roomWorld.npcs) addSeed(npc.id, "npc", npc.name, true);
+      for (const f of isClosedStacks ? [] : canon.facts ?? []) addSeed(f.id, "fact", f.text, true);
       addSeed(actorId, "plr", "你", false);
 
       const seedEvents: Envelope[] = seeded.map((entity, i) => ({
@@ -704,12 +884,12 @@ publicOrigin: cfg.publicOrigin,
 
       // ② 其余用普通提案（通路、出生点、在场），一样过 Arbiter 校验
       const ops: Proposal[] = [];
-      for (const loc of canon.locs) {
+      for (const loc of roomWorld.locs) {
         for (const to of loc.exits ?? []) {
           ops.push({ op: "link.create", args: { kind: "located_in", from: loc.id, to }, reason: "通路" });
         }
       }
-      for (const npc of canon.npcs) {
+      for (const npc of roomWorld.npcs) {
         const loc = npc.locId ?? startLoc;
         ops.push({ op: "move.to", args: { actorId: npc.id, locId: loc }, reason: "初始位置" });
       }
@@ -718,50 +898,50 @@ publicOrigin: cfg.publicOrigin,
       // 不该等下一次移动/推进才被玩家看见。
       const startPresent = [
         actorId,
-        ...canon.npcs.filter((n) => (n.locId ?? startLoc) === startLoc).map((n) => n.id),
+        ...roomWorld.npcs.filter((n) => (n.locId ?? startLoc) === startLoc).map((n) => n.id),
       ];
       ops.push({ op: "scene.set", args: { locId: startLoc, presentIds: startPresent }, reason: "开场" });
+      if (isClosedStacks) ops.push(...startClosedStacks(actorId));
 
-      // 「陌生人」的第一手记忆：每个 NPC 都不认识这个新来的玩家。
-      // 提示词（S7/S8）只吃 NPC 记忆，这是在不改引擎的前提下让模型知道
-      // "对面是个没见过的同学、不知道名字"的唯一通道；玩家自述/问名字后
-      // content/modules/introduce 会补一条带名字的记忆，之后模型才会用称呼。
-      //
-      // 注意：memory.write 只允许写"自己的"记忆（引擎按 cause.actorId 校验），
-      // 所以每个 NPC 用**自己的 actorId** 单独提交一条，不能在同一个 system 批次里代写。
-      for (const npc of canon.npcs) {
-        const memCause = {
-          v: 1 as const,
-          id: `evt_boot_${roomId}_mem_${npc.id}`,
-          roomId,
-          seq: store.seq(roomId) + 1,
-          ts: now(),
-          actorId: npc.id,
-          type: "room.bootstrap" as const,
-          payload: {},
-        };
-        const memRes = await arbiter.apply(
-          roomId,
-          [
-            {
-              op: "memory.write",
-              args: {
-                ownerId: npc.id,
-                content: "你还不认识这位新同学：之前没有见过他，也不知道他叫什么名字。他若来搭话，先弄清他是谁。",
-                tags: ["认识", "新同学"],
-                salience: 3,
-                visibility: "private",
-                about: [actorId],
-                // 有账号时带上 userId：私忆按账号隔离（否则会混进别的账号的档案）
-                ...(typeof userId === "string" && userId ? { userId } : {}),
+      // 通用房间的「陌生人」第一手记忆；《闭架》的身份/关系/场景由剧本投影提供，
+      // 不再往记忆里塞固定地点或第二套身份，避免随机召回与 scene/lorebook 重复注入。
+      if (!isClosedStacks) {
+        for (const npc of roomWorld.npcs) {
+          const introduction = "你还不认识这位新同学：之前没有见过他，也不知道他叫什么名字。他若来搭话，先弄清他是谁。";
+          const memCause = {
+            v: 1 as const,
+            id: `evt_boot_${roomId}_mem_${npc.id}`,
+            roomId,
+            seq: store.seq(roomId) + 1,
+            ts: now(),
+            actorId: npc.id,
+            type: "room.bootstrap" as const,
+            payload: {},
+          };
+          const memRes = await arbiter.apply(
+            roomId,
+            [
+              {
+                op: "memory.write",
+                args: {
+                  ownerId: npc.id,
+                  content: introduction,
+                  tags: ["认识", "新同学"],
+                  salience: 3,
+                  visibility: "private",
+                  about: [actorId],
+                  // 有账号时带上 userId：私忆按账号隔离（否则会混进别的账号的档案）
+                  ...(typeof userId === "string" && userId ? { userId } : {}),
+                },
+                reason: "开局：NPC 与玩家互不相识",
               },
-              reason: "开局：NPC 与玩家互不相识",
-            },
-          ],
-          memCause,
-        );
-        if (!memRes.ok) {
-          throw new Error(`建房间失败（陌生人记忆）: ${JSON.stringify(memRes.rejected.slice(0, 2))}`);
+            ],
+            memCause,
+          );
+          if (!memRes.ok) {
+            throw new Error(`建房间失败（陌生人记忆）: ${JSON.stringify(memRes.rejected.slice(0, 2))}`);
+          }
+          for (const ev of memRes.events) memory.ingest(ev);
         }
       }
 
@@ -773,6 +953,7 @@ publicOrigin: cfg.publicOrigin,
       if (!res.ok || res.rejected.length > 0) {
         throw new Error(`建房间失败: ${JSON.stringify(res.rejected.slice(0, 3))}`);
       }
+      for (const ev of res.events) memory.ingest(ev);
       return { roomId, actorId };
     },
   };

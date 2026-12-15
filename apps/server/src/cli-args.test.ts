@@ -75,8 +75,9 @@ describe("assertSafeArchiveOut", () => {
     }]);
     const logPath = path.join(dataDir, "rooms", "room_a.jsonl");
     const before = await readFile(logPath, "utf8");
-    const tsxBin = path.resolve("node_modules/.bin/tsx");
-    const run = spawnSync(process.execPath, [tsxBin, "scripts/export-save.ts",
+    // 用 --import tsx 而不是 node_modules/.bin/tsx：Windows 上 .bin 里是 bash/cmd shim，
+    // 直接交给 node 会以 1 退出，测不到 export-save 自己的退出码 2
+    const run = spawnSync(process.execPath, ["--import", "tsx", "scripts/export-save.ts",
       "--data-dir", dataDir, "--room", "room_a", "--out", logPath], { encoding: "utf8" });
     expect(run.status).toBe(2);
     expect(await readFile(logPath, "utf8")).toBe(before);

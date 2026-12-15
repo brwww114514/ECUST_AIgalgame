@@ -11,3 +11,10 @@ coverage/
 
 # 本地地图点位校准/预览临时文件
 /.tmp-map/
+
+# 生成图片的工作目录（不随仓库发布）
+generated-images/
+
+# 本地试玩存档与探针数据
+/data-playtest/
+/spikes/

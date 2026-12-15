@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { WorldState, ViewPatch } from "../../../packages/shared/src/contract/types.ts";
-import { LEGACY_ACTOR_ID, createSoloRoom, createSlot, deleteSave, deleteSlot, fetchHistory, fetchState, fetchTurnStatus, runTurn, travel, updateSlot } from "./api.ts";
+import { LEGACY_ACTOR_ID, createSoloRoom, createSlot, deleteSave, deleteSlot, fetchHistory, fetchState, fetchTurnStatus, runTurn, travel, tick, updateSlot } from "./api.ts";
 import type { SaveSlot } from "./api.ts";
 import type { HistoryPage } from "./api.ts";
 import { GameError, HttpError, httpFailMessage, isUnauthorized, onUnauthorized } from "./http.ts";
@@ -20,10 +20,23 @@ import MapOverlay from "./MapOverlay.tsx";
 import TitleScreen from "./TitleScreen.tsx";
 import { fetchScenarios } from "./scenarios.ts";
 import type { Scenario } from "./scenarios.ts";
+import { CLOSED_STACKS_SCENARIO } from "./story-api.ts";
 import { candidatePosition, positionFromState, turnSuggestions } from "./suggestions.ts";
+import { isActionPointRow } from "./hud-stats.ts";
 import { installClickSound, setSoundOn, soundOn } from "./sfx.ts";
 import { Typewriter } from "./typewriter.ts";
 import { retrySubmission, shouldDropRetryOnMove } from "./turn-error.ts";
+import {
+  classifyConversationError,
+  classifyConversationOutcome,
+  makeConversationRequest,
+  selectRetryableConversationRequest,
+  sendConversationRequest,
+  updateConversationOutcome,
+  type ConversationRequestRecord,
+  type ConversationOutcome,
+  type SavedConversationRequest,
+} from "./conversation-retry.ts";
 import { createSessionResync, type SessionResync } from "./session-wiring.ts";
 import { loadRoomThenReset } from "./room-enter.ts";
 import { isTimeoutError } from "./timeout-error.ts";
@@ -41,8 +54,9 @@ import { npcLocIdFromLinks, targetStillInScene } from "./npc-presence.ts";
 import { phaseLabel } from "./ui.ts";
 import type { Line, LineKind } from "./ui.ts";
 import type { ConversationEvent } from "../../../packages/shared/src/contract/v2.ts";
-import { convModeAfterProbe, detectConversation, fetchUtteranceModes, runConversationAuto, runConversationTurn, runConversationUtterance } from "./conversation-api.ts";
+import { convModeAfterProbe, detectConversation, fetchUtteranceModes } from "./conversation-api.ts";
 import type { UtteranceDraft, UtteranceModeInfo } from "./conversation-api.ts";
+import type { StoryCommitSignal } from "./story-refresh.ts";
 import { DEFAULT_LISTEN_TIMEOUT_MS, initialConversationView, isListeningExpired, linesFromView, pendingLinesFor, reduceConversationView } from "./conversation-view.ts";
 import type { ConversationView } from "./conversation-view.ts";
 import DebugPanel from "./DebugPanel.tsx";
@@ -105,11 +119,29 @@ export default function App() {
   const convModeRef = useRef<"v1" | "v2">("v1");
   convModeRef.current = convMode;
   const [convLines, setConvLines] = useState<Line[]>([]);
+  /** 渲染用的 v2 行：新行逐字打出来，回填历史时一次性铺满 */
+  const [typedConv, setTypedConv] = useState<Line[]>([]);
+  /** 第二台打字机（v2 会话行）：id 从高位起，避免和 v1 行 id 撞 */
+  const tw2Ref = useRef<Typewriter | null>(null);
+  const convTypedId = useRef(900000);
+  const getTw2 = useCallback(() => {
+    if (!tw2Ref.current) {
+      tw2Ref.current = new Typewriter(
+        () => ++convTypedId.current,
+        (line) => setTypedConv((prev) => [...prev, line]),
+        () => setTick((v) => v + 1),
+      );
+    }
+    return tw2Ref.current;
+  }, []);
   /** reset 前的最新会话行：异步 capture 读 ref，避免闭包拿到过期 state */
   const convLinesRef = useRef<Line[]>([]);
   convLinesRef.current = convLines;
   /** v2 说话类型清单（GET /conversation/modes）；空数组 = 老流程或取清单失败 */
   const [v2Modes, setV2Modes] = useState<UtteranceModeInfo[]>([]);
+  /** 真实 conversation.committed 的刷新信号；只在消费 SSE 的当前房间/角色内产生 */
+  const [conversationCommit, setConversationCommit] = useState<StoryCommitSignal | null>(null);
+  const commitSeq = useRef(0);
   const convView = useRef<ConversationView>(initialConversationView());
   const [waitingInterjection, setWaitingInterjection] = useState(false);
   const listenTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -138,10 +170,14 @@ export default function App() {
   const [eventsNotice, setEventsNotice] = useState<string>("");
   /** 最近一次玩家行动：重试时原样再发，不重复打印玩家行 */
   const lastTurn = useRef<{ text: string; target: { id: string; name: string } | null; utterance?: UtteranceDraft; auto?: boolean } | null>(null);
+  /** V2 当次原始请求：真实 clientTurnId/room/actor/入口/target/utterance/auto 跟随这次请求保存 */
+  const v2Request = useRef<SavedConversationRequest | null>(null);
   /** 断流前已收到的叙事/facts：核对到 committed 后只补历史里的差集，避免重复刷屏 */
   const pendingTurn = useRef<{ clientTurnId: string; narrative: string; facts: string[] } | null>(null);
   /** 全屏地图层：点对话页左上角的小地图打开 */
   const [mapOpen, setMapOpen] = useState(false);
+  /** 室内渲染标记：切 tab 会卸载 ChatPanel，必须放在 App 才不会丢（否则回来像被传送到楼外） */
+  const [insideSceneId, setInsideSceneId] = useState<string | null>(null);
 const [earlier, setEarlier] = useState<EarlierState>(NO_EARLIER);
   const { savesState, refreshSaves } = useSaves(user?.userId ?? null);
   /** 状态版本号：每次刷新权威状态 +1，派生视图（图鉴）据此重新拉取 */
@@ -217,11 +253,24 @@ const [earlier, setEarlier] = useState<EarlierState>(NO_EARLIER);
 
   // ---- v2 会话视图辅助：渲染、插话等待态定时器（纯决策在 conversation-view.ts） ----
   const renderConv = useCallback((view: ConversationView, forActor: string) => {
-    setConvLines(linesFromView(view, {
+    const next = linesFromView(view, {
       selfActorId: forActor,
       nameOf: (id) => stateRef.current?.entities[id]?.name ?? id,
-    }));
-  }, []);
+    });
+    const prev = convLinesRef.current;
+    // 同一批 SSE 事件可能在一次渲染前连续到达：ref 必须跟着 next 同步推进，
+    // 否则后一条事件会以为自己是“首次追加”，把已入队的行再喂一次打字机（气泡重复）。
+    convLinesRef.current = next;
+    // 前缀比对按文本：换房/恢复历史时整批替换 → 不打字直接铺满
+    const isAppend = prev.length <= next.length && prev.every((l, i) => next[i]?.text === l.text);
+    if (!isAppend) {
+      tw2Ref.current?.reset();
+      setTypedConv(next);
+    } else if (next.length > prev.length) {
+      getTw2().enqueue(next.slice(prev.length).map((l) => ({ kind: l.kind, text: l.text })));
+    }
+    setConvLines(next);
+  }, [getTw2]);
 
   const disarmListenTimer = useCallback(() => {
     if (listenTimer.current !== null) {
@@ -272,10 +321,14 @@ const [earlier, setEarlier] = useState<EarlierState>(NO_EARLIER);
     getTw().reset();
     lastFacts.current = "";
     lastTurn.current = null;
+    v2Request.current = null;
     disarmListenTimer();
     setConvMode("v1");
+    tw2Ref.current?.reset();
     setConvLines([]);
+    setTypedConv([]);
     setV2Modes([]);
+    setConversationCommit(null);
     convView.current = initialConversationView();
     setView({});
     setLines([]);
@@ -287,6 +340,7 @@ const [earlier, setEarlier] = useState<EarlierState>(NO_EARLIER);
     setUnconfirmed(null);
     setEarlier(NO_EARLIER);
     setMapOpen(false);
+    setInsideSceneId(null);
     setState(null);
     setRoomId("");
     setActorId("");
@@ -404,13 +458,13 @@ const [earlier, setEarlier] = useState<EarlierState>(NO_EARLIER);
             try {
               const stored = localStorage.getItem(scenarioKey(id)) ?? "";
               const wanted = opts.scenarioId ?? stored;
-              sc = scenarios.find((s) => s.id === wanted) ?? fallback;
+              sc = wanted ? scenarios.find((s) => s.id === wanted) ?? null : opts.resumed ? null : fallback;
               if (sc) localStorage.setItem(scenarioKey(id), sc.id);
               if (roomKey) localStorage.setItem(roomKey, id);
               setSavedRoomId(id);
             } catch {
               // 隐私模式读不了/写不了本地记录：用调用方给的或默认开局，不影响本局
-              sc = opts.scenarioId ? scenarios.find((s) => s.id === opts.scenarioId) ?? fallback : fallback;
+              sc = opts.scenarioId ? scenarios.find((s) => s.id === opts.scenarioId) ?? null : opts.resumed ? null : fallback;
             }
             // 同房间重进房才保留草稿/convMode；换房/新开局清空。规则抽在
             // room-local-state.ts 的纯函数里，删掉保留逻辑测试会红（三轮必做 2）。
@@ -661,13 +715,23 @@ const token = scopeRef.current.current();
       .then((s) => {
         if (!scopeRef.current.isCurrent(token.version)) return;
         setState(s);
-        // 位置视图里的 actor 名字是回合当时下发的（可能还是占位名）：认识/改名后用权威状态覆盖，
-        // 走动界面的 NPC 标注才能立刻跟着改，不必等下一回合。
+        // 位置视图必须跟着权威状态整体重建，不能只补 actor 名字：
+        // 地图传送（MapPanel.go）只拿得到 {scene, events, map}，服务端不会补发 ViewPatch.position，
+        // 旧写法会让 locId/name/exits 停在旧地点 —— 表现为「聊天说到了、场景还在原处」，
+        // 切 tab 重渲染后更明显。positionFromState 与 buildView 用同一套在场/出口口径。
         setView((old) => {
-          const pos = old.position;
-          if (!pos) return old;
-          const actors = pos.actors.map((a) => ({ ...a, name: s.entities[a.actorId]?.name ?? a.name }));
-          return { ...old, position: { ...pos, actors } };
+          const position = positionFromState(s, actorId) ?? old.position;
+          // tick/advance 不走回合，拿不到 ViewPatch；行动点面板行要用权威 state 回写，否则「推进时段」后还显示 0。
+          const ap = actorId ? s.entities[actorId]?.attrs.action_points : undefined;
+          const panels = old.panels && typeof ap === "number"
+            ? Object.fromEntries(
+                Object.entries(old.panels).map(([title, rows]) => [
+                  title,
+                  rows.map((row) => (isActionPointRow(row) ? { ...row, value: ap } : row)),
+                ]),
+              )
+            : old.panels;
+          return { ...old, position, ...(panels ? { panels } : {}) };
         });
         // 图鉴是服务端派生视图：状态一变就让它重新拉，认识/读数不需要玩家手动切换 tab 才同步
         setStateRev((v) => v + 1);
@@ -675,7 +739,22 @@ const token = scopeRef.current.current();
       .catch((e) => {
         if (isUnauthorized(e)) expireSession();
       });
-  }, [roomId, expireSession]);
+  }, [roomId, actorId, expireSession]);
+
+  /**
+   * 行动点用完时的「推进时段」：走服务端的 map tick(advance)。
+   * 只推进时间不做别的——回满行动点是 MapService 的批次里做的（advance && refillOnPhaseAdvance）。
+   */
+  const restPhase = useCallback(async () => {
+    if (!roomId || busy) return;
+    try {
+      await tick(roomId, true);
+      push("narrative", "（你歇了一会儿，时间推进到下一个时段。）");
+      refreshState();
+    } catch (e) {
+      setErr(fail(e));
+    }
+  }, [roomId, busy, push, refreshState, fail]);
 
   /**
    * 走到某个点位旁：静默同步世界状态（不往对话流刷字）。
@@ -714,16 +793,51 @@ const token = scopeRef.current.current();
    * 与 v1 完全并行：convMode 不是 v2 时根本不会走到这里。
    */
   const dispatchConversationTurn = useCallback(
-    async (raw: string, targetNpc: { id: string; name: string } | null, echo: boolean, reuseId?: string, utterance?: UtteranceDraft, auto = false) => {
-      const base = raw.trim();
+    async (
+      raw: string,
+      targetNpc: { id: string; name: string } | null,
+      echo: boolean,
+      reuseId?: string,
+      utterance?: UtteranceDraft,
+      auto = false,
+      saved?: ConversationRequestRecord,
+    ) => {
+      if (busy || !roomId || !actorId) return;
+      if (saved && (saved.roomId !== roomId || saved.actorId !== actorId)) return;
+      const base = saved ? saved.text : raw.trim();
+      const requestTarget = saved ? saved.target : targetNpc;
+      const requestUtterance = saved ? saved.utterance : utterance;
+      const requestAuto = saved ? saved.auto : auto;
       // contentless 类型（如 signal）正文可空，只靠 action 表达；其余类型必须非空
-      if ((!base && !utterance && !auto) || busy || !roomId || !actorId) return;
+      if (!saved && !base && !requestUtterance && !requestAuto) return;
       const token = scopeRef.current.current();
       const current = () => scopeRef.current.isCurrent(token.version);
       // 没有完整 utterance 时退回 #85 别名端点：它只收自然语言 input，目标靠 targetNpcId 传，
       // 所以这里保留「对<展示名>说：」的兜底拼法（服务端会先换回真名再喂模型）。
-      const text = targetNpc ? `对${targetNpc.name}说：${base}` : base;
-      lastTurn.current = { text: base, target: targetNpc, ...(utterance ? { utterance } : {}), ...(auto ? { auto: true } : {}) };
+      const text = saved ? saved.input : requestTarget ? `对${requestTarget.name}说：${base}` : base;
+      const clientTurnId = saved?.clientTurnId ?? reuseId ?? `${Date.now()}_${++turnSeq.current}`;
+      const request: ConversationRequestRecord = saved ?? makeConversationRequest({
+        roomId,
+        actorId,
+        clientTurnId,
+        entry: requestAuto ? "auto" : requestUtterance ? "utterance" : "turn",
+        text: base,
+        input: text,
+        target: requestTarget,
+        ...(requestUtterance ? { utterance: requestUtterance } : {}),
+        auto: requestAuto,
+      });
+      if (request.roomId !== roomId || request.actorId !== actorId) return;
+      lastTurn.current = {
+        text: request.text,
+        target: request.target,
+        ...(request.utterance ? { utterance: request.utterance } : {}),
+        ...(request.auto ? { auto: true } : {}),
+      };
+      v2Request.current = { request, status: "pending" };
+      const markOutcome = (outcome: ConversationOutcome) => {
+        v2Request.current = updateConversationOutcome(v2Request.current, request, outcome);
+      };
       // 乐观行：玩家自己的 utterance 要等引擎投回（SSE 非流式），先本地显示浅色的。
       // 新一轮只在「本次派发之后追加的行」里查重（同一句两轮都发仍要显示）；
       // 重试复用同一 clientTurnId，扫全部已渲染行——真行已在就不挂，避免短暂重复。
@@ -731,9 +845,9 @@ const token = scopeRef.current.current();
         pendingLinesFor(
           convView.current,
           actorId,
-          utterance ? (utterance.content ?? "") : text,
-          utterance?.action,
-          { sinceLineIndex: reuseId ? 0 : convView.current.lines.length },
+          request.utterance ? (request.utterance.content ?? "") : text,
+          request.utterance?.action,
+          { sinceLineIndex: reuseId || saved ? 0 : convView.current.lines.length },
         ),
       );
       const tw = getTw();
@@ -748,13 +862,14 @@ const token = scopeRef.current.current();
         // （deliver() 的 isTarget 含 speaker），由 SSE 的 conversation.utterance 渲染。
         // 再本地回显同一句就会出现两行（且旧的「对<展示名>说：」前缀会把外貌占位名写进对话）。
       }
-      const clientTurnId = reuseId ?? `${Date.now()}_${++turnSeq.current}`;
 
       const apply = (ev: ConversationEvent) => {
         if (!current()) return;
         if (ev.type === "conversation.committed") {
           setState(ev.state);
           setStateRev((v) => v + 1);
+          setConversationCommit({ roomId, actorId, nonce: ++commitSeq.current });
+          markOutcome(classifyConversationOutcome({ type: "committed" }));
         }
         // 引擎把玩家自己的 utterance 作为 delivery 投回来：真行已到，清掉乐观行
         if (ev.type === "conversation.utterance" && ev.delivery.to === actorId && ev.delivery.speaker === actorId) {
@@ -770,10 +885,6 @@ const token = scopeRef.current.current();
           if (ev.phase === "listening") armListenTimer(actorId);
           else disarmListenTimer();
         }
-        if (ev.type === "conversation.error") {
-          setErr(ev.message || ev.code);
-          setErrRetryable(ev.retryable === true);
-        }
       };
 
       const handlers = {
@@ -781,42 +892,31 @@ const token = scopeRef.current.current();
         onError: (code: string, message: string, retryable?: boolean) => {
           if (!current()) return;
           setPendingLines([]);
+          const outcome = classifyConversationError({ code, retryable });
+          markOutcome(outcome);
           setErr(message || code);
-          setErrRetryable(retryable === true);
+          setErrRetryable(outcome.retryable);
         },
         onUnconfirmed: () => {
           if (!current()) return;
           setPendingLines([]);
-          setUnconfirmed({ clientTurnId });
+          setUnconfirmed({ clientTurnId: request.clientTurnId });
+          markOutcome(classifyConversationOutcome({ type: "unconfirmed" }));
           setErr("会话结果未确认，重试会以同一 ID 重发（服务端按 ID 去重）。");
           setErrRetryable(true);
         },
       };
       try {
-        if (auto) {
-          // #136：玩家不说话，让在场 NPC 自己聊一轮（受服务端 maxAutoRounds 限制）
-          await runConversationAuto(roomId, actorId, clientTurnId, handlers, token.signal);
-        } else if (utterance) {
-          // demo：完整 utterance（mode/target/content/action）走规范端点
-          await runConversationUtterance(roomId, actorId, utterance, clientTurnId, handlers, token.signal);
-        } else {
-          await runConversationTurn(
-            roomId,
-            actorId,
-            text,
-            clientTurnId,
-            handlers,
-            token.signal,
-            targetNpc?.id,
-          );
-        }
+        // 首次与重试共用同一发送入口：记录里的入口、ID、target、utterance、auto 原样复用。
+        await sendConversationRequest(request, handlers, token.signal);
       } catch (e) {
         if (!current() || token.signal.aborted) return;
         if (isUnauthorized(e)) {
           expireSession();
           return;
         }
-        setUnconfirmed({ clientTurnId });
+        setUnconfirmed({ clientTurnId: request.clientTurnId });
+        markOutcome(classifyConversationOutcome({ type: "unconfirmed" }));
         setErr(`${httpFailMessage(e)}：本回合结果未确认，重试会以同一 ID 重发。`);
         setErrRetryable(true);
       } finally {
@@ -1019,16 +1119,17 @@ await runTurn(
 
   /** 重试上一回合：失败（尤其 E_LLM_FORMAT）时对话区出现按钮，不自动重试 */
   const retry = useCallback(() => {
+    if (convMode === "v2") {
+      // V2 只复用当次原始请求：明确 retryable 的存储错误与未确认同 ID 重发；
+      // 终态/已提交/等待中或跨房间/角色的记录不重放，避免新 ID 绕过 pendingFlush 原批。
+      const request = selectRetryableConversationRequest(v2Request.current, { roomId, actorId });
+      if (!request) return;
+      void dispatchConversationTurn("", null, false, undefined, undefined, false, request);
+      return;
+    }
     const submission = retrySubmission(lastTurn.current);
     if (!submission) return;
     const last = lastTurn.current!;
-    if (convMode === "v2") {
-      // P2-7：blocked auto 回合没有玩家输入，重试必须沿用提交的 auto 标记，
-      // 否则空文本会被 dispatch 守卫吃掉；空输入/并发守卫仍在 dispatch 内统一生效。
-      // v2 按 clientTurnId 去重；未确认回合复用同一 ID，服务端已提交就直接回放结果。
-      void dispatchConversationTurn(submission.text, last.target, false, unconfirmed?.clientTurnId, last.utterance, submission.auto);
-      return;
-    }
     // NPC 可能在回合之间换场景；重发前用当前状态再核一次在场，
     // 不在就禁用重试，绝不构造「对 X 说：…」绕过场景隔离。
     if (last.target) {
@@ -1047,7 +1148,7 @@ await runTurn(
       return;
     }
     void dispatchTurn(last.text, last.target, false);
-  }, [convMode, dispatchConversationTurn, dispatchTurn, reconcileThenRetry, unconfirmed, state, view.position?.locId]);
+  }, [actorId, convMode, dispatchConversationTurn, dispatchTurn, reconcileThenRetry, roomId, unconfirmed, state, view.position?.locId]);
 
   /** 使用服务端页首游标加载更早的历史，前插到对话流顶部。 */
   const loadEarlier = useCallback(async () => {
@@ -1079,6 +1180,7 @@ await runTurn(
     lastSceneRef.current = locId;
     if (!shouldDropRetryOnMove(prev, locId)) return;
     lastTurn.current = null;
+    v2Request.current = null;
     if (errRetryable) {
       setErrRetryable(false);
       setErr("已离开原来的场景，上次失败的重试已失效。");
@@ -1161,8 +1263,13 @@ await runTurn(
   }
 
   const panels = view.panels ?? {};
+  // 行动点归零时给一个显眼的「推进时段」入口。
+  // 以权威 state 为准（面板行可能来自上一回合的 ViewPatch，tick 后不会自动刷新）。
+  const currentActionPoints = actorId ? state?.entities[actorId]?.attrs.action_points : undefined;
+  const zeroActionPoints = typeof currentActionPoints === "number" && currentActionPoints <= 0;
   const pos = view.position;
-  const typing = getTw().activeLine;
+  // 对话框要显示「正在打的那半句」：v2 会话行走第二台打字机，v1 走第一台
+  const typing = convMode === "v2" ? (getTw2().activeLine ?? getTw().activeLine) : getTw().activeLine;
   /** 开场白打完了吗？建议按钮要等逐字动画收尾后再出现 */
   const sceneSettled = !getTw().typing;
   /**
@@ -1171,7 +1278,7 @@ await runTurn(
    * 由 conversation.utterance 事件投回后写入，typing 中的 draft 与 pendingLines 都不算。
    * 只用 committed 视图避免乐观行被回退后仍然把 round 推进（PR #147 P2-7）。
    */
-  const visibleLines = convMode === "v2" ? [...lines, ...convLines] : lines;
+  const visibleLines = convMode === "v2" ? [...lines, ...typedConv] : lines;
   // v2 的玩家行只在 convLines 里（由 conversation.utterance 投回后渲染）；前台恢复时
   // convView 会被 reset，但 convLines 被保留——所以数 convLines，恢复后 playedTurns 不归零。
   const playedTurns = playedTurnsOf(convMode, lines, convLines);
@@ -1181,7 +1288,10 @@ await runTurn(
    * v1 仍用服务端下发的 position，行为不变。
    */
   const candidatePos = convMode === "v2" && playedTurns > 0 ? candidatePosition(pos, state, actorId) : pos;
-  const nextActions = playedTurns === 0 ? (scenario?.suggestions ?? []) : turnSuggestions(candidatePos, playedTurns, actorId);
+  // 场景移动不进候选：走哪扇门/去哪个地点由玩家自己点地图或场景门（试玩反馈）。
+  // 开局剧本里作者标了 kind:"move" 的建议同样过滤；turnSuggestions 已不再产出 move。
+  const nextActions = (playedTurns === 0 ? (scenario?.suggestions ?? []) : turnSuggestions(candidatePos, playedTurns, actorId))
+    .filter((s) => typeof s === "string" || s.kind !== "move");
 
   return (
     <div className="app screen-in">
@@ -1230,9 +1340,9 @@ await runTurn(
         >
           {sfx ? "♪" : "静音"}
         </button>
-        <div className="muted clock">
-          {state ? `第 ${state.clock.day} 天 · ${phaseLabel(state.clock.phase)}` : ""}
-        </div>
+        {state && scenario?.id !== CLOSED_STACKS_SCENARIO && (
+          <div className="muted clock">第 {state.clock.day} 天 · {phaseLabel(state.clock.phase)}</div>
+        )}
       </header>
 
       <div className="app-body">
@@ -1268,18 +1378,24 @@ await runTurn(
             retryable={errRetryable}
             waitingForInterjection={convMode === "v2" && waitingInterjection}
             roomId={roomId}
+            actorId={actorId}
             version={stateRev}
             onOpenMap={() => setMapOpen(true)}
-            heroId={scenario?.id ?? ""}
+            heroId={scenario?.id ?? "freshman"}
             onEnterScene={enterScene}
             onSkipLog={() => getTw().skip()}
             hasEarlier={earlier.hasEarlier}
             loadingEarlier={earlier.loading}
             onLoadEarlier={() => void loadEarlier()}
+            zeroActionPoints={zeroActionPoints}
+            onRest={() => void restPhase()}
             v2Modes={convMode === "v2" ? v2Modes : undefined}
             onSendUtterance={convMode === "v2" ? sendV2Utterance : undefined}
             onAutoRound={convMode === "v2" ? autoRound : undefined}
             pendingLines={pendingLines}
+            conversationCommit={conversationCommit}
+            inside={insideSceneId}
+            onInsideChange={setInsideSceneId}
           />
         )}
 

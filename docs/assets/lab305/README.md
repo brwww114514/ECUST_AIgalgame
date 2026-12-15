@@ -34,3 +34,10 @@
 - 陈一乐沿用早先站立 + 行走两套四向图，比例已与其余统一。
 - 原始合成图：`*-walk-sheet.png`；预览：`_new-sprites-preview.png`（上排站立、下排行走 down 帧）。
 - 主角 `hero-lab305-*` 高 48px，NPC 高 64px（沿用旧版“主角略小于 NPC”的显示尺寸），头身比同为三头身。
+
+
+## 宋知夏行走帧重制（修左右摇摆）
+
+- 原行走帧与站立帧的头部/身体中心不对齐，换帧时角色会左右平移，看起来像左右摇摆。
+- 重制：`song-walk-sheet.png`（4 行 × 2 列：down/up/left/side × 步A/步B）重新生成行走帧；保存时把 `hero-closed_stacks-{down,left,side}-{walk1,walk2}.png` 与站立帧统一按**头部中心对齐、脚底对齐**（不再按 bbox 居中），换帧头部不再横移。
+- 预览：`_hero-walk-preview.png`（down 站立/步A/步B + left/side 步A）。

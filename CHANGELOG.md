@@ -1068,8 +1068,8 @@
 
 > 本分支已 rebase 到最新 #165 head，去掉了临时引擎提交 `815e206`（#157 的 fsync 修复，待 #157 合并后由 base 提供）。
 
-- **物品与社交**：`content/items/catalog.json`、`social` 模块（送礼/每日首聊/礼物偏好图鉴）、`POST /social/:action`（契约 3.12.0）、背包 `InventoryPanel`、NPC 立绘对话 `NpcDialogueBox`。
-- **可玩性 P0–P2**：主线日志/动作条/Toast、校园兼职 `jobs`、睡觉 `rest` + `/rest/sleep`（契约 3.13.0，含 `rest_pending` 续跑）、NPC 主动消息 `whispers` + 微信未读角标、命痕/结局档案、课堂答题 `study.quiz`、线索拼图 `clues`、鼠标点击移动、快捷动作收纳。
+- **物品与社交**：`content/items/catalog.json`、`social` 模块（送礼/每日首聊/礼物偏好图鉴）、`POST /social/:action`（契约 4.1.0 并入）、背包 `InventoryPanel`、NPC 立绘对话 `NpcDialogueBox`。
+- **可玩性 P0–P2**：快捷动作条/Toast、校园兼职 `jobs`、睡觉 `rest` + `/rest/sleep`（契约 4.1.0 并入，含 `rest_pending` 续跑）、NPC 主动消息 `whispers` + 微信未读角标、课堂答题 `study.quiz`、线索拼图 `clues`、鼠标点击移动、快捷动作收纳。
 - **复审修复**：送礼整句解析、背包 tombstone、并发好感、姓名遮罩、玩法按钮走 v1、未读水位、恢复标记与冲突重算等（详见 PR #166 评论）。
 
 ## 未发布 — 处理 #166 owner 第三轮审阅（P0 基线 + P1/P2）
@@ -1080,3 +1080,12 @@
 - **P1-3**：§10.32/§10.33 注明错误码 37→40 为引擎发射码补登记，非本批新增业务拒绝码。
 - **P2**：rest 路由 `E_SEQ_GAP`→503 `retryable`、匿名房玩家角色兜底；social cause 改用 `social` 类型；social 测试改用 canon 名「林静/周明远」；新增 social/rest 真实 `app.inject`+FileStore 探针；点击移动不可达点 20 帧后放弃；toast/nudge 定时器卸载清理；局内面板打开时数字键不再穿透候选快选；deduction 大文件拆分（service/limiter、judge/model、module/case-state/plots、测试拆分）。
 - 文档：docs/14 状态同步；CHANGELOG 记录本轮。
+
+
+## 未发布 — #166 rebase 到最新 main（契约 4.1.0）
+
+- main 已合入 #157/#164/#165/#167/#168（《闭架》调查 + V2 对话），契约 4.0.0；#166 已 rebase 到 `701ec79`，分支只保留自身提交；
+- 契约 4.0.0 → **4.1.0**：§5.2.15 社交动作端点、§5.2.16 睡觉端点、§10.65 变更记录，保留 main 的《闭架》调查端点等全部内容；
+- 适配：旧主线数据（`content/story/arc.json`、`fate.json`）已随《闭架》迁移删除，因此移除旧「主线日志/命痕/结局档案」面板（`quest.ts`/`QuestPanel.tsx`/`quest.test.ts`/J 键）；快捷动作条保留 观察/交谈/更多，背包仍 `I`；事件提示改为「命痕更新」；
+- deduction 拆分适配 main 的 `case-content.ts`（`active.json` 案卷）；测试文件沿用 main 的新夹具与用例；
+- 验证：typecheck 0；check:contract 10/10（4.1.0）；build:web 通过；本机全量 1882 例中 1872 通过，余 6 项为 Windows 本机既有环境/竞态（`turn.action-points` 等在 clean main 同样复现）。

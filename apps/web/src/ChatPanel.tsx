@@ -12,7 +12,6 @@ import NpcDialogueBox from "./NpcDialogueBox.tsx";
 import { localPanelsOpen } from "./overlay-gate.ts";
 import { nearbyNpcs, type NearbyNpc } from "./inventory.ts";
 import { runSocial } from "./social-api.ts";
-import QuestPanel from "./QuestPanel.tsx";
 import { runSleep } from "./sleep-api.ts";
 import type { ViewPatch, WorldState } from "../../../packages/shared/src/contract/types.ts";
 import CampusMap from "./CampusMap.tsx";
@@ -172,7 +171,6 @@ export default function ChatPanel({
   /** 星露谷式面板：物品栏 / 当前打开的 NPC 互动 */
   const [invOpen, setInvOpen] = useState(false);
   const [npcOpenId, setNpcOpenId] = useState<string | null>(null);
-  const [questOpen, setQuestOpen] = useState(false);
   /** "更多"动作面板：把场景类按钮收起来，保持底栏清爽 */
   const [moreOpen, setMoreOpen] = useState(false);
   const [toasts, setToasts] = useState<{ id: number; text: string }[]>([]);
@@ -254,7 +252,7 @@ export default function ChatPanel({
     }
     const bm = prev.entities[playerId]?.attrs["story_marks"];
     const am = state.entities[playerId]?.attrs["story_marks"];
-    if (typeof am === "string" && am !== bm) out.push("命痕更新（按 J 看主线日志）");
+    if (typeof am === "string" && am !== bm) out.push("命痕更新");
     if (out.length > 0) {
       const batch = out.slice(0, 4).map((text, i) => ({ id: Date.now() + i, text }));
       setToasts((cur) => [...cur, ...batch].slice(-4));
@@ -268,12 +266,6 @@ export default function ChatPanel({
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
       const key = e.key.toLowerCase();
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (key === "j") {
-        if (overlayOpen) return;
-        e.preventDefault();
-        setQuestOpen((v) => !v);
-        return;
-      }
       if (key !== "i") return;
       if (overlayOpen || busy) return;
       e.preventDefault();
@@ -760,7 +752,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
         { key: e.key, repeat: e.repeat, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey },
         {
           // 局内面板（背包/NPC/日志/更多）打开时数字键不能穿透成候选快选（#166 P2-7）
-          overlayOpen: overlayOpen || localPanelsOpen({ invOpen, npcOpenId, questOpen, moreOpen }),
+          overlayOpen: overlayOpen || localPanelsOpen({ invOpen, npcOpenId, moreOpen }),
           busy: busyRef.current,
           ready: Boolean(state),
           count: candidates.length,
@@ -782,7 +774,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-}, [candidates, state, overlayOpen, invOpen, npcOpenId, questOpen, moreOpen, talking, talkingName, onPick, activateCandidate]);
+}, [candidates, state, overlayOpen, invOpen, npcOpenId, moreOpen, talking, talkingName, onPick, activateCandidate]);
 
   return (
     <div className="world-page">
@@ -1214,7 +1206,6 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             {npcs.length > 0 && (
               <button type="button" className="px-verb" onClick={() => setNpcOpenId(npcs[0]!.id)} disabled={busy}>交谈</button>
             )}
-            <button type="button" className="px-verb" onClick={() => setQuestOpen(true)} disabled={busy}>日志</button>
             <button
               type="button"
               className={`px-verb px-verb-more${moreOpen ? " open" : ""}`}
@@ -1379,7 +1370,6 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
         </form>
         </div>
       </div>
-      {state && questOpen && <QuestPanel state={state} onClose={() => setQuestOpen(false)} />}
       {toasts.length > 0 && (
         <div className="px-toast-stack" aria-live="polite">
           {toasts.map((x) => (

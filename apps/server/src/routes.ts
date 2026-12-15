@@ -10,7 +10,7 @@ import { isDeductionAction, type DeductionService } from "./deduction.service.ts
 import { isSocialAction, type SocialService } from "./social.service.ts";
 import type { RestService } from "./rest.service.ts";
 import type { WhispersService } from "./whispers.service.ts";
-import { projectEventsForPlayer, playerOf, projectStateForPlayer, projectTurnEventForPlayer } from "./outbound-secrets.ts";
+import { projectEventsForPlayer, projectProposalsForPlayer, playerOf, projectStateForPlayer, projectTurnEventForPlayer } from "./outbound-secrets.ts";
 import { projectConversationEvents, saveSnapshot, sessionSnapshotPath, type ConversationHostV2 } from "../../../packages/engine/src/v2/index.ts";
 import { DialogueBodySchema, TickBodySchema, TravelBodySchema, zodMessage } from "./map.data.ts";
 import type { MapService } from "./map.ts";

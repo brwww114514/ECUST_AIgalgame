@@ -113,7 +113,7 @@
 |---|---|---|
 | **P0** | 生图素材（8 物品 + 6 UI 图标）、`content/items/catalog.json`、商店补货、`affinity/gifted_day/talked_day` 属性、本方案文档 | ✅ 已完成 |
 | **P1** | `content/modules/social`（manifest/module/gift-preferences/测试）+ `trade` 商店与 catalog 一致性检查 | ✅ 已完成（social 9 例 + 一致性 2 例） |
-| **P2** | `InventoryPanel` + `NpcDialogueBox` + `inventory.ts` 纯函数与单测 + CSS + 快捷键 + `POST /rooms/:id/social/:action`（3.12.0） | ✅ 已完成 |
+| **P2** | `InventoryPanel` + `NpcDialogueBox` + `inventory.ts` 纯函数与单测 + CSS + 快捷键 + `POST /rooms/:id/social/:action`（4.1.0 并入） | ✅ 已完成 |
 | **P3** | 打磨：物品堆叠/拖拽/热键栏、NPC 头像、礼物反馈动画、图鉴联动 | 后续 |
 
 ## 8. 验收
@@ -122,7 +122,7 @@
 npm run typecheck
 npm run check:contract
 npx vitest run content/modules/social apps/web/src/inventory.test.ts
-npm test        # Windows 下需临时叠加 #157 的引擎 fsync 修复
+npm test
 npm run build:web
 ```
 

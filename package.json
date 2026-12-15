@@ -3,12 +3,17 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
-  "workspaces": ["packages/*", "apps/*"],
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "dev:server": "sh -c 'set -a; [ -f .env ] && . ./.env; set +a; exec npx tsx watch apps/server/src/main.ts'",
+    "dev:server": "node --env-file-if-exists=.env node_modules/tsx/dist/cli.mjs watch apps/server/src/main.ts",
     "dev:web": "vite --config apps/web/vite.config.ts apps/web",
     "build:web": "vite build --config apps/web/vite.config.ts apps/web",
     "check:contract": "tsx scripts/check-contract.ts",

@@ -33,7 +33,7 @@ describe("loadScenarios", () => {
     const catalog = await loadScenarios(CONTENT_DIR);
     expect(catalog.npcs).toHaveLength(7);
 
-    expect(catalog.openings.map((s) => s.id)).toEqual(["closed_stacks"]);
+    expect(catalog.openings.map((s) => s.id)).toEqual(["closed_stacks", "transfer", "scholarship", "student_union", "freshman"]);
     for (const s of catalog.openings) {
       expect(s.name.length).toBeGreaterThan(0);
       expect(s.role.length).toBeGreaterThan(0);

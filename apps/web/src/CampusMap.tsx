@@ -782,14 +782,6 @@ const npcElRef = useRef<Map<string, HTMLButtonElement>>(new Map());
         </div>
       </div>
 
-      <div className="campus-controls">
-        <span className="campus-key">W</span>
-        <span className="campus-key">A</span>
-        <span className="campus-key">S</span>
-        <span className="campus-key">D</span>
-        <span className="campus-hint">走动</span>
-      </div>
-
       {nearScene && (
         <div className="campus-tip">
           <strong>{nearScene.name}</strong>

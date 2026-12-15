@@ -72,6 +72,7 @@ import { createDebugGate } from "./debug.ts";
 import { DeductionService } from "./deduction.service.ts";
 import { SocialService } from "./social.service.ts";
 import { RestService } from "./rest.service.ts";
+import { startStoryRoam, type StoryRoam } from "./story-roam.ts";
 import { WhispersService } from "./whispers.service.ts";
 import { guardLlm, loadProtectedKeys, protectedKeysProvider } from "./proposal-guard.ts";
 import { installDeductionAudit } from "./deduction.audit.ts";
@@ -119,6 +120,8 @@ async function loadDirectors(dir: string): Promise<DialogueDirector[]> {
 
 /** 装配结果 = HTTP 层需要的 deps，另外把引擎内部件给测试/运维用（arbiter 不对外暴露成端点） */
 export type App = AppDeps & {
+  /** 剧情房 NPC 巡游 */
+  storyRoam: StoryRoam;
   arbiter: DefaultArbiter;
   memory: EventSourcedMemory;
   /** 调试面板口令门（GALGAME_DEBUG_PASSPHRASE 未配置时为 null，端点不注册） */
@@ -693,6 +696,11 @@ const social = new SocialService({ store, arbiter, registry, modules, llm });
     console.warn("[sim] GALGAME_DEBUG_SIM=1：会打印模型原文（含真名/剧情），只应在本地调试时使用");
   }
   simClock.start();
+  const storyRoam = startStoryRoam({
+    store, arbiter, roomActivity,
+    intervalMs: Number(process.env.GALGAME_STORY_ROAM_MS ?? 12_000),
+    warn: (m) => console.warn(m),
+  });
 
   // NPC 之间的环境闲聊：只产气泡（内存 TTL），不写世界状态、不进事件日志。
   const ambientChat = simPolicy?.ambientChat
@@ -795,6 +803,7 @@ const rest = new RestService({ store, arbiter, modules, registry, map });
     turn,
     map,
     simClock,
+  storyRoam,
     roomActivity,
     settings,
     registry,
@@ -831,7 +840,16 @@ publicOrigin: cfg.publicOrigin,
     version: CONTRACT_VERSION,
     async createRoom(mode, userId, scenarioId) {
       const isClosedStacks = mode === "solo" && scenarioId === closedStacks.scenarioId;
-      const roomWorld = isClosedStacks ? closedStacks.setting : canon;
+      // 剧情房 = 7 名重要 NPC + canon 的 7 名普通 NPC（普通 NPC 只做氛围，不参与核对）
+  const storyRoomWorld = {
+    locs: closedStacks.setting.locs,
+    npcs: [
+      ...closedStacks.setting.npcs,
+      ...canon.npcs.filter((npc) => !closedStacks.setting.npcs.some((own) => own.id === npc.id)),
+    ],
+  };
+  const roomWorld: { locs: { id: string; name: string; exits?: string[] }[]; npcs: { id: string; name: string; locId?: string }[] } =
+    isClosedStacks ? storyRoomWorld : canon;
   // 故事房从剧本第一个地点开场（如实验楼 305）；全局 startLoc 仍服务普通沙盒。
   const roomStartLoc = isClosedStacks ? (closedStacks.setting.locs[0]?.id ?? startLoc) : startLoc;
       const roomId = `room_${now().toString(36)}${Math.floor(Math.random() * 1e3).toString(36)}`;

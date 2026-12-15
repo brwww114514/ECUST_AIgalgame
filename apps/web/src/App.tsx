@@ -69,7 +69,6 @@ type Screen = "title" | "game";
 const TABS: { id: Tab; label: string }[] = [
   { id: "chat", label: "对话" },
   { id: "gallery", label: "图鉴" },
-  { id: "drafts", label: "审核" },
   { id: "inbox", label: "微信" },
 ];
 

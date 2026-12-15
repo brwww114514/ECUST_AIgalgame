@@ -474,13 +474,19 @@ export default function ChatPanel({
   useEffect(() => {
     if (!roomId) return;
     let alive = true;
-    getMap(roomId)
-      .then((m) => {
-        if (alive) setMap(m);
-      })
-      .catch(() => undefined);
+    const loadMap = () => {
+      getMap(roomId)
+        .then((m) => {
+          if (alive) setMap(m);
+        })
+        .catch(() => undefined);
+    };
+    loadMap();
+    // NPC 巡游：定时刷新 /map，让 loc 变化触发行走/入楼动画
+    const timer = window.setInterval(loadMap, 6000);
     return () => {
       alive = false;
+      window.clearInterval(timer);
     };
   }, [roomId, pos?.locId]);
 
@@ -902,19 +908,6 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             )}
           </div>
           <div className="dock-tools">
-            {!isInvestigation && <button
-              type="button"
-              className="btn ghost dock-fold"
-              onClick={() => {
-                // 打开时自动拉一次最新快照：别的 tab/回合改了线索也能看到（目前没有推送通道，见 docs/13）
-                if (!boardOpen) void deductionAction({ action: "board" });
-                setBoardOpen((v) => !v);
-              }}
-              aria-pressed={boardOpen}
-              title="打开推理板：看线索、推导、提交指控"
-            >
-              推理板
-            </button>}
             <button
               type="button"
               className={`btn ghost dock-fold${tts ? " on" : ""}`}
@@ -1184,21 +1177,10 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             </button>
           </div>
 )}
-        <div className="px-quickbar" aria-label="背包与在场的人">
+        <div className="px-quickbar" aria-label="背包">
           <button type="button" className="px-quick-btn" onClick={() => setInvOpen(true)} disabled={!state || busy} title="打开背包（I）">
             <img src="/items/notebook.png" alt="" /> 背包 <span className="px-quick-key">I</span>
           </button>
-          {npcs.length === 0 ? (
-            <span className="px-quick-empty">只有你</span>
-          ) : (
-            npcs.map((n) => (
-              <button key={n.id} type="button" className="px-quick-npc" onClick={() => setNpcOpenId(n.id)} title={`好感度 ${n.affinity}/100`}>
-                {n.name}
-                <img src={n.hearts > 0 ? "/ui/heart_full.png" : "/ui/heart_empty.png"} alt="" />
-                {n.hearts}
-              </button>
-            ))
-          )}
         </div>
         <div className="px-verb-wrap">
           <div className="px-verb-bar" aria-label="快捷动作">

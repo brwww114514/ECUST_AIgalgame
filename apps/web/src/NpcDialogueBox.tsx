@@ -14,6 +14,7 @@ export interface NpcDialogueBoxProps {
   onTalk: (npc: NearbyNpc) => void;
   onGift: (npc: NearbyNpc) => void;
   onClose: () => void;
+  onCloseAll?: () => void;
   busy?: boolean;
 }
 
@@ -36,15 +37,17 @@ function latestSpeech(lines: readonly Line[], name: string): string | undefined 
     const line = lines[i]!;
     if (line.kind !== "npc") continue;
     const text = line.text.trim();
-    if (!text.includes(name)) continue;
-    const cut = text.indexOf("：");
-    const raw = cut >= 0 && text.slice(0, cut).includes(name) ? text.slice(cut + 1) : text;
+    // 只认「<本人名字>：」开头的台词：上一人的发言里提到下一人的名字时，绝不能当成下一人的话。
+    const colon = text.search(/[：:]/);
+    if (colon < 0) continue;
+    if (text.slice(0, colon).trim() !== name) continue;
+    const raw = text.slice(colon + 1);
     if (raw.trim().length > 0) return raw.trim();
   }
   return undefined;
 }
 
-export default function NpcDialogueBox({ npc, lines, text, onTalk, onGift, onClose, busy }: NpcDialogueBoxProps) {
+export default function NpcDialogueBox({ npc, lines, text, onTalk, onGift, onClose, onCloseAll, busy }: NpcDialogueBoxProps) {
   const full = useMemo(() => text ?? latestSpeech(lines, npc.name) ?? FALLBACK[npc.hearts] ?? FALLBACK[0]!, [text, lines, npc]);
   const [shown, setShown] = useState(0);
 
@@ -91,7 +94,7 @@ export default function NpcDialogueBox({ npc, lines, text, onTalk, onGift, onClo
                 <img key={i} src={i < npc.hearts ? "/ui/heart_full.png" : "/ui/heart_empty.png"} alt="" />
               ))}
             </span>
-            <button type="button" className="px-dlg-close" onClick={onClose} aria-label="关闭">
+            <button type="button" className="px-dlg-close" onClick={onCloseAll ?? onClose} aria-label="关闭">
               ×
             </button>
           </div>

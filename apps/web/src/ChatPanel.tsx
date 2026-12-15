@@ -171,6 +171,8 @@ export default function ChatPanel({
   /** 星露谷式面板：物品栏 / 当前打开的 NPC 互动 */
   const [invOpen, setInvOpen] = useState(false);
   const [npcOpenId, setNpcOpenId] = useState<string | null>(null);
+  /** 最近打开过互动框的 NPC：点「交谈」时按顺序换下一个人，而不是永远第一个 */
+  const lastNpcOpenRef = useRef<string | null>(null);
   /** "更多"动作面板：把场景类按钮收起来，保持底栏清爽 */
   const [moreOpen, setMoreOpen] = useState(false);
   const [toasts, setToasts] = useState<{ id: number; text: string }[]>([]);
@@ -438,6 +440,7 @@ export default function ChatPanel({
 
   useEffect(() => {
     setTalking(null);
+    setNpcOpenId(null);
     setPendingTalk(null);
     setSpeakErr(null);
     const next = modeAfterSceneChange(modeRef.current, modeExplicitRef.current, v2ModesRef.current ?? []);
@@ -526,6 +529,11 @@ export default function ChatPanel({
     }
   };
 
+  const openNpcBox = (id: string) => {
+    lastNpcOpenRef.current = id;
+    setNpcOpenId(id);
+  };
+
   const activateCandidate = (candidate: Candidate) => {
     const activation = decideCandidateActivation(candidate, (id) => state?.entities[id]?.name ?? id);
     if (activation.kind === "ignore") return;
@@ -559,14 +567,18 @@ export default function ChatPanel({
     if (plan.kind === "present") {
       // 必须走到身边才能开口：nearby 由地图按 TALK_DIST 判定后上报（空数组 = 还没上报，放行）
       if (nearby !== null && !nearby.includes(id)) {
+        setTalking(null);
+        setNpcOpenId(null);
         setBlocked({ kind: "tooFar", id, name: plan.npc.name || fallbackName, reason: "离得有点远，走近一点再说话" });
         return;
       }
       setBlocked(null);
       selectPresentNpc({ id: plan.npc.id, name: plan.npc.name || fallbackName });
+      openNpcBox(plan.npc.id);
       return;
     }
     setTalking(null);
+    setNpcOpenId(null);
     if (plan.kind === "unlocatable") {
       setBlocked({ kind: "unlocatable", id, name: plan.name, reason: plan.reason });
       return;
@@ -1197,7 +1209,18 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
           <div className="px-verb-bar" aria-label="快捷动作">
             <button type="button" className="px-verb" onClick={() => say("看看周围")} disabled={busy}>观察</button>
             {npcs.length > 0 && (
-              <button type="button" className="px-verb" onClick={() => setNpcOpenId(npcs[0]!.id)} disabled={busy}>交谈</button>
+              <button
+                type="button"
+                className="px-verb"
+                onClick={() => {
+                  const near = npcs.filter((n) => nearby === null || nearby.includes(n.id));
+                  const list = near.length > 0 ? near : npcs;
+                  const next = list[(list.findIndex((n) => n.id === lastNpcOpenRef.current) + 1) % list.length]!;
+                  const pick = (talking ? list.find((n) => n.id === talking.id) : undefined) ?? next;
+                  openNpcBox(pick.id);
+                }}
+                disabled={busy}
+              >交谈</button>
             )}
             <button
               type="button"
@@ -1432,18 +1455,22 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
       )}
       {npcOpen && (
         <NpcDialogueBox
+          key={npcOpen.id}
           npc={npcOpen}
           lines={lines}
           busy={busy}
           onTalk={(npc) => {
             setNpcOpenId(null);
+            setTalking(null);
             void socialAction("talk", { npcId: npc.id });
           }}
           onGift={() => {
             setNpcOpenId(null);
+            setTalking(null);
             setInvOpen(true);
           }}
-          onClose={() => setNpcOpenId(null)}
+          onClose={() => { setNpcOpenId(null); setTalking(null); }}
+          onCloseAll={() => { setNpcOpenId(null); setTalking(null); }}
         />
       )}    </div>
   );

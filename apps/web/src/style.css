@@ -859,8 +859,8 @@ dl { margin:0; } .row { display:flex; justify-content:space-between; font-size:1
 /* 主角立绘：父容器是零尺寸锚点（正好在脚底），图向上长，阴影贴在锚点上 */
 .campus-hero { position:absolute; left:0; top:0; width:0; height:0; will-change:transform; z-index:4; pointer-events:none; }
 .campus-hero img {
-  position:absolute; left:0; top:-48px; z-index:1;
-  height:48px; width:auto; image-rendering:pixelated;
+  position:absolute; left:0; top:-64px; z-index:1;
+  height:64px; width:auto; image-rendering:pixelated;
   transform-origin:50% 100%;
   transform:translateX(-50%);
   filter:drop-shadow(0 6px 10px #000c) drop-shadow(0 0 2px #0008);
@@ -875,7 +875,7 @@ dl { margin:0; } .row { display:flex; justify-content:space-between; font-size:1
 .campus-hero::after {
   content:""; position:absolute; left:0; top:0;
   transform:translate(-50%, -30%);
-  width:22px; height:7px; border-radius:50%;
+  width:30px; height:9px; border-radius:50%;
   background:#000000b3; filter:blur(1.5px);
   z-index:0;
 }

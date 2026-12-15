@@ -1307,3 +1307,31 @@ html, body, #root { height: 100%; }
   .px-verify-row { flex-direction: column; }
   .px-verify-row button { width: 100%; }
 }
+
+
+/* 星露谷式底部互动框里的“对选中 NPC 说话”输入框 */
+.px-dlg-chat {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+  margin-top: 4px;
+}
+.px-dlg-chat input {
+  flex: 1;
+  min-width: 0;
+  border: 2px solid var(--px-line-soft);
+  background: #fffdf6;
+  color: var(--px-ink);
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+.px-dlg-chat input:focus { border-color: var(--px-accent); background: #fff; }
+.px-dlg-chat .px-npc-btn.primary {
+  flex: 0 0 auto;
+  min-width: 74px;
+  background: var(--px-yellow);
+  border-color: var(--px-line);
+}
+.px-dlg-chat .px-npc-btn.primary:hover:not(:disabled) { background: #ffe08a; }

@@ -532,6 +532,8 @@ export default function ChatPanel({
   const openNpcBox = (id: string) => {
     lastNpcOpenRef.current = id;
     setNpcOpenId(id);
+    const npc = npcs.find((n) => n.id === id);
+    if (npc) setTalking({ id: npc.id, name: npc.name });
   };
 
   const activateCandidate = (candidate: Candidate) => {
@@ -805,6 +807,26 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
   const canQuiz = sceneLocId === "loc_teaching_1" || sceneLocId === "loc_library" || sceneLocId.startsWith("loc_lab");
   const canClue = canQuiz;
   const canSleep = sceneLocId === "loc_dorm3" && (state?.clock.phase === "evening" || state?.clock.phase === "night");
+  /** 在 NPC 互动框里直接对选中 NPC 说话（回车/发送），与底部输入框同一提交路径 */
+  const sendDialogChat = () => {
+    if (!state || !talking || busy || !input.trim()) return;
+    if (v2Active && onSendUtterance) {
+      if (!v2Check.ok) {
+        setSpeakErr(v2Check.reason ?? "这句话现在还不能发送");
+        return;
+      }
+      const block = investigationComposer ? null : speakBlocked({ id: talking.id, name: talkingName });
+      if (block) {
+        setSpeakErr(block);
+        return;
+      }
+      setSpeakErr(null);
+      onSendUtterance(draft);
+      setAction("");
+      return;
+    }
+    onSend({ id: talking.id, name: talkingName });
+  };
   /** 提交独立核对框的内容（不再借用聊天输入框） */
   const submitVerify = () => {
     const text = verifyInput.trim();
@@ -1332,6 +1354,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             />
           </div>
         )}
+        {!npcOpen && (
         <form
           className="composer"
           onSubmit={(e) => {
@@ -1431,6 +1454,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             {verifyActive ? "提交核对" : "行动"}
           </button>
         </form>
+        )}
         </div>
       </div>
       {toasts.length > 0 && (
@@ -1459,9 +1483,12 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
           npc={npcOpen}
           lines={lines}
           busy={busy}
+          input={input}
+          onInput={onInput}
+          onSend={sendDialogChat}
+          sendDisabled={submitDisabled || !input.trim()}
           onTalk={(npc) => {
-            // 关掉互动框后保留对话对象：底部输入框仍是「对 TA 说…」，可继续打字聊
-            setNpcOpenId(null);
+            // 打招呼只加好感，不关闭面板；继续在输入框里打字即可
             void socialAction("talk", { npcId: npc.id });
           }}
           onGift={() => {

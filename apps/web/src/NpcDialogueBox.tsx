@@ -16,6 +16,11 @@ export interface NpcDialogueBoxProps {
   onClose: () => void;
   onCloseAll?: () => void;
   busy?: boolean;
+  /** 在本面板里直接对选中的 NPC 打字说话 */
+  input?: string;
+  onInput?: (value: string) => void;
+  onSend?: () => void;
+  sendDisabled?: boolean;
 }
 
 const FALLBACK: Record<string, string> = {
@@ -47,7 +52,7 @@ function latestSpeech(lines: readonly Line[], name: string): string | undefined 
   return undefined;
 }
 
-export default function NpcDialogueBox({ npc, lines, text, onTalk, onGift, onClose, onCloseAll, busy }: NpcDialogueBoxProps) {
+export default function NpcDialogueBox({ npc, lines, text, onTalk, onGift, onClose, onCloseAll, busy, input = "", onInput, onSend, sendDisabled }: NpcDialogueBoxProps) {
   const full = useMemo(() => text ?? latestSpeech(lines, npc.name) ?? FALLBACK[npc.hearts] ?? FALLBACK[0]!, [text, lines, npc]);
   const [shown, setShown] = useState(0);
 
@@ -118,9 +123,29 @@ export default function NpcDialogueBox({ npc, lines, text, onTalk, onGift, onClo
             {npc.talkedToday ? "今天聊过了" : "今天还没聊"} · {npc.giftedToday ? "今天收过礼" : "今天还没收礼"}{npc.knownGifts.length === 0 ? " · 还没摸清 TA 喜欢什么" : ""}
           </div>
 
+          <form
+            className="px-dlg-chat"
+            onSubmit={(e) => {
+              e.preventDefault();
+              onSend?.();
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <input
+              value={input}
+              onChange={(e) => onInput?.(e.target.value)}
+              placeholder={`对${npc.name}说…（回车发送）`}
+              disabled={busy}
+              autoFocus
+            />
+            <button type="submit" className="px-npc-btn primary" disabled={busy || sendDisabled}>
+              发送
+            </button>
+          </form>
+
           <div className="px-dlg-actions">
-            <button type="button" className="px-npc-btn" onClick={() => onTalk(npc)} disabled={busy}>
-              <img src="/ui/bubble.png" alt="" /> 聊天
+            <button type="button" className="px-npc-btn" onClick={() => onTalk(npc)} disabled={busy} title="快速打个招呼（+好感），也可以直接在输入框打字聊天">
+              <img src="/ui/bubble.png" alt="" /> 打招呼
             </button>
             <button type="button" className="px-npc-btn" onClick={() => onGift(npc)} disabled={busy}>
               <img src="/ui/bow.png" alt="" /> 送礼物

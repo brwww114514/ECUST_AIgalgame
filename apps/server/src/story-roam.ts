@@ -72,10 +72,13 @@ export function startStoryRoam(deps: StoryRoamDeps): StoryRoam {
           if (ending || !task || task.choiceReplies) continue;
           const target = task.doneOnTalk;
           const adj = adjacencyOf(state);
+          const playerHere = locatedIn(state, player.id) ?? state.room.scene.locId;
           const npcIds = Object.values(state.entities).filter((e) => e.kind === "npc").map((e) => e.id);
           const candidates = npcIds.filter((id) => {
             const cur = locatedIn(state, id);
             if (!cur) return false;
+            // 和玩家在同一场景的 NPC 不巡游：玩家正在/刚点开对话时目标不能走掉
+            if (cur === playerHere) return false;
             if (STORY_IDS.has(id)) {
               if (id === target) return false;
               const needIndex = STORY_TASK_INDEX.get(id);

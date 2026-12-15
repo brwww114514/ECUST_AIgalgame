@@ -431,6 +431,7 @@ export default function ChatPanel({
   // 换地点/切房后把旧对话对象清掉；只回收未显式选择的 addressed，显式方式保留。
   useEffect(() => {
     setTalking(null);
+    setNpcOpenId(null);
     setPendingTalk((current) => (
       current && pos?.locId && pos.locId !== current.locId ? null : current
     ));
@@ -510,6 +511,7 @@ export default function ChatPanel({
    */
   const speakBlocked = (target: { id: string; name: string } | null): string | null => {
     if (!v2Active) return null;
+    if (npcOpen) return null;
     // 只有「对某人说 / 私信」才需要身边有人。
     // broadcast 不拦：输入框同时用来执行行动（"去一食堂""看看书架"），
     // 拦了会让这些操作看起来点了没反应。
@@ -532,8 +534,14 @@ export default function ChatPanel({
   const openNpcBox = (id: string) => {
     lastNpcOpenRef.current = id;
     setNpcOpenId(id);
+    setSpeakErr(null);
     const npc = npcs.find((n) => n.id === id);
-    if (npc) setTalking({ id: npc.id, name: npc.name });
+    if (npc) {
+      setTalking({ id: npc.id, name: npc.name });
+      setV2Touched(true);
+      // 无论从地图点还是「交谈」打开，都切到 addressed，保证发送时带 target
+      setMode(modeAfterNpcPick(mode, modeExplicit, v2Modes ?? []));
+    }
   };
 
   const activateCandidate = (candidate: Candidate) => {
@@ -674,7 +682,8 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
         selected: talking ? { id: talking.id, name: talkingName } : null,
         presence: {
           presentIds: state ? state.room.scene.presentIds : null,
-          nearbyIds: nearby,
+          // 互动框打开时只按“同场景在场”判定，避免 NPC 走动/位置微调让目标突然不可用
+          nearbyIds: npcOpen ? null : nearby,
         },
       })
     : null;

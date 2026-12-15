@@ -356,13 +356,10 @@ function profileFor(stepId: "t1" | "t2" | "t3" | "t4" | "t5"): StepJudgeProfile 
   };
 }
 
-const PROFILES: Readonly<Record<string, StepJudgeProfile>> = {
-  t1: profileFor("t1"),
-  t2: profileFor("t2"),
-  t3: profileFor("t3"),
-  t4: profileFor("t4"),
-  t5: profileFor("t5"),
-};
+const PROFILES: Record<string, StepJudgeProfile> = {};
+for (const stepId of ["t1", "t2", "t3", "t4", "t5"] as const) {
+  if (closedTasks.some((task) => task.id === stepId)) PROFILES[stepId] = profileFor(stepId);
+}
 
 /** G5a 已启用 profile 的步骤；t6 无目标显式推理不在此列。 */
 export function stepJudgeProfile(stepId: string): StepJudgeProfile | undefined {

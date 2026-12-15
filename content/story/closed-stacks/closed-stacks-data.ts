@@ -125,7 +125,7 @@ const Knowledge = z.object({
 
 export const closedStacks = Script.parse(scriptJson);
 export const closedProfiles = z.array(Profile).parse(profilesJson);
-export const closedTasks = z.array(Task).length(15).parse(tasksJson);
+export const closedTasks = z.array(Task).length(8).parse(tasksJson);
 export const closedCase = Case.parse(caseJson);
 export const closedKnowledge = z.array(Knowledge).parse(knowledgeJson);
 export const closedProps = Object.entries(closedStacks.props).flatMap(([locId, props]) =>
@@ -137,7 +137,7 @@ export const closedKnowledgeById = new Map(closedKnowledge.map((entry) => [entry
 
 function ids(rows: Array<{ id: string }>): Set<string> {
   const values = new Set(rows.map(({ id }) => id));
-  if (values.size !== rows.length) throw new Error("《闭架》内容有重复 ID");
+  if (values.size !== rows.length) throw new Error("《组会前夜》内容有重复 ID");
   return values;
 }
 
@@ -205,5 +205,5 @@ if (npcs.size !== closedStacks.setting.npcs.length || profiles.size !== npcs.siz
     closedProps.some((prop) => !locs.has(prop.locId) || prop.taskIds.some((id) => !tasks.has(id))) ||
     badEvidence || badTasks || badKnowledge || badEnding || badSteps ||
     closedCase.evidence.some(({ from }) => from.kind === "prop" && !propById.get(from.propId)?.taskIds.length)) {
-  throw new Error("《闭架》地点、人物、道具、证据、证词或调查步骤的引用不一致");
+  throw new Error("《组会前夜》地点、人物、道具、证据、证词或调查步骤的引用不一致");
 }

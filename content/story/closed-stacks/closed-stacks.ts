@@ -220,7 +220,7 @@ function unavailable(message: string): ModuleOutcome {
 
 /** 查看道具：只记录“玩家检查过”的证据，不推进步骤、不调用 Jev。 */
 export function inspectClosedStacks(state: Readonly<WorldState>, player: Entity, input: { step: string; propId: string }): ModuleOutcome {
-  if (!hasClosedStacks(player)) return unavailable("这个房间没有《闭架》调查。");
+  if (!hasClosedStacks(player)) return unavailable("这个房间没有《组会前夜》调查。");
   const { step, index } = closedProgress(player);
   const task = closedTasks[index];
   if (!task || input.step !== step) return unavailable("调查步骤已经改变，请查看当前行动。");
@@ -245,10 +245,10 @@ export function inspectClosedStacks(state: Readonly<WorldState>, player: Entity,
  * 结局文本不提前下发，只有提交成功后才写进手记。
  */
 export function endingClosedStacks(state: Readonly<WorldState>, player: Entity, input: EndingInput): ModuleOutcome {
-  if (!hasClosedStacks(player)) return unavailable("这个房间没有《闭架》调查。");
+  if (!hasClosedStacks(player)) return unavailable("这个房间没有《组会前夜》调查。");
   const { step, index } = closedProgress(player);
   const task = closedTasks[index];
-  if (!task || step !== closedTasks.at(-1)!.id) return unavailable("还没到最后一步，不能决定名册交给谁。");
+  if (!task || step !== closedTasks.at(-1)!.id) return unavailable("还没到最后一步，不能决定证据包交给谁。");
   if (state.room.scene.locId !== task.doneAtLoc) return unavailable(`先去${task.location}。`);
   const choice = closedEndings.find((entry) => entry.id === input.choice);
   if (!choice) return unavailable("这不是一个有效的结局选项。");
@@ -261,8 +261,8 @@ export function endingClosedStacks(state: Readonly<WorldState>, player: Entity, 
     ok: true,
     facts: [choice.reply],
     proposals: [
-      set(player.id, keys.step, prefix + choice.route, "《闭架》结局"),
-      set(player.id, keys.route, choice.route, "《闭架》结局"),
+      set(player.id, keys.step, prefix + choice.route, "《组会前夜》结局"),
+      set(player.id, keys.route, choice.route, "《组会前夜》结局"),
       {
         op: "memory.write",
         args: {
@@ -273,7 +273,7 @@ export function endingClosedStacks(state: Readonly<WorldState>, player: Entity, 
           visibility: "private",
         },
         by: "story.ending",
-        reason: "《闭架》结局",
+        reason: "《组会前夜》结局",
       },
     ],
   };

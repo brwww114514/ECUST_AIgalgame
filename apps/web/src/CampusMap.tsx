@@ -20,6 +20,7 @@ import type { GalleryNpc } from "./api-gallery.ts";
 import { interiorFor } from "./interior.ts";
 import { decideTravel, nextPending, stepEntryDwell } from "./map-autoenter.ts";
 import { clickToWorld, shouldAbandonTarget, stepMove } from "./map-click-move.ts";
+import { npcSpritePath } from "./npc-walk.ts";
 
 const W = 6000;
 const H = 4500;
@@ -233,10 +234,20 @@ export default function CampusMap({
    * 位置始终渲染在终点，用 Web Animations 从「起点偏移」滑到 0——
    * 这样不依赖 React 两次渲染之间的顺序，一定能看到过渡。
    */
-  const [npcWalk, setNpcWalk] = useState<
-    Record<string, { path: Point[]; ms: number; dir: NpcDir; arriveAt: number }>
-  >({});
-  const npcElRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+const [npcWalk, setNpcWalk] = useState<
+  Record<string, { path: Point[]; ms: number; dir: NpcDir; arriveAt: number }>
+>({});
+/** NPC 行走帧：走动时与主角同款四帧循环（站立/迈步交替） */
+const [npcStep, setNpcStep] = useState(0);
+useEffect(() => {
+  if (Object.keys(npcWalk).length === 0) {
+    setNpcStep(0);
+    return;
+  }
+  const timer = window.setInterval(() => setNpcStep((s) => (s + 1) % 4), STEP_MS);
+  return () => window.clearInterval(timer);
+}, [npcWalk]);
+const npcElRef = useRef<Map<string, HTMLButtonElement>>(new Map());
   const prevNpcLocRef = useRef<Map<string, { locId: string; x: number; y: number }>>(new Map());
   const nearSceneRef = useRef<string>("");
   const nearNpcRef = useRef<string>("");
@@ -750,11 +761,11 @@ export default function CampusMap({
             >
               {/* 走近时头顶浮一句短台词：只提示"可以聊"，不打断你走路 */}
               {isNear && !talkingTo && mutter && <span className="campus-mutter">{mutter}</span>}
-              <img
-                src={`/portraits/npc-${npcArtId(n.id).replace(/^npc_/, "")}-${walk?.dir ?? "down"}.png`}
-                alt=""
-                onError={(e) => (e.currentTarget.style.display = "none")}
-              />
+    <img
+      src={npcSpritePath(npcArtId(n.id), walk?.dir ?? "down", Boolean(walk), npcStep)}
+      alt=""
+      onError={(e) => (e.currentTarget.style.display = "none")}
+    />
               <span className="npc-name">{n.name}</span>
             </button>
           );

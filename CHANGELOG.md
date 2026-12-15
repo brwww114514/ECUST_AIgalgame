@@ -1089,3 +1089,12 @@
 - 适配：旧主线数据（`content/story/arc.json`、`fate.json`）已随《闭架》迁移删除，因此移除旧「主线日志/命痕/结局档案」面板（`quest.ts`/`QuestPanel.tsx`/`quest.test.ts`/J 键）；快捷动作条保留 观察/交谈/更多，背包仍 `I`；事件提示改为「命痕更新」；
 - deduction 拆分适配 main 的 `case-content.ts`（`active.json` 案卷）；测试文件沿用 main 的新夹具与用例；
 - 验证：typecheck 0；check:contract 10/10（4.1.0）；build:web 通过；本机全量 1882 例中 1872 通过，余 6 项为 Windows 本机既有环境/竞态（`turn.action-points` 等在 clean main 同样复现）。
+
+## 未发布 — 主线彻底替换为《组会前夜，我的数据失踪了》（lab305）
+
+- **剧情**：原《闭架》15 步刑案线整体下线；新主线 8 步（s1–s8）——305 空模板 → 值班室监控 → 裴砚“别声张” → 陆可欣的重测表/恒析报告/匿名帖 → 温如故原始谱图 → 孙静怡的负责人变更 → 程亦舟的去年 → 答辩现场四结局；全程无伤亡/暴力/恐怖元素，玩家改为化工学院大三宋知夏。
+- **重要 NPC（7 人，全新）**：裴砚（“坏师兄”反转）、程亦舟、陈一乐、陆可欣、温如故、秦师傅、孙静怡；立绘 + 四向站立/行走像素小人全套；旧 7 人立绘、小人与旧主角素材下线。
+- **玩法**：`/story/inspect`、`/story/verify`（Jev 判定）、`/story/ending` 通用链路不变；新任务 id 为 s1–s8（不触发旧 t1–t6 专用判定/自动推进）。
+- **素材**：新立绘 8 张（含主角宋知夏正常头身比）、像素小人含真实行走帧（7 人同图 2×4 生成，站/走一致）；预览见 `docs/assets/lab305/_new-sprites-preview.png`。
+- **测试**：旧《闭架》专用测试 61 个文件下线，新增 `apps/server/src/lab305-story.test.ts`（数据完整性 + 8 步核对链 + 前置拒绝 + 道具查看 + 四结局）；`scenarios.test` 同步新开局。
+- **兼容**：内部 `scenarioId` 仍为 `closed_stacks`（避免大范围重命名）；`docs/03`/`docs/12` 标题与说明、`openings.json` 同步；旧《闭架》详细设计文档待逐步归档。

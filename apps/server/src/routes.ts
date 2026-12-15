@@ -112,7 +112,7 @@ export interface AppDeps {
   autoChat?: { turns: number; minPresentNpcs: number };
   /** 房间能力（由剧本声明）：关闭行动点/自动续聊/自动时钟 */
   roomCapabilities?: (state: Readonly<WorldState>) => RoomCapabilities;
-  /** 《闭架》显式核对判定；未注入时接口返回可重试的 E_JEV_UNAVAILABLE */
+  /** 《组会前夜》显式核对判定；未注入时接口返回可重试的 E_JEV_UNAVAILABLE */
   storyJudge?: StoryJudge;
   /** 管理员令牌；canonize 端点用它鉴权（地图端点由 MapService 自己校验） */
   adminToken?: string;
@@ -1153,7 +1153,7 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     const { state, userId } = access;
     const player = state.entities[playerOf(state, userId) ?? ""];
     if (!hasClosedStacks(player)) {
-      return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
+      return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《组会前夜》调查。" });
     }
     deps.roomActivity?.touch(roomId);
     const investigation = closedInvestigation(player, state);
@@ -1182,7 +1182,7 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         const state = await store.snapshot(roomId);
         const player = state.entities[playerOf(state, access.userId) ?? ""];
         if (!hasClosedStacks(player)) {
-          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
+          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《组会前夜》调查。" });
         }
         const out = inspectClosedStacks(state, player, parsed.data);
         if (!out.ok) {
@@ -1234,7 +1234,7 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         const state = await store.snapshot(roomId);
         const player = state.entities[playerOf(state, access.userId) ?? ""];
         if (!hasClosedStacks(player)) {
-          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
+          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《组会前夜》调查。" });
         }
         const expectation = {
           roomId,
@@ -1503,7 +1503,7 @@ export function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
         const state = await store.snapshot(roomId);
         const player = state.entities[playerOf(state, access.userId) ?? ""];
         if (!hasClosedStacks(player)) {
-          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《闭架》调查。" });
+          return reply.code(409).send({ ok: false, code: "E_PRECONDITION", message: "这个房间没有《组会前夜》调查。" });
         }
         const causeId = `ending_${roomId}_${parsed.data.clientTurnId}`;
         const replay = (await store.events(roomId, 0)).some((event) => event.causedBy === causeId);

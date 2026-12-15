@@ -29,7 +29,7 @@ describe("loadScenarios", () => {
     vi.restoreAllMocks();
   });
 
-  it("读取 content/scenarios/*.json：《闭架》开局 + 7 个 NPC 档案", async () => {
+  it("读取 content/scenarios/*.json：《组会前夜》开局 + 7 个 NPC 档案", async () => {
     const catalog = await loadScenarios(CONTENT_DIR);
     expect(catalog.npcs).toHaveLength(7);
 
@@ -52,7 +52,7 @@ describe("loadScenarios", () => {
     const kindsByText = new Map(
       catalog.openings.flatMap((s) => s.suggestions ?? []).map((sug) => [sug.text, sug.kind]),
     );
-    expect(kindsByText.get("看担架上的工作证")).toBe("action");
+    expect(kindsByText.get("问陈一乐今晚发生了什么")).toBe("action");
 
     // 档案 id 必须与房间里的 npc 实体 id 对齐（canon/world.json 的 npc ids）
     expect(catalog.npcs.map((n) => n.id).sort()).toEqual([

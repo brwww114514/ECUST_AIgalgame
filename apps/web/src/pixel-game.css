@@ -1335,3 +1335,74 @@ html, body, #root { height: 100%; }
   border-color: var(--px-line);
 }
 .px-dlg-chat .px-npc-btn.primary:hover:not(:disabled) { background: #ffe08a; }
+
+
+/* ============================================================================
+ * 小窗对话栏：消息区占比调大 + 滚动条与像素纸面配色统一（不再黑条突兀）
+ * ========================================================================== */
+.world-page { color-scheme: light; }
+
+/* Firefox / 新版 Chromium 标准属性 */
+.dialog-dock,
+.investigation-hud,
+.investigation-journal,
+.world-page .log,
+.px-more-panel,
+.investigation-evidence {
+  scrollbar-width: thin;
+  scrollbar-color: #b09a70 #f3e6c8;
+}
+
+/* WebKit：统一成奶油纸面 + 木色滑块 */
+.dialog-dock::-webkit-scrollbar,
+.investigation-hud::-webkit-scrollbar,
+.investigation-journal::-webkit-scrollbar,
+.world-page .log::-webkit-scrollbar,
+.px-more-panel::-webkit-scrollbar,
+.investigation-evidence::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.dialog-dock::-webkit-scrollbar-track,
+.investigation-hud::-webkit-scrollbar-track,
+.investigation-journal::-webkit-scrollbar-track,
+.world-page .log::-webkit-scrollbar-track,
+.px-more-panel::-webkit-scrollbar-track,
+.investigation-evidence::-webkit-scrollbar-track {
+  background: #f3e6c8;
+  border-left: 2px solid #e2d2ac;
+}
+.dialog-dock::-webkit-scrollbar-thumb,
+.investigation-hud::-webkit-scrollbar-thumb,
+.investigation-journal::-webkit-scrollbar-thumb,
+.world-page .log::-webkit-scrollbar-thumb,
+.px-more-panel::-webkit-scrollbar-thumb,
+.investigation-evidence::-webkit-scrollbar-thumb {
+  background: #b09a70;
+  border: 2px solid #f3e6c8;
+  border-radius: 2px;
+}
+.dialog-dock::-webkit-scrollbar-thumb:hover,
+.investigation-hud::-webkit-scrollbar-thumb:hover,
+.investigation-journal::-webkit-scrollbar-thumb:hover,
+.world-page .log::-webkit-scrollbar-thumb:hover,
+.px-more-panel::-webkit-scrollbar-thumb:hover,
+.investigation-evidence::-webkit-scrollbar-thumb:hover {
+  background: #8a6f43;
+}
+
+/* 手记限高（仅手记自身滚动），行动卡不额外加滚动条；上方消息区靠 min-height 保底 */
+.world-page .investigation-journal {
+  max-height: 20vh;
+}
+
+/* 窄窗堆叠：地图 40% / 对话栏 60%，消息区至少 34vh，不再被 HUD 挤成一条 */
+@media (max-width: 960px) {
+  .world-shell { flex: 1 1 40%; min-height: 160px; }
+  .dialog-dock { flex: 1 1 60%; }
+  .dialog-dock .log { min-height: 34vh; }
+  .world-page .investigation-journal { max-height: 18vh; }
+}
+@media (max-width: 720px) {
+  .dialog-dock .log { min-height: 30vh; }
+}

@@ -1216,3 +1216,26 @@
 }
 .px-more-item:hover { background: #ffe9c4; border-color: var(--px-line); }
 .px-more-item:disabled { opacity: 0.5; cursor: not-allowed; }
+
+
+/* Phase 2：独立核对卡 + 更多二级菜单分组 + 候选 chips */
+.px-verify-box {
+  border: 2px solid var(--px-line-soft);
+  background: #fffaf0;
+  padding: 8px 10px;
+  margin: 6px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.px-verify-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.px-verify-head strong { font-size: 14px; color: var(--px-ink); }
+.px-verify-status { font-size: 12px; color: var(--px-ink-soft); }
+.px-verify-row { display: flex; gap: 6px; align-items: stretch; }
+.px-verify-row input { flex: 1; min-width: 0; }
+.px-verify-hint { font-size: 11px; color: var(--px-ink-soft); }
+.px-more-group { margin-bottom: 6px; }
+.px-more-group:last-child { margin-bottom: 0; }
+.px-more-title { font-size: 11px; color: var(--px-ink-soft); margin: 2px 0 4px; letter-spacing: 0.08em; }
+.px-more-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.candidate-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }

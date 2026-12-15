@@ -312,6 +312,8 @@ export default function ChatPanel({
   const [action, setAction] = useState("");
   /** 调查房：输入框切到"核对证据"，与普通 NPC 对话共用同一个输入框。 */
   const [verifyMode, setVerifyMode] = useState(false);
+  /** Phase 2：核对区独立输入（与聊天输入分离） */
+  const [verifyInput, setVerifyInput] = useState("");
   const [endingChoice, setEndingChoice] = useState<EndingChoice["id"] | null>(null);
   // 进房后用户尚未选择说话类型/输入内容时，不提前弹校验提示（避免一进房就报"请填写说话内容或动作"）
   const [v2Touched, setV2Touched] = useState(false);
@@ -673,7 +675,9 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
   const v2Check = v2Active && v2Modes
     ? (investigationComposer ? investigationComposer.validation : validateUtteranceDraft(draft, v2Modes))
     : { ok: true };
-  const verifyActive = isInvestigation && verifyMode;
+  // Phase 2：核对区独立成卡，聊天输入不再兼作核对模式
+  const verifyActive = false;
+  const verifyReady = Boolean(investigation.view?.verify?.ready);
   const submitDisabled = dockBusy || !state || (verifyActive
     ? !input.trim() || !investigation.view?.current
     : !v2Check.ok);
@@ -781,6 +785,23 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
 }, [candidates, state, overlayOpen, invOpen, npcOpenId, moreOpen, talking, talkingName, onPick, activateCandidate]);
+
+  // 「更多」二级菜单分组：按地点/时段动态显示
+  const canShop = sceneLocId === "loc_canteen" || sceneLocId === "loc_library";
+  const canWork = canShop;
+  const canStudy = sceneLocId === "loc_library" || sceneLocId.startsWith("loc_teaching") || sceneLocId === "loc_lab_25";
+  const canQuiz = sceneLocId === "loc_teaching_1" || sceneLocId === "loc_library" || sceneLocId.startsWith("loc_lab");
+  const canClue = canQuiz;
+  const canSleep = sceneLocId === "loc_dorm3" && (state?.clock.phase === "evening" || state?.clock.phase === "night");
+  /** 提交独立核对框的内容（不再借用聊天输入框） */
+  const submitVerify = () => {
+    const text = verifyInput.trim();
+    if (!text || dockBusy || !state) return;
+    const target = talking?.id ?? investigation.view?.current?.target;
+    void investigation.verify(text, target).then((res) => {
+      if (res.accepted) setVerifyInput("");
+    });
+  };
 
   return (
     <div className="world-page">
@@ -1013,7 +1034,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                       accepted: res.accepted,
                       completedStep: res.completedStep,
                     })) {
-                      onInput("");
+                      onInput(""); setVerifyInput("");
                     }
                   });
                 }}
@@ -1070,16 +1091,6 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
           </div>
         )}
 
-        {candidates.length > 0 && (
-          <aside className="dock-rail" aria-label="备选行动">
-            <CandidatePanel
-              candidates={candidates}
-              disabled={busy}
-              ready={Boolean(state)}
-              onActivate={activateCandidate}
-            />
-          </aside>
-        )}
 
         {blocked && (
           <div className={`scene-notice${blocked.kind === "unlocatable" ? " unlocatable" : ""}`}>
@@ -1202,26 +1213,42 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             <>
               <div className="px-more-backdrop" onClick={() => setMoreOpen(false)} />
               <div className="px-more-panel" role="menu" aria-label="更多动作">
-                <button type="button" className="px-more-item" onClick={() => { setBoardOpen(true); setMoreOpen(false); }} disabled={busy}>推理板</button>
-                {(sceneLocId === "loc_canteen" || sceneLocId === "loc_library") && (
-                  <button type="button" className="px-more-item" onClick={() => { say("看看小店"); setMoreOpen(false); }} disabled={busy}>买东西</button>
-                )}
-                {(sceneLocId === "loc_canteen" || sceneLocId === "loc_library") && (
-                  <button type="button" className="px-more-item" onClick={() => { say(sceneLocId === "loc_library" ? "整理书架" : "帮忙跑腿"); setMoreOpen(false); }} disabled={busy}>兼职</button>
-                )}
-                {(sceneLocId === "loc_library" || sceneLocId.startsWith("loc_teaching") || sceneLocId === "loc_lab_25") && (
-                  <button type="button" className="px-more-item" onClick={() => { say("自习"); setMoreOpen(false); }} disabled={busy}>自习</button>
-                )}
-                {(sceneLocId === "loc_teaching_1" || sceneLocId === "loc_library" || sceneLocId.startsWith("loc_lab")) && (
-                  <button type="button" className="px-more-item" onClick={() => { say("课堂小测"); setMoreOpen(false); }} disabled={busy}>答题</button>
-                )}
-                {(sceneLocId === "loc_teaching_1" || sceneLocId === "loc_library" || sceneLocId.startsWith("loc_lab")) && (
-                  <button type="button" className="px-more-item" onClick={() => { say("拼线索"); setMoreOpen(false); }} disabled={busy}>拼线索</button>
-                )}
-                <button type="button" className="px-more-item" onClick={() => { say("回宿舍休息"); setMoreOpen(false); }} disabled={busy}>回宿舍</button>
-                {sceneLocId === "loc_dorm3" && (state?.clock.phase === "evening" || state?.clock.phase === "night") && (
-                  <button type="button" className="px-more-item" onClick={() => { void sleepNow(); setMoreOpen(false); }} disabled={busy}>睡觉</button>
-                )}
+                <div className="px-more-group">
+                  <div className="px-more-title">调研</div>
+                  <div className="px-more-grid">
+                    <button type="button" className="px-more-item" onClick={() => { setBoardOpen(true); setMoreOpen(false); }} disabled={busy}>推理板</button>
+                    {canClue && (
+                      <button type="button" className="px-more-item" onClick={() => { say("拼线索"); setMoreOpen(false); }} disabled={busy}>拼线索</button>
+                    )}
+                  </div>
+                </div>
+                <div className="px-more-group">
+                  <div className="px-more-title">校园</div>
+                  <div className="px-more-grid">
+                    {canShop && (
+                      <button type="button" className="px-more-item" onClick={() => { say("看看小店"); setMoreOpen(false); }} disabled={busy}>买东西</button>
+                    )}
+                    {canWork && (
+                      <button type="button" className="px-more-item" onClick={() => { say(sceneLocId === "loc_library" ? "整理书架" : "帮忙跑腿"); setMoreOpen(false); }} disabled={busy}>兼职</button>
+                    )}
+                    {canStudy && (
+                      <button type="button" className="px-more-item" onClick={() => { say("自习"); setMoreOpen(false); }} disabled={busy}>自习</button>
+                    )}
+                    {canQuiz && (
+                      <button type="button" className="px-more-item" onClick={() => { say("课堂小测"); setMoreOpen(false); }} disabled={busy}>答题</button>
+                    )}
+                    <button type="button" className="px-more-item" onClick={() => { say("回宿舍休息"); setMoreOpen(false); }} disabled={busy}>回宿舍</button>
+                    {canSleep && (
+                      <button type="button" className="px-more-item" onClick={() => { void sleepNow(); setMoreOpen(false); }} disabled={busy}>睡觉</button>
+                    )}
+                  </div>
+                </div>
+                <div className="px-more-group">
+                  <div className="px-more-title">角色</div>
+                  <div className="px-more-grid">
+                    <button type="button" className="px-more-item" onClick={() => { setInvOpen(true); setMoreOpen(false); }} disabled={!state || busy}>背包</button>
+                  </div>
+                </div>
               </div>
             </>
           )}
@@ -1239,6 +1266,49 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             ))}
           </div>
         )}
+        {isInvestigation && investigation.view?.current && (!investigation.view.endings || investigation.view.endings.length === 0) && (
+          <div className="px-verify-box" role="group" aria-label="核对证据">
+            <div className="px-verify-head">
+              <strong>核对证据</strong>
+              <span className="px-verify-status">
+                {verifyReady ? "证据齐了：把这次要核对的事实说清楚（普通聊天不会触发判定）。" : `还缺：${investigation.view.verify?.missing.map((entry) => entry.name).join("、") || "当前场景/在场条件"}`}
+              </span>
+            </div>
+            <div className="px-verify-row">
+              <input
+                value={verifyInput}
+                onChange={(e) => setVerifyInput(e.target.value)}
+                placeholder="输入这次要核对的话：把时间、地点、证据或对方的说法说清楚…"
+                disabled={dockBusy || !state || !verifyReady}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    submitVerify();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn primary"
+                onClick={submitVerify}
+                disabled={dockBusy || !state || !verifyInput.trim() || !investigation.view?.current || !verifyReady}
+              >
+                提交核对
+              </button>
+            </div>
+            {!verifyReady && <div className="px-verify-hint">先按线索完成上述条件，再回来核对。</div>}
+          </div>
+        )}
+        {candidates.length > 0 && (
+          <div className="candidate-row" aria-label="候选行动">
+            <CandidatePanel
+              candidates={candidates}
+              disabled={busy}
+              ready={Boolean(state)}
+              onActivate={activateCandidate}
+            />
+          </div>
+        )}
         <form
           className="composer"
           onSubmit={(e) => {
@@ -1254,7 +1324,7 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
                   accepted: res.accepted,
                   completedStep: res.completedStep,
                 })) {
-                  onInput("");
+                  onInput(""); setVerifyInput("");
                 }
               });
               return;
@@ -1333,18 +1403,6 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
               }
               disabled={dockBusy || !state}
             />
-          )}
-          {isInvestigation && (
-            <button
-              type="button"
-              className={`btn verify-toggle${verifyActive ? " active" : ""}`}
-              aria-pressed={verifyActive}
-              title="显式提交证据核对；普通聊天不会触发判定"
-              onClick={() => setVerifyMode((value) => !value)}
-              disabled={dockBusy || !investigation.view?.current}
-            >
-              核对证据
-            </button>
           )}
           <button type="submit" disabled={submitDisabled}>
             {verifyActive ? "提交核对" : "行动"}

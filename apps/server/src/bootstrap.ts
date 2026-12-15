@@ -79,9 +79,9 @@ import type { AppDeps } from "./routes.ts";
 import { closedProfiles, closedStacks } from "../../../content/story/closed-stacks/closed-stacks-data.ts";
 import { startClosedStacks } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import { closedStacksKnowledge } from "../../../content/story/closed-stacks/closed-stacks-knowledge.ts";
-import { DEFAULT_JEV_TIMEOUT_MS, OpenRouterDecisionsClient, type JevQuestions } from "./jev-client.ts";
+import { DEFAULT_JEV_TIMEOUT_MS, OpenRouterDecisionsClient, resolveJevKey, type JevQuestions } from "./jev-client.ts";
 import { roomCapabilities } from "./room-capabilities.ts";
-import type { StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
+import { localRuleJudge, type StoryJudge } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
 import { isStoreFault } from "./store-fault.ts";
 import { prepareDurableDirectory } from "../../../packages/engine/src/store-write.ts";
 import { scanRoomJobs } from "./room-jobs.ts";
@@ -378,9 +378,13 @@ const guardedLlm = guardLlm(llm, protectedKeysOf, (drops) => {
     ...(jevEndpoint ? { endpoint: jevEndpoint } : {}),
     timeoutMs: Number.isFinite(jevTimeout) && jevTimeout > 0 ? jevTimeout : DEFAULT_JEV_TIMEOUT_MS,
   });
-  const storyJudge: StoryJudge = {
-    decide: (context, questions) => jev.decide(context, questions as JevQuestions),
-  };
+  // 未配置 OPENROUTER_API_KEY / Jev key 文件时用本地规则判定（按线索关键词），保证离线可玩到结局；
+  // 配了 key 仍走 Jev 正式判定。
+  const hasJev = Boolean(resolveJevKey());
+  if (!hasJev) console.warn("[story] 未配置 OPENROUTER_API_KEY / Jev key：核对使用本地规则判定（覆盖本步关键词即可通过）");
+  const storyJudge: StoryJudge = hasJev
+    ? { decide: (context, questions) => jev.decide(context, questions as JevQuestions) }
+    : localRuleJudge();
 
   // 世界印象：用户投影（data/users/<id>/impressions.json），不写世界状态
   const impressions = new FileImpressions(path.join(path.resolve(cfg.dataDir), "users"), {
@@ -828,6 +832,8 @@ publicOrigin: cfg.publicOrigin,
     async createRoom(mode, userId, scenarioId) {
       const isClosedStacks = mode === "solo" && scenarioId === closedStacks.scenarioId;
       const roomWorld = isClosedStacks ? closedStacks.setting : canon;
+  // 故事房从剧本第一个地点开场（如实验楼 305）；全局 startLoc 仍服务普通沙盒。
+  const roomStartLoc = isClosedStacks ? (closedStacks.setting.locs[0]?.id ?? startLoc) : startLoc;
       const roomId = `room_${now().toString(36)}${Math.floor(Math.random() * 1e3).toString(36)}`;
       // actorId 是服务端签发的房间内角色 id：客户端不得猜，建房返回值 + 存档以它为准。
       // 旧房间里的 plr_self 保持不动（兼容已有存档），新房间一律 plr_<8hex>。
@@ -903,17 +909,17 @@ publicOrigin: cfg.publicOrigin,
         }
       }
       for (const npc of roomWorld.npcs) {
-        const loc = npc.locId ?? startLoc;
+        const loc = npc.locId ?? roomStartLoc;
         ops.push({ op: "move.to", args: { actorId: npc.id, locId: loc }, reason: "初始位置" });
       }
-      ops.push({ op: "move.to", args: { actorId, locId: startLoc }, reason: "出生点" });
+      ops.push({ op: "move.to", args: { actorId, locId: roomStartLoc }, reason: "出生点" });
       // 开场就把"已经在出生点"的 NPC 放进在场列表：他们本来就在这儿，
       // 不该等下一次移动/推进才被玩家看见。
       const startPresent = [
         actorId,
-        ...roomWorld.npcs.filter((n) => (n.locId ?? startLoc) === startLoc).map((n) => n.id),
+        ...roomWorld.npcs.filter((n) => (n.locId ?? roomStartLoc) === roomStartLoc).map((n) => n.id),
       ];
-      ops.push({ op: "scene.set", args: { locId: startLoc, presentIds: startPresent }, reason: "开场" });
+      ops.push({ op: "scene.set", args: { locId: roomStartLoc, presentIds: startPresent }, reason: "开场" });
       if (isClosedStacks) ops.push(...startClosedStacks(actorId));
 
       // 通用房间的「陌生人」第一手记忆；《闭架》的身份/关系/场景由剧本投影提供，

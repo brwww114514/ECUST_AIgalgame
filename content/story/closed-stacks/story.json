@@ -42,7 +42,8 @@
           "loc_teaching_1",
           "loc_dorm3",
           "loc_info_hall",
-          "loc_activity"
+          "loc_activity",
+          "loc_library"
         ]
       },
       {
@@ -52,7 +53,8 @@
           "loc_lab_25",
           "loc_teaching_1",
           "loc_dorm3",
-          "loc_canteen"
+          "loc_canteen",
+          "loc_library"
         ]
       },
       {
@@ -62,7 +64,8 @@
           "loc_lab_25",
           "loc_canteen",
           "loc_teaching_1",
-          "loc_activity"
+          "loc_activity",
+          "loc_library"
         ]
       },
       {
@@ -73,7 +76,8 @@
           "loc_canteen",
           "loc_dorm3",
           "loc_activity",
-          "loc_info_hall"
+          "loc_info_hall",
+          "loc_library"
         ]
       },
       {
@@ -83,7 +87,8 @@
           "loc_teaching_1",
           "loc_dorm3",
           "loc_lab_25",
-          "loc_canteen"
+          "loc_canteen",
+          "loc_library"
         ]
       },
       {
@@ -92,7 +97,20 @@
         "exits": [
           "loc_lab_25",
           "loc_dorm3",
-          "loc_teaching_1"
+          "loc_teaching_1",
+          "loc_library"
+        ]
+      },
+      {
+        "id": "loc_library",
+        "name": "图文信息中心",
+        "exits": [
+          "loc_lab_25",
+          "loc_teaching_1",
+          "loc_canteen",
+          "loc_dorm3",
+          "loc_info_hall",
+          "loc_activity"
         ]
       }
     ],
@@ -215,7 +233,8 @@
       "loc_dorm3": "宿舍 3 号楼自习室，打印店的纸袋被随手放在桌角；陆可欣的文件夹里露出半张“重测数据汇总”。",
       "loc_teaching_1": "第一教学楼，学院办公室的门半掩着；走廊另一头，程亦舟办公室的灯还亮着，桌上压着中期检查材料。",
       "loc_activity": "大学生活动中心报告厅，明天答辩的座位牌已经摆好；评委席的桌签在灯下反着光。",
-      "loc_canteen": "一食堂的灯还亮着，小卖部窗口飘出关东煮的味道；后街打印店就在食堂侧门外面。"
+      "loc_canteen": "一食堂的灯还亮着，小卖部窗口飘出关东煮的味道；后街打印店就在食堂侧门外面。",
+      "loc_library": "图文信息中心的大厅还亮着灯，借阅指引牌立在流通台旁；穿过连廊就是实验楼，305 的灯还亮着。"
     }
   },
   "props": {

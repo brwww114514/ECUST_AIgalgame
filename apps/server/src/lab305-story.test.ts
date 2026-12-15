@@ -13,7 +13,7 @@ import {
   endingClosedStacks, heldEvidence, inspectClosedStacks, startClosedStacks,
 } from "../../../content/story/closed-stacks/closed-stacks.ts";
 import {
-  verifyClosedStacks, verifyClosedStacksPreflight, type StoryJudge,
+  localRuleJudge, verifyClosedStacks, verifyClosedStacksPreflight, type StoryJudge,
 } from "../../../content/story/closed-stacks/closed-stacks-verify.ts";
 
 const PLAYER = "plr_self";
@@ -122,6 +122,20 @@ describe("《组会前夜》核对链路", () => {
     const r3 = verifyClosedStacksPreflight(away.state, away.player, { step: "s3", target: "npc_closed_pei", text: "核对" });
     expect(r3.ok).toBe(false);
     if (!r3.ok) expect(r3.message).toContain("先去");
+  });
+
+  it("本地规则判定（无 Jev key 兜底）：覆盖本步关键词通过，缺关键词/太短拒绝", async () => {
+    const { state, player } = sceneFor("s1", []);
+    const judge = localRuleJudge();
+    const good = await verifyClosedStacks(state, player, {
+      step: "s1", target: "npc_closed_chen",
+      text: "电脑里只剩空模板，U 盘也不见了；21:30 是陈一乐借了我的卡刷开 305 进的实验室。",
+    }, { judge });
+    expect(good.ok && good.accepted).toBe(true);
+    const bad = await verifyClosedStacks(state, player, {
+      step: "s1", target: "npc_closed_chen", text: "我不知道。",
+    }, { judge });
+    expect(bad.ok && !bad.accepted).toBe(true);
   });
 
   it("判定拒绝/不完整时不推进", async () => {

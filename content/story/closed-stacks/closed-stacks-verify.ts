@@ -211,7 +211,32 @@ function buildContext(
     evidence: evidence.map((entry) => ({ id: entry.id, name: entry.name, text: entry.text })),
     knownEvidence: knownEvidence.map((entry) => ({ id: entry.id, name: entry.name, text: entry.text })),
     background,
+    claims: task.verify.claims,
+    keywords: task.gateGroups,
     playerStatement: text,
+  };
+}
+
+/**
+ * 本地规则判定（无 Jev/OpenRouter key 时的兜底）：
+ * 只看“陈述是否覆盖本步 gateGroups 的每组关键词”+ 最短长度；保证离线也能玩到结局。
+ * 有 Jev key 时仍走 Jev（bootstrap 按 resolveJevKey 选择）。
+ */
+export function localRuleJudge(): StoryJudge {
+  return {
+    async decide(context, _questions) {
+      const text = String(context.playerStatement ?? "");
+      const groups = (Array.isArray(context.keywords) ? context.keywords : []) as string[][];
+      const useful = groups.filter((g) => Array.isArray(g) && g.length > 0);
+      const hit = useful.filter((g) => g.some((k) => typeof k === "string" && k.length > 0 && text.includes(k))).length;
+      const accept = text.trim().length >= 6 && (useful.length === 0 || hit === useful.length);
+      return {
+        answers: {
+          verdict: { choice: accept ? "accept" : "reject", probabilities: { accept: accept ? 0.9 : 0.1 } },
+          complete: { noul: accept ? 0.9 : 0.2 },
+        },
+      } as never;
+    },
   };
 }
 

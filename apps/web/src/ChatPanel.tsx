@@ -545,9 +545,17 @@ export default function ChatPanel({
     return () => window.removeEventListener("keydown", onKey);
   }, [caseOpen]);
 
+  // 没有对话对象且玩家没有显式选方式时，自动切回公开说；避免输入框卡在“需要 @ 目标”
+  useEffect(() => {
+    if (talking || modeExplicit) return;
+    const next = modeAfterSceneChange(modeRef.current, false, v2ModesRef.current ?? []);
+    if (next !== null) setMode(next);
+  }, [talking, mode, modeExplicit, v2Modes]);
+
   const openNpcBox = (id: string) => {
     lastNpcOpenRef.current = id;
     setNpcOpenId(id);
+    setMoreOpen(false);
     setSpeakErr(null);
     const npc = npcs.find((n) => n.id === id);
     if (npc) {
@@ -1072,15 +1080,6 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
           {waitingForInterjection && <BubbleLine kind="system" text="对方说完了，等你插话…" />}
         </div>
 
-        {investigation.view?.verify && (
-          <div className="investigation-verify" role="status">
-            {investigation.view.verify.ready
-              ? investigation.view.step === "t3"
-                ? "可以分次核对；普通聊天不会判定。只有紧邻当前对象的一次公开直问可能作为追问上下文；点“核对证据”提交这次要核对的内容。"
-                : "证据已经齐了：点“核对证据”，把这次要核对的事实说清楚。"
-              : `还缺：${investigation.view.verify.missing.map((entry) => entry.name).join("、") || "当前场景/在场条件"}`}
-          </div>
-        )}
         {investigation.lastVerify && investigation.lastVerify.step === investigation.view?.step && (
           <div className={`investigation-verify-result ${investigation.lastVerify.phase}`} role="status" aria-live="polite">
             <span>{investigation.lastVerify.message}</span>
@@ -1225,27 +1224,10 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             )}
           </div>
         )}
-        {v2Active && investigationComposer && !verifyActive && (
-          <div
-            className="v2-effective-sender"
-            role="status"
-            aria-live="polite"
-            data-mode={investigationComposer.mode}
-            data-target={investigationComposer.target?.id ?? ""}
-          >
-            说话方式：{investigationComposer.modeInfo?.label ?? investigationComposer.mode} ·{" "}
-            {investigationComposer.target ? `对象：${investigationComposer.target.name}` : "无对话对象"}
-          </div>
-        )}
         {/* 本地校验提示：与引擎规则一致，拦在提交前；进房未交互时不提前打扰（等用户先动一下） */}
         {speakErr && (
           <div className="v2-hint" role="alert">
             {speakErr}
-          </div>
-        )}
-        {v2Active && v2Touched && !v2Check.ok && (
-          <div className="v2-hint" role="status">
-            {v2Check.reason}
           </div>
         )}
         {zeroActionPoints && onRest && (
@@ -1256,82 +1238,6 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             </button>
           </div>
 )}
-        <div className="px-quickbar" aria-label="背包">
-          <button type="button" className="px-quick-btn" onClick={() => setInvOpen(true)} disabled={!state || busy} title="打开背包（I）">
-            <img src="/items/notebook.png" alt="" /> 背包 <span className="px-quick-key">I</span>
-          </button>
-        </div>
-        <div className="px-verb-wrap">
-          <div className="px-verb-bar" aria-label="快捷动作">
-            <button type="button" className="px-verb" onClick={() => say("看看周围")} disabled={busy}>观察</button>
-            {npcs.length > 0 && (
-              <button
-                type="button"
-                className="px-verb"
-                onClick={() => {
-                  const near = npcs.filter((n) => nearby === null || nearby.includes(n.id));
-                  const list = near.length > 0 ? near : npcs;
-                  const next = list[(list.findIndex((n) => n.id === lastNpcOpenRef.current) + 1) % list.length]!;
-                  const pick = (talking ? list.find((n) => n.id === talking.id) : undefined) ?? next;
-                  openNpcBox(pick.id);
-                }}
-                disabled={busy}
-              >交谈</button>
-            )}
-            <button
-              type="button"
-              className={`px-verb px-verb-more${moreOpen ? " open" : ""}`}
-              onClick={() => setMoreOpen((v) => !v)}
-              aria-expanded={moreOpen}
-              aria-haspopup="menu"
-            >
-              更多 {moreOpen ? "▴" : "▾"}
-            </button>
-          </div>
-          {moreOpen && (
-            <>
-              <div className="px-more-backdrop" onClick={() => setMoreOpen(false)} />
-              <div className="px-more-panel" role="menu" aria-label="更多动作">
-                <div className="px-more-group">
-                  <div className="px-more-title">调研</div>
-                  <div className="px-more-grid">
-                    <button type="button" className="px-more-item" onClick={() => { setBoardOpen(true); setMoreOpen(false); }} disabled={busy}>推理板</button>
-                    {canClue && (
-                      <button type="button" className="px-more-item" onClick={() => { say("拼线索"); setMoreOpen(false); }} disabled={busy}>拼线索</button>
-                    )}
-                  </div>
-                </div>
-                <div className="px-more-group">
-                  <div className="px-more-title">校园</div>
-                  <div className="px-more-grid">
-                    {canShop && (
-                      <button type="button" className="px-more-item" onClick={() => { say("看看小店"); setMoreOpen(false); }} disabled={busy}>买东西</button>
-                    )}
-                    {canWork && (
-                      <button type="button" className="px-more-item" onClick={() => { say(sceneLocId === "loc_library" ? "整理书架" : "帮忙跑腿"); setMoreOpen(false); }} disabled={busy}>兼职</button>
-                    )}
-                    {canStudy && (
-                      <button type="button" className="px-more-item" onClick={() => { say("自习"); setMoreOpen(false); }} disabled={busy}>自习</button>
-                    )}
-                    {canQuiz && (
-                      <button type="button" className="px-more-item" onClick={() => { say("课堂小测"); setMoreOpen(false); }} disabled={busy}>答题</button>
-                    )}
-                    <button type="button" className="px-more-item" onClick={() => { say("回宿舍休息"); setMoreOpen(false); }} disabled={busy}>回宿舍</button>
-                    {canSleep && (
-                      <button type="button" className="px-more-item" onClick={() => { void sleepNow(); setMoreOpen(false); }} disabled={busy}>睡觉</button>
-                    )}
-                  </div>
-                </div>
-                <div className="px-more-group">
-                  <div className="px-more-title">角色</div>
-                  <div className="px-more-grid">
-                    <button type="button" className="px-more-item" onClick={() => { setInvOpen(true); setMoreOpen(false); }} disabled={!state || busy}>背包</button>
-                  </div>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
         {(() => {
           const a = state?.entities[playerId]?.attrs ?? {};
           return (typeof a["quiz_q"] === "string" && a["quiz_q"] !== "") || (typeof a["puzzle_q"] === "string" && a["puzzle_q"] !== "");
@@ -1484,6 +1390,77 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
               disabled={dockBusy || !state}
             />
           )}
+        <div className="px-verb-wrap px-more-inline">
+          <button
+            type="button"
+            className={`px-verb px-verb-more${moreOpen ? " open" : ""}`}
+            onClick={() => setMoreOpen((v) => !v)}
+            aria-expanded={moreOpen}
+            aria-haspopup="menu"
+            title="更多动作：观察、交谈、推理板、校园活动、背包"
+          >
+            更多 {moreOpen ? "▴" : "▾"}
+          </button>
+          {moreOpen && (
+            <>
+              <div className="px-more-backdrop" onClick={() => setMoreOpen(false)} />
+              <div className="px-more-panel" role="menu" aria-label="更多动作">
+                <div className="px-more-group">
+                  <div className="px-more-title">调研</div>
+                  <div className="px-more-grid">
+                    <button type="button" className="px-more-item" onClick={() => { say("看看周围"); setMoreOpen(false); }} disabled={busy}>观察</button>
+                    <button type="button" className="px-more-item" onClick={() => { setBoardOpen(true); setMoreOpen(false); }} disabled={busy}>推理板</button>
+                    {canClue && (
+                      <button type="button" className="px-more-item" onClick={() => { say("拼线索"); setMoreOpen(false); }} disabled={busy}>拼线索</button>
+                    )}
+                  </div>
+                </div>
+                <div className="px-more-group">
+                  <div className="px-more-title">校园</div>
+                  <div className="px-more-grid">
+                    {canShop && (
+                      <button type="button" className="px-more-item" onClick={() => { say("看看小店"); setMoreOpen(false); }} disabled={busy}>买东西</button>
+                    )}
+                    {canWork && (
+                      <button type="button" className="px-more-item" onClick={() => { say(sceneLocId === "loc_library" ? "整理书架" : "帮忙跑腿"); setMoreOpen(false); }} disabled={busy}>兼职</button>
+                    )}
+                    {canStudy && (
+                      <button type="button" className="px-more-item" onClick={() => { say("自习"); setMoreOpen(false); }} disabled={busy}>自习</button>
+                    )}
+                    {canQuiz && (
+                      <button type="button" className="px-more-item" onClick={() => { say("课堂小测"); setMoreOpen(false); }} disabled={busy}>答题</button>
+                    )}
+                    <button type="button" className="px-more-item" onClick={() => { say("回宿舍休息"); setMoreOpen(false); }} disabled={busy}>回宿舍</button>
+                    {canSleep && (
+                      <button type="button" className="px-more-item" onClick={() => { void sleepNow(); setMoreOpen(false); }} disabled={busy}>睡觉</button>
+                    )}
+                  </div>
+                </div>
+                <div className="px-more-group">
+                  <div className="px-more-title">角色</div>
+                  <div className="px-more-grid">
+                    {npcs.length > 0 && (
+                      <button
+                        type="button"
+                        className="px-more-item"
+                        onClick={() => {
+                          const near = npcs.filter((n) => nearby === null || nearby.includes(n.id));
+                          const list = near.length > 0 ? near : npcs;
+                          const next = list[(list.findIndex((n) => n.id === lastNpcOpenRef.current) + 1) % list.length]!;
+                          const pick = (talking ? list.find((n) => n.id === talking.id) : undefined) ?? next;
+                          openNpcBox(pick.id);
+                          setMoreOpen(false);
+                        }}
+                        disabled={busy}
+                      >交谈</button>
+                    )}
+                    <button type="button" className="px-more-item" onClick={() => { setInvOpen(true); setMoreOpen(false); }} disabled={!state || busy}>背包</button>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
           <button type="submit" disabled={submitDisabled}>
             {verifyActive ? "提交核对" : "行动"}
           </button>

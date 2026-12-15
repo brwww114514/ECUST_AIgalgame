@@ -1481,3 +1481,35 @@ html, body, #root { height: 100%; }
   .world-page .hud-face { width: 28px; height: 28px; }
   .case-modal { width: 96vw; max-height: 86vh; padding: 12px; }
 }
+
+
+/* 快捷动作合并进输入框行：更多按钮 + 上弹分组菜单 */
+.px-more-inline { position: relative; flex: 0 0 auto; display: flex; align-items: stretch; }
+.px-more-inline .px-verb-more {
+  padding: 0 10px !important;
+  background: #fffdf6 !important;
+  border: 2px solid var(--px-line-soft) !important;
+  color: var(--px-ink) !important;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  box-shadow: 2px 2px 0 var(--px-shadow) !important;
+  cursor: pointer;
+}
+.px-more-inline .px-verb-more:hover { background: #fff2cd !important; border-color: var(--px-accent) !important; }
+.px-more-inline .px-more-panel {
+  left: auto;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: min(320px, 82vw);
+  grid-template-columns: 1fr;
+  z-index: 40;
+}
+.px-more-inline .px-more-panel .px-more-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* 移除旧快捷栏/背包条的占位后，给消息区再让一点高度 */
+.dialog-dock .log { min-height: 120px; }
+@media (max-width: 960px) {
+  .dialog-dock .log { min-height: 36vh; }
+  .px-more-inline .px-verb-more { padding: 0 8px !important; }
+}

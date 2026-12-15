@@ -1406,3 +1406,78 @@ html, body, #root { height: 100%; }
 @media (max-width: 720px) {
   .dialog-dock .log { min-height: 30vh; }
 }
+
+
+/* ============================================================================
+ * 地点/调查入口：点左上角头像+地点 → 画面中心弹出「305 里的空模板」调查卡
+ * ========================================================================== */
+.hud-place { font: inherit; text-align: left; color: inherit; cursor: default; }
+.hud-place.hud-place-btn { cursor: pointer; transition: background .12s ease, transform .08s ease, box-shadow .08s ease; }
+.hud-place.hud-place-btn:hover { background: #fff2cd !important; }
+.hud-place.hud-place-btn:active { transform: translate(2px, 2px); box-shadow: 0 0 0 var(--px-shadow); }
+.hud-case-hint { color: #9a4a12 !important; font-weight: 700; }
+
+.case-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(24, 16, 8, 0.55);
+  backdrop-filter: blur(2px);
+}
+.case-modal {
+  position: relative;
+  width: min(680px, 94vw);
+  max-height: 82vh;
+  overflow-y: auto;
+  background: var(--px-panel);
+  color: var(--px-ink);
+  border: 4px solid var(--px-line);
+  box-shadow: 0 0 0 4px #00000022, 8px 8px 0 #00000044;
+  padding: 14px 16px 10px;
+  scrollbar-width: thin;
+  scrollbar-color: #b09a70 #f3e6c8;
+}
+.case-modal::-webkit-scrollbar { width: 10px; }
+.case-modal::-webkit-scrollbar-track { background: #f3e6c8; border-left: 2px solid #e2d2ac; }
+.case-modal::-webkit-scrollbar-thumb { background: #b09a70; border: 2px solid #f3e6c8; border-radius: 2px; }
+.case-modal::-webkit-scrollbar-thumb:hover { background: #8a6f43; }
+.case-modal .investigation-hud { margin: 0; border: 0; padding: 0; background: transparent; }
+.case-modal .investigation-hud p { font-size: 14px; }
+.case-modal .investigation-heading { font-size: 16px; }
+.case-modal .investigation-journal { max-height: 42vh; }
+.case-modal-close {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  width: 30px;
+  height: 30px;
+  border: 2px solid var(--px-line);
+  background: #fff8e7;
+  color: var(--px-ink);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 2px 2px 0 var(--px-shadow);
+}
+.case-modal-close:hover { background: #ffe9c4; border-color: var(--px-accent); }
+.case-modal-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 2px dashed var(--px-line-soft);
+  font-size: 11px;
+  color: var(--px-ink-soft);
+  text-align: center;
+}
+
+/* 窄窗也保留左上角调查入口（图标 + 进度），并做成紧凑尺寸 */
+@media (max-width: 960px) {
+  .world-page .world-hud-left .hud-place { display: flex; }
+  .world-page .hud-place { padding: 5px 8px; gap: 6px; }
+  .world-page .hud-place strong { font-size: 12px; }
+  .world-page .hud-face { width: 28px; height: 28px; }
+  .case-modal { width: 96vw; max-height: 86vh; padding: 12px; }
+}

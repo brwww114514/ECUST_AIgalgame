@@ -171,6 +171,8 @@ export default function ChatPanel({
   /** 星露谷式面板：物品栏 / 当前打开的 NPC 互动 */
   const [invOpen, setInvOpen] = useState(false);
   const [npcOpenId, setNpcOpenId] = useState<string | null>(null);
+  /** 点左上角地点/头像图标 → 画面中心弹出「当前调查」卡（原右侧 305 模板卡） */
+  const [caseOpen, setCaseOpen] = useState(false);
   /** 最近打开过互动框的 NPC：点「交谈」时按顺序换下一个人，而不是永远第一个 */
   const lastNpcOpenRef = useRef<string | null>(null);
   /** "更多"动作面板：把场景类按钮收起来，保持底栏清爽 */
@@ -531,6 +533,18 @@ export default function ChatPanel({
     }
   };
 
+  useEffect(() => {
+    if (!caseOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setCaseOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [caseOpen]);
+
   const openNpcBox = (id: string) => {
     lastNpcOpenRef.current = id;
     setNpcOpenId(id);
@@ -880,7 +894,15 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
         )}
         <div className="world-hud-left">
           <MiniMap roomId={roomId} locId={pos?.locId ?? ""} onOpen={onOpenMap} />
-          <div className="hud-place">
+          <button
+            type="button"
+            className={`hud-place${isInvestigation && investigation.view ? " hud-place-btn" : ""}`}
+            onClick={() => {
+              if (isInvestigation && investigation.view) setCaseOpen(true);
+            }}
+            title={isInvestigation && investigation.view ? "点击查看当前调查：305 里的空模板" : undefined}
+            aria-label={isInvestigation && investigation.view ? "查看当前调查" : undefined}
+          >
             {heroId && (
               <img
                 className="hud-face"
@@ -893,9 +915,13 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             )}
             <div>
               <strong>{pos?.name ?? "—"}</strong>
-              {!isInvestigation && <span>{state ? `第 ${state.clock.day} 天 · ${phaseLabel(state.clock.phase)}` : "—"}</span>}
+              {isInvestigation && investigation.view ? (
+                <span className="hud-case-hint">{investigation.view.completed}/{investigation.view.total} · 调查 ▸</span>
+              ) : !isInvestigation ? (
+                <span>{state ? `第 ${state.clock.day} 天 · ${phaseLabel(state.clock.phase)}` : "—"}</span>
+              ) : null}
             </div>
-          </div>
+          </button>
         </div>
 
         <div className="world-hud-right">
@@ -1046,7 +1072,6 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
           {waitingForInterjection && <BubbleLine kind="system" text="对方说完了，等你插话…" />}
         </div>
 
-        {investigation.view && <InvestigationHud view={investigation.view} />}
         {investigation.view?.verify && (
           <div className="investigation-verify" role="status">
             {investigation.view.verify.ready
@@ -1485,6 +1510,15 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
             void socialAction("gift", { npcId: npc.id, itemId: item.entityIds[0] });
           }}
         />
+      )}
+      {caseOpen && investigation.view && (
+        <div className="case-modal-overlay" role="dialog" aria-modal="true" aria-label="当前调查：305 里的空模板" onClick={() => setCaseOpen(false)}>
+          <div className="case-modal" onClick={(e) => e.stopPropagation()}>
+            <button type="button" className="case-modal-close" onClick={() => setCaseOpen(false)} aria-label="关闭">×</button>
+            <InvestigationHud view={investigation.view} />
+            <div className="case-modal-foot">点击空白处或按 Esc 关闭 · 核对证据仍在下方面板</div>
+          </div>
+        </div>
       )}
       {npcOpen && (
         <NpcDialogueBox

@@ -1460,17 +1460,16 @@ const PHASE_META: Record<string, { name: string; icon: string; color: string }> 
           lines={lines}
           busy={busy}
           onTalk={(npc) => {
+            // 关掉互动框后保留对话对象：底部输入框仍是「对 TA 说…」，可继续打字聊
             setNpcOpenId(null);
-            setTalking(null);
             void socialAction("talk", { npcId: npc.id });
           }}
           onGift={() => {
             setNpcOpenId(null);
-            setTalking(null);
             setInvOpen(true);
           }}
-          onClose={() => { setNpcOpenId(null); setTalking(null); }}
-          onCloseAll={() => { setNpcOpenId(null); setTalking(null); }}
+          onClose={() => setNpcOpenId(null)}
+          onCloseAll={() => setNpcOpenId(null)}
         />
       )}    </div>
   );

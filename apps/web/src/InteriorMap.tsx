@@ -423,14 +423,6 @@ export default function InteriorMap({
         </div>
       </div>
 
-      <div className="campus-controls">
-        <span className="campus-key">W</span>
-        <span className="campus-key">A</span>
-        <span className="campus-key">S</span>
-        <span className="campus-key">D</span>
-        <span className="campus-hint">走动</span>
-      </div>
-
       {nearExit && (
         <div className="campus-tip">
           <strong>出口</strong>

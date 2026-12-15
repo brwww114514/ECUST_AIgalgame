@@ -1239,3 +1239,71 @@
 .px-more-title { font-size: 11px; color: var(--px-ink-soft); margin: 2px 0 4px; letter-spacing: 0.08em; }
 .px-more-grid { display: flex; flex-wrap: wrap; gap: 6px; }
 .candidate-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+
+
+/* ============================================================================
+ * 小窗 / 窄窗 / 矮窗适配（地图与下方不再出现黑边、内容不溢出）
+ * ========================================================================== */
+html, body, #root { height: 100%; }
+.app { height: 100vh; height: 100dvh; max-height: 100dvh; overflow: hidden; }
+.app-body { overflow: hidden; min-width: 0; }
+.tab-pane { overflow: hidden; }
+.world-page { width: 100%; min-width: 0; }
+.world-shell { width: 100%; }
+/* 地图底色与画布一致，避免窗口尺寸变化时露出黑边 */
+.world-shell, .campus, .campus.interior { background: #0b0e14; }
+.campus-ground { background-size: 100% 100% !important; }
+
+/* 顶栏允许换行，窄窗不把按钮挤出屏幕 */
+.app .topbar { flex-wrap: wrap; row-gap: 4px; }
+.app .topbar .brand { min-width: 0; flex: 1 1 auto; }
+.app .topbar .brand .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 42vw; }
+
+/* ≤1180px：收窄右栏、压缩顶栏与 HUD */
+@media (max-width: 1180px) {
+  .dialog-dock { width: clamp(300px, 38vw, 400px); }
+  .app .topbar { gap: 6px; padding: 4px 8px; }
+  .app .tab { padding: 2px 8px; font-size: 12px; }
+  .app .topbar .btn { padding: 2px 7px; }
+  .world-page .mini-map { width: 120px; height: 84px; }
+}
+
+/* ≤960px：地图在上、对话/行动面板在下（不再左右硬挤） */
+@media (max-width: 960px) {
+  .world-page { flex-direction: column; }
+  .world-shell { flex: 1 1 46%; min-height: 180px; height: auto; width: 100%; }
+  .dialog-dock {
+    width: 100%;
+    height: auto;
+    flex: 1 1 54%;
+    min-height: 0;
+    border-left: 0 !important;
+    border-top: 3px solid var(--px-line) !important;
+    overflow-y: auto;
+  }
+  .dialog-dock .log { min-height: 110px; }
+  .world-page .world-hud-right { display: none; }
+  .world-page .world-hud-left .hud-place { display: none; }
+  .world-page .candidate-row { margin: 4px 0; }
+}
+
+/* 矮窗（无论宽度）：让右栏可滚动，避免底部内容被裁掉/露出黑底 */
+@media (max-height: 720px) {
+  .dialog-dock { overflow-y: auto; }
+  .dialog-dock .log { min-height: 110px; }
+  .app .topbar { padding-top: 3px; padding-bottom: 3px; }
+  .px-verify-box { padding: 5px 8px; margin: 4px 0; }
+  .px-more-panel { max-height: 62vh; overflow-y: auto; }
+}
+
+/* 窄窗：隐藏非必要顶栏文字/按钮，至少保证地图与输入框完整 */
+@media (max-width: 720px) {
+  .app .topbar .brand h1 { font-size: 12px; }
+  .app .topbar .brand .muted { display: none; }
+  .app .topbar .back-title { display: none; }
+  .app .topbar { gap: 4px; }
+  .world-page .mini-map { width: 96px; height: 68px; }
+  .dialog-dock .dock-bar { padding: 3px 6px; }
+  .px-verify-row { flex-direction: column; }
+  .px-verify-row button { width: 100%; }
+}

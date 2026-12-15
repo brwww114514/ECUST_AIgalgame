@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Line } from "./ui.ts";
 import { CATALOG, TASTE_LABEL, type NearbyNpc } from "./inventory.ts";
+import { npcArtId } from "./ui.ts";
 
 export interface NpcDialogueBoxProps {
   npc: NearbyNpc;
@@ -78,7 +79,7 @@ export default function NpcDialogueBox({ npc, lines, text, onTalk, onGift, onClo
     <div className="px-dlg-overlay" role="dialog" aria-label={`和${npc.name}对话`}>
       <div className="px-dlg-panel" onClick={() => !done && setShown(full.length)}>
         <div className="px-dlg-portrait">
-          <img src={`/portraits/${npc.id}.png`} alt={npc.name} draggable={false} />
+          <img src={`/portraits/${npcArtId(npc.id)}.jpg`} alt={npc.name} draggable={false} />
           <span className="px-dlg-portrait-name">{npc.name}</span>
         </div>
 

@@ -873,7 +873,7 @@ publicOrigin: cfg.publicOrigin,
         });
       };
       for (const loc of roomWorld.locs) addSeed(loc.id, "loc", loc.name, true);
-      for (const npc of roomWorld.npcs) addSeed(npc.id, "npc", npc.name, true);
+      for (const npc of roomWorld.npcs) addSeed(npc.id, "npc", npc.name, true, isClosedStacks ? { ...defaultsFor("npc"), knows_name: true } : undefined);
       for (const f of isClosedStacks ? [] : canon.facts ?? []) addSeed(f.id, "fact", f.text, true);
       addSeed(actorId, "plr", "你", false);
 
